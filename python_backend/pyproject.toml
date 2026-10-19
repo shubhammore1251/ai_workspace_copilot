@@ -1,0 +1,59 @@
+
+[project]
+name = "ai-workspace-copilot-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic-settings",
+    "python-dotenv",
+    "sqlalchemy",
+    "psycopg[binary]",
+    "alembic",
+    "argon2-cffi",
+    "email-validator",
+    "python-multipart",
+    "slowapi",
+    "httpx",
+
+    "langchain",
+    "langgraph",
+    "langchain-openai",
+    "langchain-chroma",
+    "langgraph-checkpoint-postgres",
+    "openai",
+    "chromadb",
+
+    "composio",
+    "composio-langchain",
+    "tavily-python",
+
+    "pandas",
+    "numpy",
+    "pypdf",
+    "python-docx",
+    "openpyxl",
+    "Pillow",
+
+    "boto3>=1.35,<2",
+    "mutagen>=1.47,<2",
+
+    "langchain-text-splitters"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "httpx",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+exclude = ["tests*"]
