@@ -25,13 +25,25 @@ class RetrievalHit:
         return str(value) if value is not None else None
 
 
-def normalize_filter(user_id: str, eligible_file_ids: list[str]) -> dict[str, Any]:
-    """Defense-in-depth Chroma filter for one user and eligible files."""
+def normalize_filter(
+    user_id: str,
+    conversation_id: str,
+    eligible_file_ids: list[str],
+) -> dict[str, Any]:
     if not eligible_file_ids:
-        return {"user_id": user_id, "file_id": "__no_eligible_files__"}
+        return {
+            "$and": [
+                {"user_id": user_id},
+                {"conversation_id": conversation_id},
+                {"file_id": "__no_eligible_files__"},
+            ]
+        }
+
     return {
         "$and": [
             {"user_id": user_id},
+            {"conversation_id": conversation_id},
             {"file_id": {"$in": eligible_file_ids}},
         ]
     }
+

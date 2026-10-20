@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
@@ -27,6 +28,10 @@ from app.services.conversation_service import (
 
 from app.services.chat_service import process_chat_message
 from app.schemas.conversations import ChatTurnResponse
+from app.schemas.files import FileMetadataResponse
+from app.models.file_record import FileRecord
+
+from app.api.files import get_owned_conversation
 
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
@@ -77,6 +82,26 @@ def get_conversation_endpoint(
         conversation_id,
         include_messages=True,
     )
+
+
+@router.get(
+    "/{conversation_id}/files",
+    response_model=list[FileMetadataResponse],
+)
+def list_conversation_files(
+    conversation_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    get_owned_conversation(db, conversation_id, user.id)
+
+    return db.scalars(
+        select(FileRecord).where(
+            FileRecord.user_id == user.id,
+            FileRecord.conversation_id == conversation_id,
+            FileRecord.deletion_status == "active",
+        )
+    ).all()
 
 
 @router.get(

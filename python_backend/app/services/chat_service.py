@@ -73,6 +73,7 @@ def process_chat_message(
         workflow = run_agent_workflow(
             db=db,
             user_id=user_id,
+            conversation_id=conversation_id,
             query=content,
         )
         retrieval = workflow.get("retrieval", {})

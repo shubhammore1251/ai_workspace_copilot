@@ -35,7 +35,7 @@ def _record(state: AgentState, route: str, result: dict, retrieval: dict | None 
 
 
 def retrieve_for_knowledge_agent(state: AgentState) -> dict:
-    retrieval = run_knowledge_agent(db=state["db"], user_id=state["user_id"], query=state["query"])
+    retrieval = run_knowledge_agent(db=state["db"], user_id=state["user_id"], conversation_id=state["conversation_id"], query=state["query"])
     result = {
         "status": "completed",
         "summary": "Retrieved workspace evidence and any configured public-web evidence.",
@@ -48,11 +48,49 @@ def retrieve_for_knowledge_agent(state: AgentState) -> dict:
 
 
 def run_general_response(state: AgentState) -> dict:
-    result = {
-        "status": "completed",
-        "summary": "This request is handled as a general assistant response.",
-        "data": {}, "citations": [], "artifacts": [], "error": None,
-    }
+    if state.get("answer_general"):
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from langchain_openai import ChatOpenAI
+        from app.core.config import settings
+
+        if not settings.openai_api_key.strip():
+            result = {
+                "status": "failed", "summary": "The AI service is not configured.",
+                "data": {}, "citations": [], "artifacts": [],
+                "error": "openai_api_key_missing",
+            }
+        else:
+            try:
+                response = ChatOpenAI(
+                    model=settings.open_ai_model,
+                    api_key=settings.openai_api_key,
+                    reasoning_effort="low", timeout=30, max_retries=1,
+                ).invoke([
+                    SystemMessage(content=(
+                        "You are AI Workspace Copilot. Answer the user's request directly. "
+                        "Do not claim to have used files or external tools unless results are supplied."
+                    )),
+                    HumanMessage(content=state["query"][:8000]),
+                ])
+                answer = response.content
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError("The model returned an empty answer.")
+                result = {
+                    "status": "completed", "summary": answer.strip()[:4000],
+                    "data": {"answer": answer.strip()[:8000]},
+                    "citations": [], "artifacts": [], "error": None,
+                }
+            except Exception as exc:
+                result = {
+                    "status": "failed", "summary": "The general assistant response could not be generated.",
+                    "data": {}, "citations": [], "artifacts": [], "error": str(exc)[:500],
+                }
+    else:
+        result = {
+            "status": "completed",
+            "summary": "This request is handled as a general assistant response.",
+            "data": {}, "citations": [], "artifacts": [], "error": None,
+        }
     return _record(state, "general", result, _empty_retrieval(state["query"]))
 
 
@@ -67,7 +105,7 @@ def run_action_proposal(state: AgentState) -> dict:
     return _record(state, "tools_actions", result, _empty_retrieval(state["query"]))
 
 
-def   (state: AgentState) -> dict:
+def _merge_final_state(state: AgentState) -> dict:
     retrievals = state.get("retrievals", [])
     contexts = []
     sources = []
@@ -106,7 +144,7 @@ def   (state: AgentState) -> dict:
     final_retrieval = {
         "query": state.get("query", ""),
         "results": [hit for item in retrievals for hit in item.get("results", [])],
-        "context": "\\n\\n".join(contexts)[:24000],
+        "context": "\n\n".join(contexts)[:24000],
         "sources": sources,
         "retrieval": retrieval_methods,
     }
@@ -161,9 +199,9 @@ def build_agent_graph():
 agent_graph = build_agent_graph()
 
 
-def run_agent_workflow(db: Session, user_id: uuid.UUID, query: str) -> dict[str, Any]:
+def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, query: str, task_id: uuid.UUID | None = None, answer_general: bool = False) -> dict[str, Any]:
     return agent_graph.invoke({
-        "db": db, "user_id": user_id, "query": query,
+        "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query, "task_id": task_id, "answer_general": answer_general,
         "visited_agents": [], "handoff_count": 0,
         "agent_results": [], "retrievals": [],
     })

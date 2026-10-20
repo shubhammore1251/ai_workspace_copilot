@@ -24,7 +24,6 @@ class Settings(BaseSettings):
     chroma_mode: str = "local"
     
     composio_api_key: str = ""
-
     tavily_api_key: str = ""
 
     composio_google_drive_auth_config_id: str = ""

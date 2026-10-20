@@ -75,8 +75,23 @@ def stage_file_chunks(
     db_path: str | Path | None = None,
 ) -> None:
     """Persist a replacement generation without making it searchable yet."""
+
     if len(documents) != len(chunk_ids):
         raise ValueError("Each BM25 document must have a matching chunk ID")
+
+    # Validate document ownership and conversation metadata before staging.
+    for document in documents:
+        metadata = document.metadata
+
+        if (
+            str(metadata.get("file_id")) != file_id
+            or str(metadata.get("user_id")) != user_id
+            or not metadata.get("conversation_id")
+        ):
+            raise ValueError(
+                "BM25 document metadata does not match the expected "
+                "file, user, or conversation scope."
+            )
 
     with _connect(db_path) as connection:
         connection.execute(
@@ -86,6 +101,7 @@ def stage_file_chunks(
             """,
             (file_id, user_id, generation),
         )
+
         connection.executemany(
             """
             INSERT INTO bm25_chunks
@@ -193,17 +209,15 @@ def retrieve_bm25(
     store: Chroma,
     query: str,
     user_id: str,
+    conversation_id: str,
     eligible_file_ids: list[str],
     k: int = 8,
     *,
     db_path: str | Path | None = None,
 ) -> list[RetrievalHit]:
-    """Retrieve from the persistent FTS5 index with strict ownership filters.
+    """Retrieve BM25 chunks scoped to a user and conversation."""
 
-    `store` remains in the signature for compatibility with the existing
-    retrieval pipeline. BM25 queries no longer scan Chroma on every request.
-    """
-    del store
+    del store  # Retained for compatibility with the retrieval pipeline.
 
     if not query.strip() or k <= 0 or not eligible_file_ids:
         return []
@@ -213,6 +227,7 @@ def retrieve_bm25(
         return []
 
     file_placeholders = ",".join("?" for _ in eligible_file_ids)
+
     sql = f"""
         SELECT chunk_id, file_id, user_id, metadata_json, content,
                bm25(bm25_chunks) AS bm25_score
@@ -221,6 +236,7 @@ def retrieve_bm25(
           AND user_id = ?
           AND active = 1
           AND file_id IN ({file_placeholders})
+          AND json_extract(metadata_json, '$.conversation_id') = ?
         ORDER BY bm25(bm25_chunks) ASC
         LIMIT ?
     """
@@ -228,15 +244,24 @@ def retrieve_bm25(
     with _connect(db_path) as connection:
         rows = connection.execute(
             sql,
-            [match_query, user_id, *eligible_file_ids, k],
+            [
+                match_query,
+                user_id,
+                *eligible_file_ids,
+                conversation_id,
+                k,
+            ],
         ).fetchall()
 
     hits: list[RetrievalHit] = []
+    eligible_ids = set(eligible_file_ids)
+
     for rank, row in enumerate(rows, start=1):
-        # Defense in depth: do not trust index metadata alone.
+        # Validate indexed ownership and eligibility.
         if row["user_id"] != user_id:
             continue
-        if row["file_id"] not in eligible_file_ids:
+
+        if row["file_id"] not in eligible_ids:
             continue
 
         try:
@@ -245,8 +270,10 @@ def retrieve_bm25(
             logger.warning("Skipping BM25 chunk with invalid metadata")
             continue
 
+        # Defense in depth: validate all three identifiers.
         if (
             str(metadata.get("user_id")) != user_id
+            or str(metadata.get("conversation_id")) != conversation_id
             or str(metadata.get("file_id")) != row["file_id"]
         ):
             continue
@@ -257,8 +284,7 @@ def retrieve_bm25(
                     page_content=row["content"],
                     metadata=metadata,
                 ),
-                # SQLite's bm25() uses lower (often negative) scores
-                # for better matches. Expose a higher-is-better score.
+                # Higher scores represent better matches.
                 score=float(-row["bm25_score"]),
                 source_method="bm25",
                 rank=rank,

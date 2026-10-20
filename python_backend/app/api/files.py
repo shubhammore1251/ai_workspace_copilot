@@ -9,6 +9,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from urllib.parse import quote
+import secrets
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
 from app.models.file_record import FileRecord
+from app.models.file_extraction import FileExtraction
 from app.models.user import User
 from app.schemas.files import FileDeleteResponse, FileMetadataResponse
 from app.services.b2_storage import (
@@ -31,8 +33,11 @@ from app.services.b2_storage import (
     upload_file as b2_upload_file,
 )
 
-from app.schemas.files import FileIngestionResponse
+from app.schemas.files import FileIngestionResponse, FileExtractionResponse
 from app.services.document_ingestion import ingest_file, delete_file_vectors
+
+from fastapi import Form, Query
+from app.models.conversation import Conversation
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +201,30 @@ def validate_pdf(path: Path) -> None:
         raise ValueError("Invalid PDF file") from exc
 
 
+def validate_docx(path: Path) -> None:
+    try:
+        document = DocxDocument(str(path))
+        if len(document.paragraphs) > 20_000:
+            raise ValueError("DOCX contains too many paragraphs")
+        if len(document.tables) > 100:
+            raise ValueError("DOCX contains too many tables")
+
+        total_rows = 0
+        for table in document.tables:
+            if len(table.columns) > MAX_COLUMNS:
+                raise ValueError("DOCX table contains too many columns")
+            for row in table.rows:
+                total_rows += 1
+                if total_rows > MAX_XLSX_ROWS:
+                    raise ValueError("DOCX contains too many table rows")
+                for cell in row.cells:
+                    if len(cell.text) > MAX_CELL_CHARS:
+                        raise ValueError("DOCX table contains an oversized cell")
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Invalid or unsupported DOCX file") from exc
+
 def validate_image(path: Path, extension: str) -> None:
     expected_formats = {
         ".png": {"PNG"},
@@ -269,6 +298,11 @@ def validate_file(
         elif extension == ".pdf":
             validate_pdf(path)
 
+        elif extension == ".docx":
+            if size_bytes > MAX_TABULAR_BYTES:
+                raise ValueError("DOCX files must not exceed 10 MB")
+            validate_docx(path)
+
         elif extension in {".png", ".jpg", ".jpeg", ".webp"}:
             if size_bytes > MAX_MEDIA_BYTES:
                 raise ValueError("Image files must not exceed 10 MB")
@@ -290,6 +324,7 @@ def get_owned_file(
     db: Session,
     file_id: uuid.UUID,
     user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
     *,
     allow_pending_deletion: bool = False,
 ) -> FileRecord:
@@ -298,6 +333,7 @@ def get_owned_file(
         select(FileRecord).where(
             FileRecord.id == file_id,
             FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
         )
     )
 
@@ -316,6 +352,26 @@ def get_owned_file(
     return record
 
 
+def get_owned_conversation(
+    db: Session,
+    conversation_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> Conversation:
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+
+    return conversation
+
 
 @router.post(
     "",
@@ -324,10 +380,13 @@ def get_owned_file(
     dependencies=[Depends(require_csrf)],
 )
 def upload_user_file(
+    conversation_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    get_owned_conversation(db, conversation_id, user.id)
+
     if not file.filename:
         raise HTTPException(400, "A filename is required")
 
@@ -373,10 +432,15 @@ def upload_user_file(
         )
         sha256 = digest.hexdigest()
 
+        file_id = uuid.uuid4()
+        random_filename = f"{secrets.token_hex(16)}{extension}"
+
         # The original user-supplied filename never becomes an object key.
         object_key = build_object_key(
             str(user.id),
-            f"{uuid.uuid4()}{extension}",
+            str(conversation_id),
+            str(file_id),
+            random_filename,
         )
 
         with temp_path.open("rb") as stored_file:
@@ -390,7 +454,9 @@ def upload_user_file(
         uploaded_to_b2 = True
 
         record = FileRecord(
+            id=file_id,
             user_id=user.id,
+            conversation_id=conversation_id,
             original_filename=original_filename,
             storage_key=object_key,
             extension=extension,
@@ -443,13 +509,17 @@ def upload_user_file(
 
 @router.get("", response_model=list[FileMetadataResponse])
 def list_user_files(
+    conversation_id: uuid.UUID = Query(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    get_owned_conversation(db, conversation_id, user.id)
+
     statement = (
     select(FileRecord)
     .where(
         FileRecord.user_id == user.id,
+        FileRecord.conversation_id == conversation_id,
         FileRecord.deletion_status == "active",
     )
         .order_by(FileRecord.created_at.desc())
@@ -464,11 +534,15 @@ def list_user_files(
 )
 def get_user_file(
     file_id: uuid.UUID,
+    conversation_id: uuid.UUID = Query(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return get_owned_file(db, file_id, user.id)
+    get_owned_conversation(db, conversation_id, user.id)
 
+    return get_owned_file(
+        db, file_id, user.id, conversation_id
+    )
 
 
 @router.post(
@@ -478,10 +552,15 @@ def get_user_file(
 )
 def ingest_user_file(
     file_id: uuid.UUID,
+    conversation_id: uuid.UUID = Query(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    record = get_owned_file(db, file_id, user.id)
+    get_owned_conversation(db, conversation_id, user.id)
+
+    record = get_owned_file(
+        db, file_id, user.id, conversation_id
+    )
 
     if record.extension.lower() not in SUPPORTED_INGESTION_EXTENSIONS:
         raise HTTPException(
@@ -510,14 +589,70 @@ def ingest_user_file(
     )
 
 
+@router.get(
+    "/{file_id}/extraction",
+    response_model=FileExtractionResponse,
+)
+def get_file_extraction(
+    file_id: uuid.UUID,
+    conversation_id: uuid.UUID = Query(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return conversation-scoped extraction status and bounded text."""
+
+    get_owned_conversation(db, conversation_id, user.id)
+
+    record = get_owned_file(
+        db, file_id, user.id, conversation_id
+    )
+
+    extraction = db.scalar(
+        select(FileExtraction).where(
+            FileExtraction.file_id == record.id,
+            FileExtraction.user_id == user.id,
+        )
+    )
+
+    if extraction is None:
+        return FileExtractionResponse(
+            file_id=record.id,
+            status="not_started",
+            extraction_type=None,
+            provider=None,
+            model_name=None,
+            extracted_text=None,
+            truncated=False,
+            error_message=None,
+        )
+
+    text = extraction.extracted_text or ""
+    limit = 20_000
+
+    return FileExtractionResponse(
+        file_id=record.id,
+        status=extraction.status,
+        extraction_type=extraction.extraction_type,
+        provider=extraction.provider,
+        model_name=extraction.model_name,
+        extracted_text=text[:limit] if text else None,
+        truncated=len(text) > limit,
+        error_message=extraction.error_message,
+    )
+
 
 @router.get("/{file_id}/download")
 def download_user_file(
     file_id: uuid.UUID,
+    conversation_id: uuid.UUID = Query(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    record = get_owned_file(db, file_id, user.id)
+    get_owned_conversation(db, conversation_id, user.id)
+
+    record = get_owned_file(
+        db, file_id, user.id, conversation_id
+    )
 
     try:
         response = get_file_object(record.storage_key)
@@ -525,7 +660,8 @@ def download_user_file(
     except Exception as exc:
         logger.exception("Failed to retrieve file from B2")
         raise HTTPException(
-            502, "File could not be retrieved"
+            status_code=502,
+            detail="File could not be retrieved",
         ) from exc
 
     safe_filename = quote(record.original_filename, safe="")
@@ -562,21 +698,26 @@ def download_user_file(
 )
 def delete_user_file(
     file_id: uuid.UUID,
+    conversation_id: uuid.UUID = Query(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Validate conversation ownership first.
+    get_owned_conversation(db, conversation_id, user.id)
+
     # Allow retries for files already marked pending.
     record = get_owned_file(
         db,
         file_id,
         user.id,
+        conversation_id,
         allow_pending_deletion=True,
     )
 
     file_id_value = record.id
     object_key = record.storage_key
 
-    # Persist the deletion intent before touching external systems.
+    # Persist deletion intent before touching external systems.
     if record.deletion_status != "pending":
         record.deletion_status = "pending"
 
@@ -584,13 +725,15 @@ def delete_user_file(
             db.commit()
         except Exception as exc:
             db.rollback()
-            logger.exception("Failed to mark file deletion as pending")
+            logger.exception(
+                "Failed to mark file deletion as pending"
+            )
             raise HTTPException(
                 status_code=500,
                 detail="Could not start file deletion",
             ) from exc
 
-    # Each step is retryable. If a step fails, keep the pending record.
+    # Each cleanup step is retryable.
     try:
         delete_file_vectors(file_id_value)
     except Exception as exc:
@@ -619,7 +762,10 @@ def delete_user_file(
         )
         raise HTTPException(
             status_code=500,
-            detail="External cleanup succeeded, but metadata cleanup failed; retry deletion",
+            detail=(
+                "External cleanup succeeded, but metadata cleanup "
+                "failed; retry deletion"
+            ),
         ) from exc
 
     return FileDeleteResponse(

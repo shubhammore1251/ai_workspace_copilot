@@ -207,7 +207,7 @@ def test_ingestion_endpoint_rejects_file_not_owned_by_user(
 def test_ingestion_endpoint_rejects_unsupported_file_type(
     api_client, fake_db, monkeypatch
 ):
-    fake_db.record.extension = ".docx"
+    fake_db.record.extension = ".doc"
 
     def unexpected_ingestion(*args, **kwargs):
         pytest.fail("Ingestion must not run for unsupported file types")
@@ -485,3 +485,22 @@ def test_delete_endpoint_handles_initial_database_commit_failure(
     assert fake_db.record.deletion_status == "pending"
     assert fake_db.deleted == []
     assert cleanup_calls == []
+
+def test_docx_ingestion_extracts_paragraphs_and_native_tables(tmp_path):
+    pytest.importorskip("docx")
+    from docx import Document
+    from app.services.document_ingestion import extract_sections
+
+    path = tmp_path / "report.docx"
+    document = Document()
+    document.add_paragraph("Quarterly performance")
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Product"
+    table.cell(0, 1).text = "Sales"
+    table.cell(1, 0).text = "A"
+    table.cell(1, 1).text = "100"
+    document.save(path)
+
+    sections = extract_sections(path, ".docx")
+    assert any(section["text"] == "Quarterly performance" for section in sections)
+    assert any("Product | Sales" in section["text"] and "A | 100" in section["text"] for section in sections)

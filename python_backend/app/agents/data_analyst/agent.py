@@ -15,7 +15,8 @@ from pypdf import PdfReader
 
 from app.core.config import settings
 from app.models.file_record import FileRecord
-from app.models.file_extraction import FileExtraction
+from tools.media_tools import get_extracted_media_text
+from tools.chart_tools import build_chart_spec
 from app.services.b2_storage import download_file
 from langchain_openai import ChatOpenAI
 
@@ -238,16 +239,8 @@ def _load_dataframe(file_record: FileRecord, db: Session) -> pd.DataFrame:
         dataframe = _text_to_dataframe(extracted)
 
     elif extension in {".png", ".jpg", ".jpeg", ".webp"}:
-        extraction = db.scalar(
-            select(FileExtraction).where(
-                FileExtraction.file_id == file_record.id,
-                FileExtraction.user_id == file_record.user_id,
-                FileExtraction.status == "completed",
-            )
-        )
-        if extraction is None or not extraction.extracted_text:
-            raise ValueError("The image has no completed text extraction. Reprocess the upload first.")
-        dataframe = _text_to_dataframe(extraction.extracted_text)
+        extraction = get_extracted_media_text(db, file_record.user_id, str(file_record.id))
+        dataframe = _text_to_dataframe(extraction["text"])
 
     else:
         raise ValueError(f"Data analysis does not support {extension}.")
@@ -434,6 +427,26 @@ def run_data_analyst_agent(
 
         dataframe = _load_dataframe(selected_file, db)
         analysis = _execute_analysis(dataframe, plan)
+        artifacts: list[dict[str, Any]] = []
+        try:
+            if plan.operation == "value_counts" and analysis.get("counts"):
+                spec = build_chart_spec(
+                    rows=analysis["counts"], chart_type="bar", x_key="value", y_key="count",
+                    title=f"{plan.column or 'Value'} counts — {selected_file.original_filename}",
+                )
+                artifacts.append({"type": "chart", "title": spec["title"], "spec": spec})
+            elif plan.operation == "group_by" and analysis.get("groups"):
+                groups = analysis["groups"]
+                numeric_key = next((key for key in groups[0] if key not in {plan.group_column} and isinstance(groups[0][key], (int, float))), None)
+                if numeric_key:
+                    spec = build_chart_spec(
+                        rows=groups, chart_type="bar", x_key=str(plan.group_column), y_key=numeric_key,
+                        title=f"{numeric_key} by {plan.group_column} — {selected_file.original_filename}",
+                    )
+                    artifacts.append({"type": "chart", "title": spec["title"], "spec": spec})
+        except (ValueError, KeyError, TypeError):
+            # Chart generation is optional; a valid numeric analysis must still return.
+            artifacts = []
 
         return {
             "status": "completed",
@@ -449,7 +462,7 @@ def run_data_analyst_agent(
                 "analysis": analysis,
             },
             "citations": [{"source": selected_file.original_filename, "label": selected_file.original_filename}],
-            "artifacts": [],
+            "artifacts": artifacts,
             "error": None,
         }
 

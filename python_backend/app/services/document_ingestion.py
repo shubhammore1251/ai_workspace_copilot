@@ -9,6 +9,9 @@ from langchain_core.documents import Document
 from langchain_openai import OpenAIEmbeddings
 from openpyxl import load_workbook
 from pypdf import PdfReader
+from docx import Document as DocxDocument
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -30,6 +33,7 @@ from app.services.media_extraction import (
 )
 
 from app.models.file_extraction import FileExtraction
+from app.models.conversation import Conversation
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +85,20 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                     "page": page_number,
                 })
 
+    elif extension == ".docx":
+        document = DocxDocument(str(path))
+        paragraph_text = [p.text.strip() for p in document.paragraphs if p.text.strip()]
+        if paragraph_text:
+            sections.append({"text": "\n".join(paragraph_text), "source": "Document text"})
+        for table_index, table in enumerate(document.tables, start=1):
+            lines = []
+            for row in table.rows:
+                values = [cell.text.replace("\n", " ").strip() for cell in row.cells]
+                if any(values):
+                    lines.append(" | ".join(values))
+            if lines:
+                sections.append({"text": "\n".join(lines), "source": f"Table {table_index}"})
+
     elif extension == ".csv":
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle, strict=True)
@@ -116,28 +134,16 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
         try:
             for worksheet in workbook.worksheets:
                 lines = []
-
-                for row_number, row in enumerate(
-                    worksheet.iter_rows(values_only=True),
-                    start=1,
-                ):
+                for row_number, row in enumerate(worksheet.iter_rows(values_only=True), start=1):
                     values = [
                         f"Column {index + 1}: {value}"
                         for index, value in enumerate(row)
                         if value is not None and str(value).strip()
                     ]
-
                     if values:
-                        lines.append(
-                            f"Row {row_number}: " + " | ".join(values)
-                        )
-
+                        lines.append(f"Row {row_number}: " + " | ".join(values))
                 if lines:
-                    sections.append({
-                        "text": "\n".join(lines),
-                        "source": f"Sheet: {worksheet.title}",
-                        "sheet": worksheet.title,
-                    })
+                    sections.append({"text": "\n".join(lines), "source": f"Sheet: {worksheet.title}", "sheet": worksheet.title})
         finally:
             workbook.close()
 
@@ -186,6 +192,13 @@ def build_documents_from_sections(
     file_record: FileRecord,
     sections: list[dict],
 ) -> list[Document]:
+    """Build document chunks with user, conversation, and file scope."""
+
+    if file_record.conversation_id is None:
+        raise ValueError(
+            "Cannot index a file that is not assigned to a conversation."
+        )
+
     documents = []
     chunk_index = 0
 
@@ -193,6 +206,7 @@ def build_documents_from_sections(
         for chunk in split_text(section["text"]):
             metadata = {
                 "user_id": str(file_record.user_id),
+                "conversation_id": str(file_record.conversation_id),
                 "file_id": str(file_record.id),
                 "filename": file_record.original_filename,
                 "source": section["source"],
@@ -206,14 +220,21 @@ def build_documents_from_sections(
                 metadata["sheet"] = section["sheet"]
 
             documents.append(
-                Document(page_content=chunk, metadata=metadata)
+                Document(
+                    page_content=chunk,
+                    metadata=metadata,
+                )
             )
+
             chunk_index += 1
 
     return documents
 
 
-def build_documents(file_record: FileRecord, path: Path) -> list[Document]:
+def build_documents(
+    file_record: FileRecord,
+    path: Path,
+) -> list[Document]:
     sections = extract_sections(path, file_record.extension)
     return build_documents_from_sections(file_record, sections)
 
@@ -227,8 +248,51 @@ def delete_file_vectors(file_id: uuid.UUID) -> None:
 
 
 def ingest_file(db: Session, file_record: FileRecord) -> int:
-    """Index a file while preserving the previous index on failure."""
+    """Index a conversation-scoped file while preserving the previous index."""
+
     file_id = file_record.id
+    user_id = file_record.user_id
+    conversation_id = file_record.conversation_id
+
+    # Legacy files without a conversation must not enter conversation retrieval.
+    if conversation_id is None:
+        raise ValueError(
+            "Cannot ingest this file because it is not assigned to a conversation."
+        )
+
+    # Confirm that the conversation belongs to the file owner.
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+
+    if conversation is None:
+        raise ValueError(
+            "Cannot ingest this file because its conversation "
+            "does not exist or does not belong to the file owner."
+        )
+
+    # Reload the file with its ownership and conversation scope enforced.
+    current_record = db.scalar(
+        select(FileRecord).where(
+            FileRecord.id == file_id,
+            FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
+            FileRecord.deletion_status == "active",
+        )
+    )
+
+    if current_record is None:
+        raise ValueError(
+            "Cannot ingest this file because it is unavailable, "
+            "pending deletion, or outside the requested conversation."
+        )
+
+    # Use the freshly loaded, validated record from this point onward.
+    file_record = current_record
+
     generation = str(uuid.uuid4())
 
     file_record.ingestion_status = "processing"
@@ -241,6 +305,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / f"source{file_record.extension}"
             download_file(file_record.storage_key, path)
+
             if (
                 file_record.extension in IMAGE_EXTENSIONS
                 or file_record.extension in AUDIO_EXTENSIONS
@@ -250,13 +315,14 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                     if file_record.extension in IMAGE_EXTENSIONS
                     else "audio_transcription"
                 )
+
                 model_name = (
                     settings.openai_vision_model
                     if file_record.extension in IMAGE_EXTENSIONS
                     else settings.openai_transcription_model
                 )
 
-                # Persist processing state before making the external API request.
+                # Persist extraction state before calling the external API.
                 save_extraction(
                     db,
                     file_record,
@@ -266,8 +332,11 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 )
                 db.commit()
 
-                extracted_text, extraction_type, model_name = extract_media_content(
-                    path, file_record.extension
+                extracted_text, extraction_type, model_name = (
+                    extract_media_content(
+                        path,
+                        file_record.extension,
+                    )
                 )
 
                 save_extraction(
@@ -284,21 +353,39 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                     if extraction_type == "image_description"
                     else "Audio transcript"
                 )
+
                 documents = build_documents_from_sections(
                     file_record,
                     [{"text": extracted_text, "source": source}],
                 )
+
             else:
                 documents = build_documents(file_record, path)
 
         if not documents:
             raise ValueError(
-                "No extractable text was found in this document"
+                "No extractable text was found in this document."
+            )
+
+        # Verify that the same file still belongs to this conversation
+        # before writing the new index.
+        eligible_record = db.scalar(
+            select(FileRecord).where(
+                FileRecord.id == file_id,
+                FileRecord.user_id == user_id,
+                FileRecord.conversation_id == conversation_id,
+                FileRecord.deletion_status == "active",
+            )
+        )
+
+        if eligible_record is None:
+            raise RuntimeError(
+                "The file became unavailable before indexing could complete."
             )
 
         store = get_vector_store()
 
-        # Record the generation so incomplete indexing can be cleaned up.
+        # Every Chroma/BM25 document carries the conversation scope.
         for document in documents:
             document.metadata["index_version"] = generation
 
@@ -307,45 +394,62 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             for index in range(len(documents))
         ]
 
-        # Capture the old IDs before adding the replacement generation.
+        # Capture old vectors before adding the replacement generation.
         existing = store.get(
             where={"file_id": str(file_id)},
             include=["metadatas"],
         )
         old_ids = existing["ids"]
 
-        # Add the new generation while preserving the previous index.
-        store.add_documents(documents=documents, ids=new_ids)
+        # Add new vectors. The old generation remains until the new one
+        # has been staged and committed successfully.
+        store.add_documents(
+            documents=documents,
+            ids=new_ids,
+        )
 
-        db_record = db.get(FileRecord, file_id)
+        # Confirm that the database record still exists and remains scoped.
+        db_record = db.scalar(
+            select(FileRecord).where(
+                FileRecord.id == file_id,
+                FileRecord.user_id == user_id,
+                FileRecord.conversation_id == conversation_id,
+                FileRecord.deletion_status == "active",
+            )
+        )
+
         if db_record is None:
-            raise RuntimeError("File record disappeared during ingestion")
+            raise RuntimeError(
+                "The file was removed or changed conversation during ingestion."
+            )
 
-        # Stage lexical chunks before committing ingestion. They remain
-        # inactive, so retrieval continues to use the previous generation.
+        # Stage lexical chunks. stage_file_chunks stores document metadata,
+        # including conversation_id, in metadata_json.
         stage_file_chunks(
             file_id=str(file_id),
-            user_id=str(file_record.user_id),
+            user_id=str(user_id),
             generation=generation,
             documents=documents,
             chunk_ids=new_ids,
         )
 
-        # If this commit fails, the exception handler removes the staged
-        # lexical generation and new vectors; the old index stays available.
         db_record.ingestion_status = "completed"
         db.commit()
 
-        # Switch lexical generations only after the database commit succeeds.
+        # Activate BM25 only after the database commit succeeds.
         activate_file_generation(
             file_id=str(file_id),
-            user_id=str(file_record.user_id),
+            user_id=str(user_id),
             generation=generation,
         )
 
-        # Cleanup is best-effort: a Chroma deletion failure must not cause
-        # the exception handler to remove the successfully indexed generation.
-        stale_ids = [item_id for item_id in old_ids if item_id not in new_ids]
+        # Remove stale vectors on a best-effort basis.
+        stale_ids = [
+            item_id
+            for item_id in old_ids
+            if item_id not in new_ids
+        ]
+
         if stale_ids:
             try:
                 store.delete(ids=stale_ids)
@@ -361,7 +465,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
     except Exception as exc:
         db.rollback()
 
-        # Remove only this attempt's inactive lexical generation.
+        # Discard only this attempt's inactive BM25 generation.
         try:
             discard_file_generation(
                 file_id=str(file_id),
@@ -373,7 +477,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 file_id,
             )
 
-        # Remove chunks from this failed attempt, not the previous index.
+        # Remove only the vectors written by this failed attempt.
         if store is not None and new_ids:
             try:
                 store.delete(ids=new_ids)
@@ -384,10 +488,15 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                     file_id,
                 )
 
-        logger.exception("Document ingestion failed for file %s", file_id)
+        logger.exception(
+            "Document ingestion failed for file %s",
+            file_id,
+        )
 
+        # Persist failure status only if the file still exists.
         try:
             extraction = db.get(FileExtraction, file_id)
+
             if extraction is not None:
                 extraction.status = "failed"
                 extraction.error_message = (
@@ -395,10 +504,12 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 )
 
             current_record = db.get(FileRecord, file_id)
+
             if current_record is not None:
                 current_record.ingestion_status = "failed"
 
             db.commit()
+
         except Exception:
             db.rollback()
             logger.exception(

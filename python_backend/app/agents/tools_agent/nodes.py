@@ -7,6 +7,6 @@ def prepare_action(state: AgentState) -> dict:
         db=state["db"],
         user_id=state["user_id"],
         query=state["query"],
+        task_id=state.get("task_id"),
     )
-
     return {"agent_result": result}

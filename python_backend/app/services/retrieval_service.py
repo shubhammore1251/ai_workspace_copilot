@@ -14,14 +14,20 @@ from app.services.retrieval.reranking import rerank_hits
 from app.services.retrieval.vector import retrieve_vector
 
 
-def eligible_file_ids(db: Session, user_id: uuid.UUID) -> list[str]:
+def eligible_file_ids(
+    db,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+) -> list[str]:
     rows = db.scalars(
         select(FileRecord.id).where(
             FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
             FileRecord.ingestion_status == "completed",
             FileRecord.deletion_status == "active",
         )
     ).all()
+
     return [str(file_id) for file_id in rows]
 
 
@@ -29,6 +35,7 @@ def retrieve(
     db: Session,
     user_id: uuid.UUID,
     query: str,
+    conversation_id: uuid.UUID,
     *,
     candidate_k: int = 12,
     result_k: int = 6,
@@ -40,7 +47,7 @@ def retrieve(
     if candidate_k < 1 or result_k < 1:
         raise ValueError("Retrieval limits must be positive")
 
-    files = eligible_file_ids(db, user_id)
+    files = eligible_file_ids(db, user_id, conversation_id)
     if not files:
         return {
             "query": query,
@@ -52,10 +59,10 @@ def retrieve(
 
     store = get_vector_store()
     vector_hits = retrieve_vector(
-        store, query, str(user_id), files, k=candidate_k
+        store, query, str(user_id), str(conversation_id), files, k=candidate_k
     )
     bm25_hits = retrieve_bm25(
-        store, query, str(user_id), files, k=candidate_k
+        store, query, str(user_id), str(conversation_id), files, k=candidate_k
     )
     hybrid_hits = retrieve_hybrid(
         vector_hits, bm25_hits, limit=candidate_k

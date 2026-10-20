@@ -1,4 +1,3 @@
-
 import uuid
 from typing import Annotated
 
@@ -17,6 +16,8 @@ from app.schemas.tasks import (
 )
 from app.services.task_service import (
     create_task,
+    execute_task,
+    execute_approved_action,
     decide_task_approval,
     get_task_events,
     get_user_task,
@@ -83,6 +84,20 @@ def get_task_events_endpoint(
 
 
 @router.post(
+    "/{task_id}/run",
+    response_model=TaskResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def run_task_endpoint(
+    task_id: uuid.UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    """Execute a queued task through the supervisor/specialist workflow."""
+    return execute_task(db, current_user.id, task_id)
+
+
+@router.post(
     "/{task_id}/approve",
     response_model=TaskActionResponse,
     dependencies=[Depends(require_csrf)],
@@ -95,7 +110,9 @@ def approve_task_endpoint(
     task = decide_task_approval(
         db, current_user.id, task_id, approve=True
     )
-    return {"message": "Approval recorded.", "task": task}
+    if task.result and isinstance(task.result, dict) and task.result.get("action_plan"):
+        task = execute_approved_action(db, current_user.id, task_id)
+    return {"message": "Approval recorded; approved action execution attempted when an action plan was present.", "task": task}
 
 
 @router.post(

@@ -1,0 +1,765 @@
+{
+  "info": {
+    "_postman_id": "d73dbe34-39f7-4eaa-9e92-4e5fd3b4af13",
+    "name": "AI Workspace Copilot \u2014 Backend API Acceptance",
+    "description": "Ordered happy-path API suite. It includes live-provider calls and requires manual review for semantic correctness, OAuth, media extraction, RAG citations, and approval-gated writes. Read BACKEND_API_TEST_RUNBOOK.md before running.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "origin",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "testEmail",
+      "value": "replace-me@example.com"
+    },
+    {
+      "key": "testPassword",
+      "value": "Replace-With-Long-Password-123!"
+    },
+    {
+      "key": "csrfToken",
+      "value": ""
+    },
+    {
+      "key": "conversationId",
+      "value": ""
+    },
+    {
+      "key": "fileId",
+      "value": ""
+    },
+    {
+      "key": "taskId",
+      "value": ""
+    },
+    {
+      "key": "provider",
+      "value": "gmail"
+    },
+    {
+      "key": "connectionId",
+      "value": ""
+    },
+    {
+      "key": "userId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/health",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Health - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"health status is ok\", function () { pm.expect(pm.response.json().status).to.eql(\"ok\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 - Register test user (run once / use unique email)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/auth/register",
+        "description": "Use a unique email for each first run. If already registered, expect 409 and skip to Login.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{testEmail}}\",\n  \"password\": \"{{testPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Register - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "pm.test(\"user returned without password\", function () { const j=pm.response.json(); pm.expect(j).to.have.property(\"id\"); pm.expect(j).not.to.have.property(\"password\"); pm.expect(j).not.to.have.property(\"password_hash\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Login",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/auth/login",
+        "description": "Postman cookie jar should save the awc_session cookie for the base URL.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{testEmail}}\",\n  \"password\": \"{{testPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Login - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json(); if (j.csrf_token) pm.collectionVariables.set(\"csrfToken\", j.csrf_token); if (j.user && j.user.id) pm.collectionVariables.set(\"userId\", j.user.id); pm.test(\"CSRF token returned\", function () { pm.expect(j.csrf_token).to.be.a(\"string\").and.not.empty; });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Current user",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/auth/me",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Current user - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"matches test account\", function () { pm.expect(pm.response.json().email.toLowerCase()).to.eql(pm.collectionVariables.get(\"testEmail\").toLowerCase()); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Refresh CSRF token",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/auth/csrf",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"CSRF token - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json(); if (j.csrf_token) pm.collectionVariables.set(\"csrfToken\", j.csrf_token); pm.test(\"token saved\", function () { pm.expect(j.csrf_token).to.be.a(\"string\").and.not.empty; });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - List connectors",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/connectors",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Connectors list - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"known provider IDs present\", function () { const p = pm.response.json().map(x => x.provider); [\"gmail\",\"googledrive\",\"googlesheets\"].forEach(x => pm.expect(p).to.include(x)); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Create conversation",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/conversations",
+        "description": "",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Postman backend acceptance test\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Create conversation - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "const j = pm.response.json(); if (j.id) pm.collectionVariables.set(\"conversationId\", j.id); pm.test(\"conversation id saved\", function () { pm.expect(j.id).to.be.a(\"string\").and.not.empty; });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - List conversations",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/conversations",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"List conversations - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"conversation list schema\", function () { pm.expect(pm.response.json()).to.have.property(\"items\"); pm.expect(pm.response.json()).to.have.property(\"total\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - General chat",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/conversations/{{conversationId}}/messages",
+        "description": "Requires valid OpenAI configuration. citations can legitimately be empty for general chat.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"content\": \"Explain briefly what you can help me with. Do not claim to have performed external actions.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Chat response - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "const j = pm.response.json(); pm.test(\"message and citations fields\", function () { pm.expect(j).to.have.property(\"user_message\"); pm.expect(j).to.have.property(\"assistant_message\"); pm.expect(j).to.have.property(\"citations\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 - List messages",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/conversations/{{conversationId}}/messages",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Messages persisted - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"message list schema\", function () { pm.expect(pm.response.json()).to.have.property(\"items\"); pm.expect(pm.response.json().items.length).to.be.greaterThan(0); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 - Upload file (select local file in Postman)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/files",
+        "description": "Open request Body > form-data and select a sample file for key 'file'. Upload and ingestion are separate calls.",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": ""
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"File upload - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "const j = pm.response.json(); if (j.id) pm.collectionVariables.set(\"fileId\", j.id); pm.test(\"pending file metadata returned\", function () { pm.expect(j.id).to.be.a(\"string\"); pm.expect(j).to.have.property(\"ingestion_status\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11 - Ingest uploaded file",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/files/{{fileId}}/ingest",
+        "description": "Run after a successful upload. Check backend logs if status is failed or chunks_indexed is zero unexpectedly."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Ingest file - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json(); pm.test(\"ingestion result schema\", function () { pm.expect(j.file_id).to.eql(pm.collectionVariables.get(\"fileId\")); pm.expect(j).to.have.property(\"chunks_indexed\"); pm.expect(j).to.have.property(\"ingestion_status\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12 - Get file metadata",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/files/{{fileId}}",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"File metadata - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"file ID matches\", function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get(\"fileId\")); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "13 - Get extraction status/text",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/files/{{fileId}}/extraction",
+        "description": "For images/audio, verify extracted_text/provider/model_name and status. For non-media, not_started may be expected."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Extraction endpoint - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"extraction schema\", function () { const j=pm.response.json(); pm.expect(j).to.have.property(\"status\"); pm.expect(j).to.have.property(\"file_id\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "14 - Ask RAG question about uploaded file",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/conversations/{{conversationId}}/messages",
+        "description": "Replace TEST FACT with a unique known fact in the selected sample. Inspect answer and citations manually; HTTP 201 alone is not a RAG pass.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"content\": \"According to my uploaded test document, what is the exact TEST FACT? If you cannot find it, say so.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"RAG answer - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "pm.test(\"chat response has citations field\", function () { pm.expect(pm.response.json()).to.have.property(\"citations\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "15 - Create task",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/tasks",
+        "description": "",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Postman workflow test\",\n  \"input_text\": \"Find the exact TEST FACT in my uploaded test document and cite the source. If it is not available, say so.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Create task - HTTP 201\", function () { pm.response.to.have.status(201); });",
+              "const j = pm.response.json(); if (j.id) pm.collectionVariables.set(\"taskId\", j.id); pm.test(\"task queued\", function () { pm.expect(j.status).to.eql(\"queued\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "16 - Run task",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}/run",
+        "description": "Inspect result/status; a 200 response is not enough if the task result is incorrect."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Run task - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json(); pm.test(\"task has terminal or approval status\", function () { pm.expect([\"completed\",\"failed\",\"waiting_for_approval\",\"cancelled\",\"running\"]).to.include(j.status); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "17 - Get task",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Get task - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"task id matches\", function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get(\"taskId\")); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "18 - Get task events",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}/events",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Task events - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"events array\", function () { pm.expect(pm.response.json()).to.be.an(\"array\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "19 - List tasks",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/tasks",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"List tasks - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"task list schema\", function () { pm.expect(pm.response.json()).to.have.property(\"items\"); pm.expect(pm.response.json()).to.have.property(\"total\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "20 - List uploaded files",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/files",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"List files - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"file list\", function () { pm.expect(pm.response.json()).to.be.an(\"array\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "21 - List connector connections",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/connectors/connections",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Connection list - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"connections array\", function () { pm.expect(pm.response.json()).to.have.property(\"connections\"); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "22 - Start Composio OAuth (manual, provider variable)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/connectors/{{provider}}/connect",
+        "description": "Set provider to gmail, googledrive, or googlesheets. Requires configured Composio Auth Config ID. Open redirect_url manually to complete OAuth."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Start OAuth - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "const j = pm.response.json(); if (j.connection_id) pm.collectionVariables.set(\"connectionId\", j.connection_id); pm.test(\"redirect URL returned\", function () { pm.expect(j.redirect_url).to.be.a(\"string\").and.match(/^https?:\\/\\//); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "23 - Check Composio connection status",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/connectors/connections/{{connectionId}}/status",
+        "description": "Run after OAuth; if status is pending, repeat after completing OAuth."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Connection status - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"connection ID matches\", function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get(\"connectionId\")); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "24 - Logout",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Origin",
+            "value": "{{origin}}"
+          },
+          {
+            "key": "X-CSRF-Token",
+            "value": "{{csrfToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/auth/logout",
+        "description": "Run last. This invalidates the current session cookie."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Logout - HTTP 200\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"logout message\", function () { pm.expect(pm.response.json().message).to.match(/logged out/i); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

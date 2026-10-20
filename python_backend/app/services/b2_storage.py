@@ -17,7 +17,9 @@ def _validate_configuration() -> None:
         "B2_REGION": settings.b2_region,
     }
 
-    missing = [key for key, value in required.items() if not value]
+    missing = [
+        key for key, value in required.items() if not value
+    ]
     if missing:
         raise RuntimeError(
             f"Missing Backblaze configuration: {', '.join(missing)}"
@@ -41,10 +43,44 @@ def get_b2_client():
     )
 
 
-def build_object_key(user_id: str, filename: str) -> str:
-    """Create an object key using a server-generated filename."""
+def build_object_key(
+    user_id: str,
+    conversation_id: str,
+    file_id: str,
+    filename: str,
+) -> str:
+    """Build a conversation-scoped B2 object key."""
+
+    identifiers = {
+        "user_id": user_id,
+        "conversation_id": conversation_id,
+        "file_id": file_id,
+        "filename": filename,
+    }
+
+    for name, value in identifiers.items():
+        if (
+            not value
+            or value in {".", ".."}
+            or "/" in value
+            or "\\" in value
+        ):
+            raise ValueError(f"Invalid object-key component: {name}")
+
     prefix = settings.b2_file_prefix.strip("/")
-    parts = [part for part in (prefix, user_id, filename) if part]
+
+    parts = [
+        part
+        for part in (
+            prefix,
+            user_id,
+            conversation_id,
+            file_id,
+            filename,
+        )
+        if part
+    ]
+
     return "/".join(parts)
 
 
@@ -79,7 +115,10 @@ def delete_file(object_key: str) -> None:
     )
 
 
-def download_file(object_key: str, destination: str | Path) -> None:
+def download_file(
+    object_key: str,
+    destination: str | Path,
+) -> None:
     """Download an object for backend-side processing."""
     get_b2_client().download_file(
         settings.b2_bucket_name,

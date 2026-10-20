@@ -14,6 +14,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 
+from sqlalchemy import Index
+
 
 class FileRecord(Base):
     __tablename__ = "file_records"
@@ -23,6 +25,7 @@ class FileRecord(Base):
             "storage_key",
             name="uq_file_records_storage_key",
         ),
+        Index("ix_file_records_conversation_id", "conversation_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -36,6 +39,13 @@ class FileRecord(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=False,
     )
 
     # Original filename displayed to the user.

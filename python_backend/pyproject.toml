@@ -28,6 +28,7 @@ dependencies = [
     "composio",
     "composio-langchain",
     "tavily-python",
+    "beautifulsoup4>=4.12,<5",
 
     "pandas",
     "numpy",

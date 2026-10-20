@@ -1,11 +1,12 @@
-from app.services.retrieval_service import retrieve
+from tools.retrieval import search_workspace
 
 
 def retrieve_documents(state: dict) -> dict:
-    """Use the existing user-scoped hybrid retrieval service."""
-    result = retrieve(
+    """Use the shared owner-scoped hybrid retrieval tool."""
+    result = search_workspace(
         db=state["db"],
         user_id=state["user_id"],
+        conversation_id=state["conversation_id"],
         query=state["query"],
     )
     return {"retrieval": result}

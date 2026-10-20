@@ -17,12 +17,14 @@ for explicit public-web searches, current/recent information, or reading
 a user-supplied public URL. If web search is not configured, do not claim
 that an online search was performed.
 
-Choose data_analyst when the user asks to analyze, summarize,
-compare, aggregate, or calculate from CSV/XLSX data.
+Choose data_analyst when the user asks to analyze, summarize, compare, aggregate,
+or calculate from CSV/XLSX data, native DOCX tables, or clearly delimited
+tables extracted from PDFs/images.
 
-Choose tools_actions when the user explicitly asks to perform an
-external action, such as sending email or creating/updating a file
-in a connected service. Do not treat a question about how to do
+Choose tools_actions when the user asks to use connected Gmail, Drive, or
+Sheets capabilities, including searching/reading messages or files and
+creating/updating/sending external content. Read calls may execute without
+approval; writes must be persisted and approved before execution. Do not treat a question about how to do
 something as a request to execute it.
 
 Choose general for ordinary conversation, explanations, coding
