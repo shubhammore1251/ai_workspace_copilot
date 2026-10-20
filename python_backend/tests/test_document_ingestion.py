@@ -396,3 +396,90 @@ def test_delete_endpoint_retries_pending_deletion(
     assert fake_db.deleted == [fake_db.record]
     # Already-pending records do not need another initial commit.
     assert fake_db.commit_count == 1
+
+
+def test_file_list_excludes_pending_deletion_files(
+    api_client, fake_db, monkeypatch
+):
+    fake_db.record.deletion_status = "pending"
+    captured = {}
+
+    class FakeScalarResult:
+        def all(self):
+            return []
+
+    def fake_scalars(statement):
+        captured["statement"] = statement
+        return FakeScalarResult()
+
+    monkeypatch.setattr(
+        fake_db, "scalars", fake_scalars, raising=False
+    )
+
+    response = api_client.get("/api/v1/files")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    sql = str(
+        captured["statement"].compile(
+            compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "deletion_status" in sql
+    assert "'active'" in sql
+
+
+@pytest.mark.parametrize(
+    ("method", "path_suffix"),
+    [
+        ("get", ""),
+        ("get", "/download"),
+        ("post", "/ingest"),
+    ],
+)
+def test_pending_deletion_file_rejects_access(
+    api_client, fake_db, method, path_suffix
+):
+    fake_db.record.deletion_status = "pending"
+
+    response = getattr(api_client, method)(
+        f"/api/v1/files/{fake_db.record.id}{path_suffix}"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "File deletion is pending; this operation is unavailable"
+    )
+
+
+def test_delete_endpoint_handles_initial_database_commit_failure(
+    api_client, fake_db, monkeypatch
+):
+    cleanup_calls = []
+
+    def fail_commit():
+        raise RuntimeError("Mocked database commit failure")
+
+    monkeypatch.setattr(fake_db, "commit", fail_commit)
+    monkeypatch.setattr(
+        files_api,
+        "delete_file_vectors",
+        lambda file_id: cleanup_calls.append("vectors"),
+    )
+    monkeypatch.setattr(
+        files_api,
+        "b2_delete_file",
+        lambda key: cleanup_calls.append("b2"),
+    )
+
+    response = api_client.delete(
+        f"/api/v1/files/{fake_db.record.id}"
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Could not start file deletion"
+    assert fake_db.rollback_count == 1
+    assert fake_db.record.deletion_status == "pending"
+    assert fake_db.deleted == []
+    assert cleanup_calls == []
