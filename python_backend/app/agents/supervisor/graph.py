@@ -1,0 +1,169 @@
+import uuid
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+from sqlalchemy.orm import Session
+
+from app.agents.data_analyst.nodes import analyze_tabular_file
+from app.agents.knowledge.agent import run_knowledge_agent
+from app.agents.state import AgentState
+from app.agents.supervisor.nodes import review_specialist_result, route_request
+from app.agents.tools_agent.nodes import prepare_action
+
+
+def _empty_retrieval(query: str) -> dict:
+    return {"query": query, "results": [], "context": "", "sources": [], "retrieval": []}
+
+
+def _record(state: AgentState, route: str, result: dict, retrieval: dict | None = None) -> dict:
+    previous_results = list(state.get("agent_results", []))
+    previous_retrievals = list(state.get("retrievals", []))
+    visited = list(state.get("visited_agents", []))
+    if route not in visited:
+        visited.append(route)
+    retrieval = retrieval or _empty_retrieval(state["query"])
+    previous_results.append(result)
+    previous_retrievals.append(retrieval)
+    return {
+        "route": route,
+        "agent_result": result,
+        "retrieval": retrieval,
+        "visited_agents": visited,
+        "agent_results": previous_results,
+        "retrievals": previous_retrievals,
+    }
+
+
+def retrieve_for_knowledge_agent(state: AgentState) -> dict:
+    retrieval = run_knowledge_agent(db=state["db"], user_id=state["user_id"], query=state["query"])
+    result = {
+        "status": "completed",
+        "summary": "Retrieved workspace evidence and any configured public-web evidence.",
+        "data": {"result_count": len(retrieval.get("results", [])), "web_result_count": len(retrieval.get("web_results", []))},
+        "citations": retrieval.get("sources", []),
+        "artifacts": [],
+        "error": retrieval.get("web_search_error"),
+    }
+    return _record(state, "knowledge", result, retrieval)
+
+
+def run_general_response(state: AgentState) -> dict:
+    result = {
+        "status": "completed",
+        "summary": "This request is handled as a general assistant response.",
+        "data": {}, "citations": [], "artifacts": [], "error": None,
+    }
+    return _record(state, "general", result, _empty_retrieval(state["query"]))
+
+
+def run_data_analysis(state: AgentState) -> dict:
+    result = analyze_tabular_file(state)["agent_result"]
+    retrieval = _empty_retrieval(state["query"])
+    return _record(state, "data_analyst", result, retrieval)
+
+
+def run_action_proposal(state: AgentState) -> dict:
+    result = prepare_action(state)["agent_result"]
+    return _record(state, "tools_actions", result, _empty_retrieval(state["query"]))
+
+
+def   (state: AgentState) -> dict:
+    retrievals = state.get("retrievals", [])
+    contexts = []
+    sources = []
+    results = []
+    retrieval_methods = []
+    for item in retrievals:
+        context = str(item.get("context", "")).strip()
+        if context and context not in contexts:
+            contexts.append(context)
+        for source in item.get("sources", []):
+            if source not in sources:
+                sources.append(source)
+        for method in item.get("retrieval", []):
+            if method not in retrieval_methods:
+                retrieval_methods.append(method)
+    for result in state.get("agent_results", []):
+        results.append(result)
+
+    if not results:
+        final_result = state.get("agent_result", {
+            "status": "failed", "summary": "No specialist result was produced.",
+            "data": {}, "citations": [], "artifacts": [], "error": "empty_workflow",
+        })
+    elif len(results) == 1:
+        final_result = results[0]
+    else:
+        statuses = [result.get("status") for result in results]
+        final_result = {
+            "status": "needs_approval" if "needs_approval" in statuses else ("failed" if all(s == "failed" for s in statuses) else "completed"),
+            "summary": "Supervisor coordinated multiple specialists.",
+            "data": {"specialist_results": results},
+            "citations": [citation for result in results for citation in result.get("citations", [])],
+            "artifacts": [artifact for result in results for artifact in result.get("artifacts", [])],
+            "error": "; ".join(str(result.get("error")) for result in results if result.get("error")) or None,
+        }
+    final_retrieval = {
+        "query": state.get("query", ""),
+        "results": [hit for item in retrievals for hit in item.get("results", [])],
+        "context": "\\n\\n".join(contexts)[:24000],
+        "sources": sources,
+        "retrieval": retrieval_methods,
+    }
+    return {"agent_result": final_result, "retrieval": final_retrieval}
+
+
+def _next_route(state: AgentState) -> str:
+    route = state.get("next_route", "done")
+    if route == "done":
+        return "finalize"
+    if route not in {"knowledge", "data_analyst"}:
+        return "finalize"
+    if route in state.get("visited_agents", []):
+        return "finalize"
+    if state.get("handoff_count", 0) > 2:
+        return "finalize"
+    return route
+
+
+def build_agent_graph():
+    graph = StateGraph(AgentState)
+    graph.add_node("supervisor", route_request)
+    graph.add_node("knowledge", retrieve_for_knowledge_agent)
+    graph.add_node("data_analyst", run_data_analysis)
+    graph.add_node("tools_actions", run_action_proposal)
+    graph.add_node("general", run_general_response)
+    graph.add_node("review", review_specialist_result)
+    graph.add_node("finalize", _merge_final_state)
+
+    graph.add_edge(START, "supervisor")
+    graph.add_conditional_edges(
+        "supervisor",
+        lambda state: state.get("route", "general"),
+        {"knowledge": "knowledge", "data_analyst": "data_analyst", "tools_actions": "tools_actions", "general": "general"},
+    )
+    graph.add_conditional_edges(
+        "knowledge", lambda state: "review", {"review": "review"}
+    )
+    graph.add_conditional_edges(
+        "data_analyst", lambda state: "review", {"review": "review"}
+    )
+    graph.add_conditional_edges(
+        "review", _next_route,
+        {"knowledge": "knowledge", "data_analyst": "data_analyst", "finalize": "finalize"},
+    )
+    graph.add_edge("tools_actions", "finalize")
+    graph.add_edge("general", "finalize")
+    graph.add_edge("finalize", END)
+    return graph.compile()
+
+
+agent_graph = build_agent_graph()
+
+
+def run_agent_workflow(db: Session, user_id: uuid.UUID, query: str) -> dict[str, Any]:
+    return agent_graph.invoke({
+        "db": db, "user_id": user_id, "query": query,
+        "visited_agents": [], "handoff_count": 0,
+        "agent_results": [], "retrievals": [],
+    })

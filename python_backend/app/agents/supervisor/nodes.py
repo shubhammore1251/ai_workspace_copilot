@@ -1,0 +1,120 @@
+import logging
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
+
+from app.agents.schemas import SupervisorDecision, SupervisorReview
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+ROUTER_PROMPT = """
+You route requests for AI Workspace Copilot.
+
+Choose knowledge when the user asks about uploaded documents,
+their contents, or evidence from their workspace. Also choose knowledge
+for explicit public-web searches, current/recent information, or reading
+a user-supplied public URL. If web search is not configured, do not claim
+that an online search was performed.
+
+Choose data_analyst when the user asks to analyze, summarize,
+compare, aggregate, or calculate from CSV/XLSX data.
+
+Choose tools_actions when the user explicitly asks to perform an
+external action, such as sending email or creating/updating a file
+in a connected service. Do not treat a question about how to do
+something as a request to execute it.
+
+Choose general for ordinary conversation, explanations, coding
+questions, and general knowledge that do not need workspace data.
+
+If the request clearly needs uploaded-file analysis, prefer
+data_analyst over knowledge. Do not claim that an integration
+exists or that an action has been performed.
+"""
+
+
+def route_request(state: dict) -> dict:
+    if not settings.openai_api_key.strip():
+        logger.error(
+            "Supervisor routing unavailable: OpenAI API key is not configured"
+        )
+        return {"route": "general"}
+
+    try:
+        router = ChatOpenAI(
+            model=settings.open_ai_model,
+            api_key=settings.openai_api_key,
+            reasoning_effort="low",
+            timeout=15,
+            max_retries=1,
+        ).with_structured_output(SupervisorDecision)
+
+        decision = router.invoke(
+            [
+                SystemMessage(content=ROUTER_PROMPT),
+                HumanMessage(content=state["query"]),
+            ]
+        )
+
+        return {"route": decision.route}
+
+    except Exception:
+        logger.exception(
+            "Supervisor routing failed; using general response fallback"
+        )
+        return {"route": "general"}
+
+
+REVIEW_PROMPT = """
+You are reviewing a specialist result for AI Workspace Copilot.
+Choose a single complementary handoff only when the original request
+clearly requires both workspace evidence and structured data analysis.
+Use knowledge for document evidence and data_analyst for CSV/XLSX or
+clearly delimited tables from supported documents/images. Otherwise choose
+done. Never route to tools_actions during review, never repeat a specialist
+already visited, and do not hand off just to improve wording. Tool/action
+requests must not be re-executed or routed by this review step.
+"""
+
+
+def review_specialist_result(state: dict) -> dict:
+    """Choose at most one bounded complementary specialist handoff."""
+    if state.get("handoff_count", 0) >= 2:
+        return {"next_route": "done"}
+    visited = state.get("visited_agents", [])
+    if "knowledge" in visited and "data_analyst" in visited:
+        return {"next_route": "done"}
+    if not settings.openai_api_key.strip():
+        return {"next_route": "done"}
+
+    try:
+        reviewer = ChatOpenAI(
+            model=settings.open_ai_model,
+            api_key=settings.openai_api_key,
+            reasoning_effort="low",
+            timeout=15,
+            max_retries=1,
+        ).with_structured_output(SupervisorReview)
+        summary = {
+            "query": str(state.get("query", ""))[:3000],
+            "last_route": state.get("route"),
+            "visited_agents": visited,
+            "latest_result": state.get("agent_result", {}),
+        }
+        decision = reviewer.invoke([
+            SystemMessage(content=REVIEW_PROMPT),
+            HumanMessage(content=str(summary)[:8000]),
+        ])
+        route = decision.next_route
+        if route in visited or route not in {"knowledge", "data_analyst", "done"}:
+            return {"next_route": "done"}
+        if route != "done":
+            return {
+                "next_route": route,
+                "handoff_count": state.get("handoff_count", 0) + 1,
+            }
+        return {"next_route": "done"}
+    except Exception:
+        logger.exception("Supervisor review failed; ending workflow safely")
+        return {"next_route": "done"}

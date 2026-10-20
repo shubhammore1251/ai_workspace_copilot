@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain_core.documents import Document
+
+
+@dataclass
+class RetrievalHit:
+    document: Document
+    score: float
+    source_method: str
+    rank: int | None = None
+    debug: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def file_id(self) -> str | None:
+        value = self.document.metadata.get("file_id")
+        return str(value) if value is not None else None
+
+    @property
+    def chunk_id(self) -> str | None:
+        value = self.document.metadata.get("chunk_index")
+        return str(value) if value is not None else None
+
+
+def normalize_filter(user_id: str, eligible_file_ids: list[str]) -> dict[str, Any]:
+    """Defense-in-depth Chroma filter for one user and eligible files."""
+    if not eligible_file_ids:
+        return {"user_id": user_id, "file_id": "__no_eligible_files__"}
+    return {
+        "$and": [
+            {"user_id": user_id},
+            {"file_id": {"$in": eligible_file_ids}},
+        ]
+    }

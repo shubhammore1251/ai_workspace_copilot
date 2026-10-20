@@ -66,6 +66,21 @@ ALLOWED_EXTENSIONS = {
     ".flac",
 }
 
+SUPPORTED_INGESTION_EXTENSIONS = {
+    ".pdf",
+    ".csv",
+    ".xlsx",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".wav",
+    ".mp3",
+    ".m4a",
+    ".ogg",
+    ".flac",
+}
+
 CONTENT_TYPES = {
     ".csv": "text/csv",
     ".xlsx": (
@@ -468,10 +483,10 @@ def ingest_user_file(
 ):
     record = get_owned_file(db, file_id, user.id)
 
-    if record.extension not in {".pdf", ".csv", ".xlsx"}:
+    if record.extension.lower() not in SUPPORTED_INGESTION_EXTENSIONS:
         raise HTTPException(
             status_code=415,
-            detail="Text ingestion supports PDF, CSV, and XLSX files",
+            detail="This file type is not supported for ingestion",
         )
 
     try:

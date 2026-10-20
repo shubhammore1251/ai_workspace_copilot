@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     
     open_ai_model: str = "gpt-5-nano"
 
+    openai_vision_model: str = "gpt-4o-mini"
+    openai_transcription_model: str = "gpt-4o-mini-transcribe"
+
     session_cookie_name: str = "awc_session"
     session_idle_minutes: int = 30
     session_absolute_hours: int = 168
@@ -21,6 +24,8 @@ class Settings(BaseSettings):
     chroma_mode: str = "local"
     
     composio_api_key: str = ""
+
+    tavily_api_key: str = ""
 
     composio_google_drive_auth_config_id: str = ""
     composio_google_sheets_auth_config_id: str = ""

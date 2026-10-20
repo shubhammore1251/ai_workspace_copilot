@@ -5,6 +5,7 @@ from app.models.connector_connection import ConnectorConnection
 from app.models.file_record import FileRecord
 from app.models.task import Task, TaskEvent
 from app.models.conversation import Conversation, Message
+from app.models.file_extraction import FileExtraction
 
 __all__ = [
     "User",
@@ -15,4 +16,5 @@ __all__ = [
     "TaskEvent",
     "Conversation",
     "Message",
+    "FileExtraction",
 ]

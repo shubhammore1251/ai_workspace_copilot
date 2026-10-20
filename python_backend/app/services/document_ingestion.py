@@ -15,6 +15,23 @@ from app.core.config import settings
 from app.models.file_record import FileRecord
 from app.services.b2_storage import download_file
 
+from app.services.retrieval.bm25 import (
+    activate_file_generation,
+    delete_file_bm25,
+    discard_file_generation,
+    stage_file_chunks,
+)
+
+from app.services.media_extraction import (
+    AUDIO_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    extract_media_content,
+    save_extraction,
+)
+
+from app.models.file_extraction import FileExtraction
+
+
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "awc_documents"
@@ -165,8 +182,10 @@ def split_text(text: str) -> list[str]:
     return chunks
 
 
-def build_documents(file_record: FileRecord, path: Path) -> list[Document]:
-    sections = extract_sections(path, file_record.extension)
+def build_documents_from_sections(
+    file_record: FileRecord,
+    sections: list[dict],
+) -> list[Document]:
     documents = []
     chunk_index = 0
 
@@ -194,10 +213,17 @@ def build_documents(file_record: FileRecord, path: Path) -> list[Document]:
     return documents
 
 
+def build_documents(file_record: FileRecord, path: Path) -> list[Document]:
+    sections = extract_sections(path, file_record.extension)
+    return build_documents_from_sections(file_record, sections)
+
+
 def delete_file_vectors(file_id: uuid.UUID) -> None:
-    """Delete all Chroma chunks associated with a file."""
+    """Delete dense and lexical chunks associated with a file."""
     store = get_vector_store()
     store.delete(where={"file_id": str(file_id)})
+    # Only remove lexical chunks after dense-vector deletion succeeds.
+    delete_file_bm25(str(file_id))
 
 
 def ingest_file(db: Session, file_record: FileRecord) -> int:
@@ -215,7 +241,55 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / f"source{file_record.extension}"
             download_file(file_record.storage_key, path)
-            documents = build_documents(file_record, path)
+            if (
+                file_record.extension in IMAGE_EXTENSIONS
+                or file_record.extension in AUDIO_EXTENSIONS
+            ):
+                extraction_type = (
+                    "image_description"
+                    if file_record.extension in IMAGE_EXTENSIONS
+                    else "audio_transcription"
+                )
+                model_name = (
+                    settings.openai_vision_model
+                    if file_record.extension in IMAGE_EXTENSIONS
+                    else settings.openai_transcription_model
+                )
+
+                # Persist processing state before making the external API request.
+                save_extraction(
+                    db,
+                    file_record,
+                    extraction_type=extraction_type,
+                    model_name=model_name,
+                    status="processing",
+                )
+                db.commit()
+
+                extracted_text, extraction_type, model_name = extract_media_content(
+                    path, file_record.extension
+                )
+
+                save_extraction(
+                    db,
+                    file_record,
+                    extraction_type=extraction_type,
+                    model_name=model_name,
+                    status="completed",
+                    extracted_text=extracted_text,
+                )
+
+                source = (
+                    "Image description"
+                    if extraction_type == "image_description"
+                    else "Audio transcript"
+                )
+                documents = build_documents_from_sections(
+                    file_record,
+                    [{"text": extracted_text, "source": source}],
+                )
+            else:
+                documents = build_documents(file_record, path)
 
         if not documents:
             raise ValueError(
@@ -247,11 +321,27 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         if db_record is None:
             raise RuntimeError("File record disappeared during ingestion")
 
-        # Persist the successful index before cleaning up old chunks.
-        # If this commit fails, the exception handler removes the new chunks
-        # while the old generation is still available.
+        # Stage lexical chunks before committing ingestion. They remain
+        # inactive, so retrieval continues to use the previous generation.
+        stage_file_chunks(
+            file_id=str(file_id),
+            user_id=str(file_record.user_id),
+            generation=generation,
+            documents=documents,
+            chunk_ids=new_ids,
+        )
+
+        # If this commit fails, the exception handler removes the staged
+        # lexical generation and new vectors; the old index stays available.
         db_record.ingestion_status = "completed"
         db.commit()
+
+        # Switch lexical generations only after the database commit succeeds.
+        activate_file_generation(
+            file_id=str(file_id),
+            user_id=str(file_record.user_id),
+            generation=generation,
+        )
 
         # Cleanup is best-effort: a Chroma deletion failure must not cause
         # the exception handler to remove the successfully indexed generation.
@@ -268,8 +358,20 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
         return len(documents)
 
-    except Exception:
+    except Exception as exc:
         db.rollback()
+
+        # Remove only this attempt's inactive lexical generation.
+        try:
+            discard_file_generation(
+                file_id=str(file_id),
+                generation=generation,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to clean up staged BM25 generation for file %s",
+                file_id,
+            )
 
         # Remove chunks from this failed attempt, not the previous index.
         if store is not None and new_ids:
@@ -285,10 +387,18 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         logger.exception("Document ingestion failed for file %s", file_id)
 
         try:
+            extraction = db.get(FileExtraction, file_id)
+            if extraction is not None:
+                extraction.status = "failed"
+                extraction.error_message = (
+                    str(exc)[:2000] or type(exc).__name__
+                )
+
             current_record = db.get(FileRecord, file_id)
             if current_record is not None:
                 current_record.ingestion_status = "failed"
-                db.commit()
+
+            db.commit()
         except Exception:
             db.rollback()
             logger.exception(

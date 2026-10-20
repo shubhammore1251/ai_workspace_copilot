@@ -57,7 +57,16 @@ class ConversationDetailResponse(ConversationResponse):
     messages: list[MessageResponse] = Field(default_factory=list)
 
 
+class SourceCitation(BaseModel):
+    file_id: str
+    filename: str
+    location: str
+    citation: str
+    score: float
+    retrieval_method: str
+
 
 class ChatTurnResponse(BaseModel):
     user_message: MessageResponse
     assistant_message: MessageResponse
+    citations: list[SourceCitation] = Field(default_factory=list)

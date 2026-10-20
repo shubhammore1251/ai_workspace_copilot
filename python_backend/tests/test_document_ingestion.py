@@ -207,7 +207,7 @@ def test_ingestion_endpoint_rejects_file_not_owned_by_user(
 def test_ingestion_endpoint_rejects_unsupported_file_type(
     api_client, fake_db, monkeypatch
 ):
-    fake_db.record.extension = ".png"
+    fake_db.record.extension = ".docx"
 
     def unexpected_ingestion(*args, **kwargs):
         pytest.fail("Ingestion must not run for unsupported file types")
@@ -219,7 +219,9 @@ def test_ingestion_endpoint_rejects_unsupported_file_type(
     )
 
     assert response.status_code == 415
-    assert "PDF, CSV, and XLSX" in response.json()["detail"]
+    assert response.json()["detail"] == (
+        "This file type is not supported for ingestion"
+    )
 
 
 def test_delete_endpoint_does_not_delete_b2_if_vector_cleanup_fails(
