@@ -1,6 +1,7 @@
 import logging
 import uuid
 import json
+import re
 
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -46,12 +47,99 @@ When document context is supplied:
 """
 
 
+def _looks_like_data_analyst_clarification(content: str) -> bool:
+    text = content.casefold()
+    markers = (
+        "available options:", "which column", "which numeric column",
+        "which file should", "please select from the available columns",
+        "clarify which columns", "which columns should", "which column should",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _format_value(value):
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, int):
+        return f"{value:,}"
+    if isinstance(value, float):
+        return f"{value:,.2f}"
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _markdown_table(rows: list[dict], columns: list[str] | None = None) -> list[str]:
+    if not rows:
+        return ["No rows matched this analysis."]
+    columns = columns or list(rows[0].keys())
+    lines = ["| " + " | ".join(str(c) for c in columns) + " |",
+             "| " + " | ".join("---" for _ in columns) + " |"]
+    for row in rows:
+        lines.append("| " + " | ".join(_format_value(row.get(c)) for c in columns) + " |")
+    return lines
+
+
+def _format_data_analyst_answer(data: dict, analysis: dict) -> str:
+    filename = data.get("filename", "uploaded file")
+    rows = analysis.get("rows_analyzed", data.get("row_count", "unknown"))
+    lines = [f"Analysis of **{filename}**", "", f"Rows analyzed: {_format_value(rows)}"]
+    if analysis.get("rows_before_filters") is not None and analysis.get("rows_before_filters") != rows:
+        lines.append(f"Rows before filters: {_format_value(analysis['rows_before_filters'])}")
+
+    totals = analysis.get("totals") or {}
+    if totals:
+        lines.extend(["", "### Calculated metrics"])
+        lines.extend(_markdown_table([{"Metric": key, "Value": value} for key, value in totals.items()], ["Metric", "Value"]))
+
+    groups = analysis.get("groups") or []
+    if groups:
+        group_column = analysis.get("group_column") or "Group"
+        lines.extend(["", "### Grouped results"])
+        lines.extend(_markdown_table(groups))
+        if analysis.get("top_group"):
+            top = analysis["top_group"]
+            lines.extend(["", f"Top group by the selected sort metric: **{_format_value(top.get(group_column))}**."])
+
+    counts = analysis.get("counts") or []
+    if counts:
+        lines.extend(["", f"### Value counts: {analysis.get('column', 'column')} "])
+        lines.extend(_markdown_table(counts, ["value", "count"]))
+
+    if analysis.get("columns"):
+        lines.extend(["", "### Data quality and schema"])
+        columns = analysis["columns"]
+        lines.extend(_markdown_table(columns[:50], [key for key in ("name", "dtype", "missing_values", "missing_percentage", "unique_values") if key in columns[0]]))
+        lines.append(f"Duplicate rows: {_format_value(analysis.get('duplicate_rows', 0))}")
+
+    if analysis.get("statistics"):
+        lines.extend(["", "### Descriptive statistics"])
+        stats = analysis["statistics"]
+        for column, values in list(stats.items())[:20]:
+            lines.append(f"- **{column}:** " + ", ".join(f"{k}={_format_value(v)}" for k, v in values.items()))
+
+    if analysis.get("correlation_matrix"):
+        lines.extend(["", "### Correlation matrix"])
+        matrix = analysis["correlation_matrix"]
+        matrix_rows = [{"Column": column, **values} for column, values in matrix.items()]
+        lines.extend(_markdown_table(matrix_rows))
+
+    if analysis.get("rows"):
+        lines.extend(["", "### Sample rows"])
+        lines.extend(_markdown_table(analysis["rows"][:20]))
+
+    if analysis.get("filters_applied"):
+        lines.extend(["", "Filters applied: " + "; ".join(f"{item.get('column')} {item.get('operator')} {item.get('value', item.get('values', ''))}" for item in analysis["filters_applied"])])
+
+    return "\n".join(lines)
+
+
 def process_chat_message(
     db: Session,
     user_id: uuid.UUID,
     conversation_id: uuid.UUID,
     content: str,
-) -> tuple[Message, Message, list[dict]]:
+) -> tuple[Message, Message, list[dict], dict]:
     # Validate ownership before accessing or modifying conversation data.
     get_conversation(db, user_id, conversation_id)
 
@@ -59,6 +147,26 @@ def process_chat_message(
         raise HTTPException(
             status_code=503,
             detail="AI service is not configured. Set OPENAI_API_KEY.",
+        )
+
+    # A short clarification answer should resume the immediately preceding
+    # Data Analyst request instead of being misinterpreted as a new request.
+    prior_messages = list(db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id, Message.role.in_(["user", "assistant"]))
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(2)
+    ).all())
+    workflow_query = content
+    if (len(prior_messages) >= 2 and prior_messages[0].role == "assistant"
+            and prior_messages[1].role == "user"
+            and _looks_like_data_analyst_clarification(prior_messages[0].content)):
+        workflow_query = (
+            "Continue the pending data analysis. Original user request: "
+            f"{prior_messages[1].content[:3000]}\n"
+            f"User's clarification answer: {content[:2000]}\n"
+            "Apply the clarification to the original request and perform the analysis. "
+            "Do not treat the clarification answer as a standalone analysis request."
         )
 
     user_message = add_user_message(
@@ -74,10 +182,22 @@ def process_chat_message(
             db=db,
             user_id=user_id,
             conversation_id=conversation_id,
-            query=content,
+            query=workflow_query,
         )
+
         retrieval = workflow.get("retrieval", {})
         agent_result = workflow.get("agent_result", {})
+        execution = workflow.get(
+            "execution",
+            {
+                "status": "unknown",
+                "agents": [],
+                "final_agent": None,
+                "events": [],
+                "model_calls": None,
+            },
+        )
+
     except Exception as exc:
         logger.exception("Agent workflow failed during chat")
         raise HTTPException(
@@ -88,6 +208,135 @@ def process_chat_message(
             ),
         ) from exc
 
+    # Handle specialist clarification directly instead of asking the
+    # final-answer LLM to interpret a clarification request as analysis.
+    if agent_result.get("status") == "needs_clarification":
+        data = agent_result.get("data") or {}
+
+        question = (
+            data.get("question")
+            or agent_result.get("summary")
+            or "Could you clarify which column or option you mean?"
+        )
+
+        options = data.get("options") or []
+
+        answer = question.strip()
+
+        if options:
+            answer += "\n\nAvailable options:\n"
+            answer += "\n".join(f"- {option}" for option in options)
+
+        # Record clarification in the execution trace.
+        execution = dict(execution)
+        execution["status"] = "needs_clarification"
+
+        events = list(execution.get("events") or [])
+        events.append(
+            {
+                "type": "clarification_requested",
+                "agent": agent_result.get("agent", "data_analyst"),
+                "status": "needs_clarification",
+            }
+        )
+        execution["events"] = events
+
+        assistant_message = Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=answer,
+        )
+
+        try:
+            db.add(assistant_message)
+            db.commit()
+            db.refresh(assistant_message)
+
+        except Exception as exc:
+            db.rollback()
+            logger.exception(
+                "Failed to persist the clarification message"
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "The clarification was generated, "
+                    "but could not be saved."
+                ),
+            ) from exc
+
+        return (
+            user_message,
+            assistant_message,
+            retrieval.get("sources", []),
+            execution,
+        )
+
+    # Return completed Data Analyst results directly.
+    # Do not let the final-answer LLM override calculated figures.
+    # Return completed Data Analyst results using the actual calculated data.
+    if (
+        execution.get("final_agent") == "data_analyst"
+        and agent_result.get("status") == "completed"
+    ):
+        data = agent_result.get("data") or {}
+        analysis = data.get("analysis") or {}
+
+        if not analysis:
+            logger.error(
+                "Data Analyst completed without analysis data. "
+                "conversation_id=%s",
+                conversation_id,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "The Data Analyst reported completion but returned "
+                    "no analysis data. Please retry."
+                ),
+            )
+
+        answer = _format_data_analyst_answer(data, analysis)
+        execution = dict(execution)
+        artifacts = list(agent_result.get("artifacts", []))
+        if re.search(r"\b(report|executive summary|written findings)\b", workflow_query, re.IGNORECASE):
+            artifacts.append({
+                "type": "report",
+                "format": "markdown",
+                "title": f"Data analysis report — {data.get('filename', 'uploaded file')}",
+                "content": answer,
+            })
+        execution["artifacts"] = artifacts
+
+        assistant_message = Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=answer,
+        )
+
+        try:
+            db.add(assistant_message)
+            db.commit()
+            db.refresh(assistant_message)
+        except Exception as exc:
+            db.rollback()
+            logger.exception(
+                "Failed to persist the Data Analyst response"
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="The analysis was generated but could not be saved.",
+            ) from exc
+
+        return (
+            user_message,
+            assistant_message,
+            retrieval.get("sources", []),
+            execution,
+        )
+
+
+    # Load recent conversation history for normal final-answer generation.
     recent_messages = list(
         db.scalars(
             select(Message)
@@ -95,7 +344,10 @@ def process_chat_message(
                 Message.conversation_id == conversation_id,
                 Message.role.in_(["user", "assistant"]),
             )
-            .order_by(Message.created_at.desc(), Message.id.desc())
+            .order_by(
+                Message.created_at.desc(),
+                Message.id.desc(),
+            )
             .limit(MAX_HISTORY_MESSAGES)
         ).all()
     )
@@ -139,9 +391,13 @@ def process_chat_message(
 
     for message in recent_messages:
         if message.role == "user":
-            llm_messages.append(HumanMessage(content=message.content))
+            llm_messages.append(
+                HumanMessage(content=message.content)
+            )
         elif message.role == "assistant":
-            llm_messages.append(AIMessage(content=message.content))
+            llm_messages.append(
+                AIMessage(content=message.content)
+            )
 
     try:
         llm = ChatOpenAI(
@@ -151,11 +407,14 @@ def process_chat_message(
             timeout=30,
             max_retries=1,
         )
+
         result = llm.invoke(llm_messages)
         answer = result.content
 
         if not isinstance(answer, str) or not answer.strip():
-            raise ValueError("The model returned an empty or non-text response.")
+            raise ValueError(
+                "The model returned an empty or non-text response."
+            )
 
     except Exception as exc:
         logger.exception("AI chat generation failed")
@@ -177,6 +436,7 @@ def process_chat_message(
         db.add(assistant_message)
         db.commit()
         db.refresh(assistant_message)
+
     except Exception as exc:
         db.rollback()
         logger.exception("Failed to persist the assistant message")
@@ -185,4 +445,9 @@ def process_chat_message(
             detail="The response was generated, but could not be saved.",
         ) from exc
 
-    return user_message, assistant_message, retrieval.get("sources", [])
+    return (
+        user_message,
+        assistant_message,
+        retrieval.get("sources", []),
+        execution,
+    )

@@ -9,7 +9,7 @@ from app.services.retrieval.bm25 import (
 )
 
 
-def _index_file(db_path, file_id, user_id, contents, generation="g1"):
+def _index_file(db_path, file_id, user_id, contents, generation="g1", conversation_id="c1"):
     documents = [
         Document(
             page_content=content,
@@ -17,6 +17,7 @@ def _index_file(db_path, file_id, user_id, contents, generation="g1"):
                 "user_id": user_id,
                 "file_id": file_id,
                 "filename": f"{file_id}.txt",
+                "conversation_id": conversation_id,
                 "chunk_index": index,
             },
         )
@@ -63,9 +64,16 @@ def test_bm25_ranks_technical_terms_and_filters_users(tmp_path):
         "u2",
         ["PostgreSQL indexes and secret unrelated user content"],
     )
+    _index_file(
+        db_path,
+        "f4",
+        "u1",
+        ["PostgreSQL indexes from a different conversation"],
+        conversation_id="c2",
+    )
 
     hits = retrieve_bm25(
-        None, "PostgreSQL indexes", "u1", ["f1", "f2", "f3"],
+        None, "PostgreSQL indexes", "u1", "c1", ["f1", "f2", "f3", "f4"],
         k=5, db_path=db_path,
     )
 
@@ -73,6 +81,8 @@ def test_bm25_ranks_technical_terms_and_filters_users(tmp_path):
     assert "PostgreSQL indexes" in hits[0].document.page_content
     assert all(hit.document.metadata["user_id"] == "u1" for hit in hits)
     assert all(hit.document.metadata["file_id"] != "f3" for hit in hits)
+    assert all(hit.document.metadata["conversation_id"] == "c1" for hit in hits)
+    assert all(hit.document.metadata["file_id"] != "f4" for hit in hits)
 
 
 def test_tokenize_preserves_technical_tokens():
@@ -83,10 +93,10 @@ def test_empty_query_or_file_list_returns_no_hits(tmp_path):
     _index_file(tmp_path / "bm25.sqlite3", "f1", "u1", ["Some searchable text"])
 
     assert retrieve_bm25(
-        None, "  ", "u1", ["f1"], db_path=tmp_path / "bm25.sqlite3"
+        None, "  ", "u1", "c1", ["f1"], db_path=tmp_path / "bm25.sqlite3"
     ) == []
     assert retrieve_bm25(
-        None, "searchable", "u1", [], db_path=tmp_path / "bm25.sqlite3"
+        None, "searchable", "u1", "c1", [], db_path=tmp_path / "bm25.sqlite3"
     ) == []
 
 
@@ -95,7 +105,7 @@ def test_bm25_index_persists_between_connections(tmp_path):
     _index_file(db_path, "f1", "u1", ["LangGraph orchestrates agent workflows"])
 
     hits = retrieve_bm25(
-        None, "LangGraph workflows", "u1", ["f1"], db_path=db_path
+        None, "LangGraph workflows", "u1", "c1", ["f1"], db_path=db_path
     )
 
     assert hits
@@ -113,10 +123,10 @@ def test_reingestion_replaces_old_generation(tmp_path):
     )
 
     new_hits = retrieve_bm25(
-        None, "SQLite BM25", "u1", ["f1"], db_path=db_path
+        None, "SQLite BM25", "u1", "c1", ["f1"], db_path=db_path
     )
     old_hits = retrieve_bm25(
-        None, "Legacy", "u1", ["f1"], db_path=db_path
+        None, "Legacy", "u1", "c1", ["f1"], db_path=db_path
     )
 
     assert new_hits
@@ -130,7 +140,7 @@ def test_staged_generation_is_not_searchable_until_activated(tmp_path):
     documents = [
         Document(
             page_content="Replacement generation has a unique keyword",
-            metadata={"user_id": "u1", "file_id": "f1", "chunk_index": 0},
+            metadata={"user_id": "u1", "file_id": "f1", "conversation_id": "c1", "chunk_index": 0},
         )
     ]
     stage_file_chunks(
@@ -143,11 +153,11 @@ def test_staged_generation_is_not_searchable_until_activated(tmp_path):
     )
 
     assert retrieve_bm25(
-        None, "unique keyword", "u1", ["f1"], db_path=db_path
+        None, "unique keyword", "u1", "c1", ["f1"], db_path=db_path
     ) == []
 
     previous_hits = retrieve_bm25(
-        None, "Existing searchable", "u1", ["f1"], db_path=db_path
+        None, "Existing searchable", "u1", "c1", ["f1"], db_path=db_path
     )
     assert previous_hits
 
@@ -159,5 +169,5 @@ def test_delete_file_removes_all_lexical_chunks(tmp_path):
     delete_file_bm25("f1", db_path=db_path)
 
     assert retrieve_bm25(
-        None, "Persistent indexed", "u1", ["f1"], db_path=db_path
+        None, "Persistent indexed", "u1", "c1", ["f1"], db_path=db_path
     ) == []

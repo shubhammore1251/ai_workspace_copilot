@@ -41,7 +41,16 @@ def route_request(state: dict) -> dict:
         logger.error(
             "Supervisor routing unavailable: OpenAI API key is not configured"
         )
-        return {"route": "general"}
+        return {
+            "route": "general",
+            "execution_trace": [{
+                "type": "routing",
+                "agent": "supervisor",
+                "selected_route": "general",
+                "status": "fallback",
+                "reason": "openai_api_key_missing",
+            }],
+        }
 
     try:
         router = ChatOpenAI(
@@ -52,20 +61,35 @@ def route_request(state: dict) -> dict:
             max_retries=1,
         ).with_structured_output(SupervisorDecision)
 
-        decision = router.invoke(
-            [
-                SystemMessage(content=ROUTER_PROMPT),
-                HumanMessage(content=state["query"]),
-            ]
-        )
+        decision = router.invoke([
+            SystemMessage(content=ROUTER_PROMPT),
+            HumanMessage(content=state["query"]),
+        ])
 
-        return {"route": decision.route}
+        return {
+            "route": decision.route,
+            "execution_trace": [{
+                "type": "routing",
+                "agent": "supervisor",
+                "selected_route": decision.route,
+                "status": "completed",
+            }],
+        }
 
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "Supervisor routing failed; using general response fallback"
         )
-        return {"route": "general"}
+        return {
+            "route": "general",
+            "execution_trace": [{
+                "type": "routing",
+                "agent": "supervisor",
+                "selected_route": "general",
+                "status": "fallback",
+                "reason": type(exc).__name__,
+            }],
+        }
 
 
 REVIEW_PROMPT = """
@@ -79,16 +103,45 @@ already visited, and do not hand off just to improve wording. Tool/action
 requests must not be re-executed or routed by this review step.
 """
 
-
 def review_specialist_result(state: dict) -> dict:
     """Choose at most one bounded complementary specialist handoff."""
+    event = {
+        "type": "specialist_review",
+        "agent": "supervisor",
+        "status": "completed",
+    }
+
     if state.get("handoff_count", 0) >= 2:
-        return {"next_route": "done"}
+        return {
+            "next_route": "done",
+            "execution_trace": [{
+                **event,
+                "decision": "done",
+                "reason": "handoff_limit_reached",
+            }],
+        }
+
     visited = state.get("visited_agents", [])
+
     if "knowledge" in visited and "data_analyst" in visited:
-        return {"next_route": "done"}
+        return {
+            "next_route": "done",
+            "execution_trace": [{
+                **event,
+                "decision": "done",
+                "reason": "both_specialists_visited",
+            }],
+        }
+
     if not settings.openai_api_key.strip():
-        return {"next_route": "done"}
+        return {
+            "next_route": "done",
+            "execution_trace": [{
+                **event,
+                "decision": "done",
+                "reason": "openai_api_key_missing",
+            }],
+        }
 
     try:
         reviewer = ChatOpenAI(
@@ -98,25 +151,63 @@ def review_specialist_result(state: dict) -> dict:
             timeout=15,
             max_retries=1,
         ).with_structured_output(SupervisorReview)
+
         summary = {
             "query": str(state.get("query", ""))[:3000],
             "last_route": state.get("route"),
             "visited_agents": visited,
             "latest_result": state.get("agent_result", {}),
         }
+
         decision = reviewer.invoke([
             SystemMessage(content=REVIEW_PROMPT),
             HumanMessage(content=str(summary)[:8000]),
         ])
+
         route = decision.next_route
-        if route in visited or route not in {"knowledge", "data_analyst", "done"}:
-            return {"next_route": "done"}
+
+        if route in visited or route not in {
+            "knowledge",
+            "data_analyst",
+            "done",
+        }:
+            return {
+                "next_route": "done",
+                "execution_trace": [{
+                    **event,
+                    "decision": "done",
+                    "reason": "invalid_or_already_visited_route",
+                }],
+            }
+
         if route != "done":
             return {
                 "next_route": route,
                 "handoff_count": state.get("handoff_count", 0) + 1,
+                "execution_trace": [{
+                    **event,
+                    "decision": route,
+                }],
             }
-        return {"next_route": "done"}
-    except Exception:
-        logger.exception("Supervisor review failed; ending workflow safely")
-        return {"next_route": "done"}
+
+        return {
+            "next_route": "done",
+            "execution_trace": [{
+                **event,
+                "decision": "done",
+            }],
+        }
+
+    except Exception as exc:
+        logger.exception(
+            "Supervisor review failed; ending workflow safely"
+        )
+        return {
+            "next_route": "done",
+            "execution_trace": [{
+                **event,
+                "status": "failed",
+                "decision": "done",
+                "reason": type(exc).__name__,
+            }],
+        }

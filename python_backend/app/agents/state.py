@@ -1,5 +1,6 @@
 import uuid
-from typing import Any, Literal, TypedDict
+import operator
+from typing import Annotated, Any, Literal, TypedDict
 
 from sqlalchemy.orm import Session
 
@@ -27,3 +28,5 @@ class AgentState(TypedDict, total=False):
     next_route: str
     agent_results: list[dict[str, Any]]
     retrievals: list[dict[str, Any]]
+    execution_trace: Annotated[list[dict[str, Any]], operator.add]
+    execution: dict[str, Any]

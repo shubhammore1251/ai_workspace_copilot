@@ -21,10 +21,12 @@ def test_eligible_files_query_requires_owner_completed_and_active():
     db = FakeDB()
     user_id = uuid.uuid4()
 
-    result = eligible_file_ids(db, user_id)
+    conversation_id = uuid.uuid4()
+    result = eligible_file_ids(db, user_id, conversation_id)
 
     assert result == ["00000000-0000-0000-0000-000000000001"]
     compiled = str(db.statement)
     assert "user_id" in compiled
+    assert "conversation_id" in compiled
     assert "ingestion_status" in compiled
     assert "deletion_status" in compiled

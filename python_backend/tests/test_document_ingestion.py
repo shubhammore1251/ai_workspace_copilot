@@ -11,12 +11,18 @@ from app.api import files as files_api
 from app.db.session import get_db
 from app.main import app
 from app.models.user import User
+from app.models.conversation import Conversation
+from app.models.file_record import FileRecord
 from app.services import document_ingestion
 
 
 class FakeDB:
     def __init__(self, record=None):
         self.record = record
+        self.conversation = SimpleNamespace(
+            id=getattr(record, "conversation_id", uuid.uuid4()),
+            user_id=getattr(record, "user_id", uuid.uuid4()),
+        )
         self.commit_count = 0
         self.rollback_count = 0
         self.deleted = []
@@ -33,10 +39,40 @@ class FakeDB:
         return None
 
     def scalar(self, statement):
-        return self.record
+        entity = getattr(statement, "column_descriptions", [{}])[0].get("entity")
+        params = set(statement.compile().params.values())
+
+        if entity is Conversation:
+            if (
+                self.conversation.id in params
+                and self.conversation.user_id in params
+            ):
+                return self.conversation
+            return None
+
+        if entity is FileRecord:
+            record = self.record
+            if record is None:
+                return None
+            if (
+                record.id in params
+                and record.user_id in params
+                and record.conversation_id in params
+            ):
+                return record
+            return None
+
+        return None
 
     def delete(self, record):
         self.deleted.append(record)
+
+
+@pytest.fixture(autouse=True)
+def isolate_lexical_index(monkeypatch):
+    monkeypatch.setattr(document_ingestion, "stage_file_chunks", lambda **kwargs: None)
+    monkeypatch.setattr(document_ingestion, "activate_file_generation", lambda **kwargs: None)
+    monkeypatch.setattr(document_ingestion, "discard_file_generation", lambda **kwargs: None)
 
 
 class FakeVectorStore:
@@ -73,6 +109,7 @@ def file_record():
     return SimpleNamespace(
         id=uuid.uuid4(),
         user_id=uuid.uuid4(),
+        conversation_id=uuid.uuid4(),
         original_filename="sample.csv",
         storage_key="private/sample.csv",
         extension=".csv",
@@ -91,7 +128,7 @@ def fake_db(file_record):
 
 @pytest.fixture
 def api_client(fake_db):
-    user = SimpleNamespace(id=fake_db.record.user_id, is_active=True)
+    user = SimpleNamespace(id=fake_db.conversation.user_id, is_active=True)
 
     app.dependency_overrides[get_db] = lambda: fake_db
     app.dependency_overrides[dependencies.get_current_user] = lambda: user
@@ -122,6 +159,7 @@ def test_ingestion_success_adds_chunks_and_completes_file(
                 metadata={
                     "file_id": str(record.id),
                     "user_id": str(record.user_id),
+                    "conversation_id": str(record.conversation_id),
                 },
             ),
             Document(
@@ -129,6 +167,7 @@ def test_ingestion_success_adds_chunks_and_completes_file(
                 metadata={
                     "file_id": str(record.id),
                     "user_id": str(record.user_id),
+                    "conversation_id": str(record.conversation_id),
                 },
             ),
         ],
@@ -169,7 +208,7 @@ def test_ingestion_failure_preserves_previous_chunks(
         lambda record, path: [
             Document(
                 page_content="New content",
-                metadata={"file_id": str(record.id)},
+                metadata={"file_id": str(record.id), "user_id": str(record.user_id), "conversation_id": str(record.conversation_id)},
             )
         ],
     )
@@ -197,11 +236,22 @@ def test_ingestion_endpoint_rejects_file_not_owned_by_user(
     fake_db.record = None
 
     response = api_client.post(
-        f"/api/v1/files/{uuid.uuid4()}/ingest"
+        f"/api/v1/files/{uuid.uuid4()}/ingest?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 404
     assert response.json()["detail"] == "File not found"
+
+
+
+def test_file_endpoint_rejects_a_different_conversation(api_client, fake_db):
+    other_conversation_id = uuid.uuid4()
+    response = api_client.get(
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={other_conversation_id}"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Conversation not found"
 
 
 def test_ingestion_endpoint_rejects_unsupported_file_type(
@@ -215,7 +265,7 @@ def test_ingestion_endpoint_rejects_unsupported_file_type(
     monkeypatch.setattr(files_api, "ingest_file", unexpected_ingestion)
 
     response = api_client.post(
-        f"/api/v1/files/{fake_db.record.id}/ingest"
+        f"/api/v1/files/{fake_db.record.id}/ingest?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 415
@@ -242,7 +292,7 @@ def test_delete_endpoint_does_not_delete_b2_if_vector_cleanup_fails(
     )
 
     response = api_client.delete(
-        f"/api/v1/files/{fake_db.record.id}"
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={fake_db.conversation.id}"
     )
      
     assert response.status_code == 502
@@ -273,7 +323,7 @@ def test_stale_vector_cleanup_failure_keeps_new_index(
         lambda record, path: [
             Document(
                 page_content="Replacement content",
-                metadata={"file_id": str(record.id)},
+                metadata={"file_id": str(record.id), "user_id": str(record.user_id), "conversation_id": str(record.conversation_id)},
             )
         ],
     )
@@ -323,7 +373,7 @@ def test_delete_endpoint_success_cleans_up_in_order(
     monkeypatch.setattr(fake_db, "commit", tracked_commit)
 
     response = api_client.delete(
-        f"/api/v1/files/{fake_db.record.id}"
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 200
@@ -358,7 +408,7 @@ def test_delete_endpoint_retains_database_record_if_b2_fails(
     )
 
     response = api_client.delete(
-        f"/api/v1/files/{fake_db.record.id}"
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 502
@@ -390,7 +440,7 @@ def test_delete_endpoint_retries_pending_deletion(
     )
 
     response = api_client.delete(
-        f"/api/v1/files/{fake_db.record.id}"
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 200
@@ -418,7 +468,7 @@ def test_file_list_excludes_pending_deletion_files(
         fake_db, "scalars", fake_scalars, raising=False
     )
 
-    response = api_client.get("/api/v1/files")
+    response = api_client.get(f"/api/v1/files?conversation_id={fake_db.conversation.id}")
 
     assert response.status_code == 200
     assert response.json() == []
@@ -446,7 +496,7 @@ def test_pending_deletion_file_rejects_access(
     fake_db.record.deletion_status = "pending"
 
     response = getattr(api_client, method)(
-        f"/api/v1/files/{fake_db.record.id}{path_suffix}"
+        f"/api/v1/files/{fake_db.record.id}{path_suffix}?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 409
@@ -476,7 +526,7 @@ def test_delete_endpoint_handles_initial_database_commit_failure(
     )
 
     response = api_client.delete(
-        f"/api/v1/files/{fake_db.record.id}"
+        f"/api/v1/files/{fake_db.record.id}?conversation_id={fake_db.conversation.id}"
     )
 
     assert response.status_code == 500

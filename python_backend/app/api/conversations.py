@@ -137,7 +137,7 @@ def add_message_endpoint(
     db: DbSession,
     current_user: CurrentUser,
 ):
-    user_message, assistant_message, citations = process_chat_message(
+    user_message, assistant_message, citations, execution = process_chat_message(
         db=db,
         user_id=current_user.id,
         conversation_id=conversation_id,
@@ -148,6 +148,7 @@ def add_message_endpoint(
         "user_message": user_message,
         "assistant_message": assistant_message,
         "citations": citations,
+        "execution": execution,
     }
 
 

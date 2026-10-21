@@ -15,15 +15,46 @@ def _empty_retrieval(query: str) -> dict:
     return {"query": query, "results": [], "context": "", "sources": [], "retrieval": []}
 
 
-def _record(state: AgentState, route: str, result: dict, retrieval: dict | None = None) -> dict:
+def _record(
+    state: AgentState,
+    route: str,
+    result: dict,
+    retrieval: dict | None = None,
+) -> dict:
     previous_results = list(state.get("agent_results", []))
     previous_retrievals = list(state.get("retrievals", []))
     visited = list(state.get("visited_agents", []))
+
     if route not in visited:
         visited.append(route)
+
     retrieval = retrieval or _empty_retrieval(state["query"])
-    previous_results.append(result)
+
+    # Store the agent name alongside its result.
+    recorded_result = {
+        **result,
+        "agent": route,
+    }
+
+    previous_results.append(recorded_result)
     previous_retrievals.append(retrieval)
+
+    data = result.get("data", {})
+    operation = data.get("operation") if isinstance(data, dict) else None
+
+    event = {
+        "type": "agent_completed",
+        "agent": route,
+        "status": result.get("status", "unknown"),
+    }
+
+
+    if operation:
+        event["operation"] = operation
+
+    if result.get("status") == "failed":
+        event["error_code"] = result.get("error_code", "unknown_error")
+
     return {
         "route": route,
         "agent_result": result,
@@ -31,6 +62,7 @@ def _record(state: AgentState, route: str, result: dict, retrieval: dict | None 
         "visited_agents": visited,
         "agent_results": previous_results,
         "retrievals": previous_retrievals,
+        "execution_trace": [event],
     }
 
 
@@ -121,26 +153,79 @@ def _merge_final_state(state: AgentState) -> dict:
         for method in item.get("retrieval", []):
             if method not in retrieval_methods:
                 retrieval_methods.append(method)
-    for result in state.get("agent_results", []):
-        results.append(result)
+    # for result in state.get("agent_results", []):
+    #     results.append(result)
+    results = list(state.get("agent_results", []))
 
+    # if not results:
+    #     final_result = state.get("agent_result", {
+    #         "status": "failed", "summary": "No specialist result was produced.",
+    #         "data": {}, "citations": [], "artifacts": [], "error": "empty_workflow",
+    #     })
+    # elif len(results) == 1:
+    #     final_result = results[0]
+    # else:
+    #     statuses = [result.get("status") for result in results]
+    #     final_result = {
+    #         "status": "needs_approval" if "needs_approval" in statuses else ("failed" if all(s == "failed" for s in statuses) else "completed"),
+    #         "summary": "Supervisor coordinated multiple specialists.",
+    #         "data": {"specialist_results": results},
+    #         "citations": [citation for result in results for citation in result.get("citations", [])],
+    #         "artifacts": [artifact for result in results for artifact in result.get("artifacts", [])],
+    #         "error": "; ".join(str(result.get("error")) for result in results if result.get("error")) or None,
+    #     }
     if not results:
         final_result = state.get("agent_result", {
-            "status": "failed", "summary": "No specialist result was produced.",
-            "data": {}, "citations": [], "artifacts": [], "error": "empty_workflow",
+            "status": "failed",
+            "summary": "No specialist result was produced.",
+            "data": {},
+            "citations": [],
+            "artifacts": [],
+            "error": "empty_workflow",
         })
     elif len(results) == 1:
-        final_result = results[0]
-    else:
-        statuses = [result.get("status") for result in results]
         final_result = {
-            "status": "needs_approval" if "needs_approval" in statuses else ("failed" if all(s == "failed" for s in statuses) else "completed"),
-            "summary": "Supervisor coordinated multiple specialists.",
-            "data": {"specialist_results": results},
-            "citations": [citation for result in results for citation in result.get("citations", [])],
-            "artifacts": [artifact for result in results for artifact in result.get("artifacts", [])],
-            "error": "; ".join(str(result.get("error")) for result in results if result.get("error")) or None,
+            key: value
+            for key, value in results[0].items()
+            if key != "agent"
         }
+    else:
+        clean_results = [
+            {key: value for key, value in result.items() if key != "agent"}
+            for result in results
+        ]
+
+        statuses = [result.get("status") for result in clean_results]
+
+        final_result = {
+            "status": (
+                "needs_approval"
+                if "needs_approval" in statuses
+                else (
+                    "failed"
+                    if all(status == "failed" for status in statuses)
+                    else "completed"
+                )
+            ),
+            "summary": "Supervisor coordinated multiple specialists.",
+            "data": {"specialist_results": clean_results},
+            "citations": [
+                citation
+                for result in clean_results
+                for citation in result.get("citations", [])
+            ],
+            "artifacts": [
+                artifact
+                for result in clean_results
+                for artifact in result.get("artifacts", [])
+            ],
+            "error": "; ".join(
+                str(result.get("error"))
+                for result in clean_results
+                if result.get("error")
+            ) or None,
+        }
+
     final_retrieval = {
         "query": state.get("query", ""),
         "results": [hit for item in retrievals for hit in item.get("results", [])],
@@ -148,7 +233,49 @@ def _merge_final_state(state: AgentState) -> dict:
         "sources": sources,
         "retrieval": retrieval_methods,
     }
-    return {"agent_result": final_result, "retrieval": final_retrieval}
+
+    execution_events = list(state.get("execution_trace", []))
+
+    visited_agents = list(dict.fromkeys(state.get("visited_agents", [])))
+
+    agent_executions = []
+
+    for route in visited_agents:
+        matching_results = [
+            result
+            for result in reversed(results)
+            if result.get("agent") == route
+        ]
+
+        agent_status = (
+            matching_results[0].get("status", "unknown")
+            if matching_results
+            else "unknown"
+        )
+
+        agent_executions.append({
+            "name": route,
+            "status": agent_status,
+            "tools": [],
+        })
+
+    execution = {
+        "status": final_result.get("status", "unknown"),
+        "agents": agent_executions,
+        "final_agent": (
+            visited_agents[-1]
+            if visited_agents
+            else state.get("route")
+        ),
+        "events": execution_events,
+        "model_calls": None,
+    }
+
+    return {
+        "agent_result": final_result,
+        "retrieval": final_retrieval,
+        "execution": execution,
+    }
 
 
 def _next_route(state: AgentState) -> str:
@@ -164,14 +291,39 @@ def _next_route(state: AgentState) -> str:
     return route
 
 
+def run_supervisor_node(state: AgentState) -> dict:
+    result = route_request(state)
+
+    return {
+        **result,
+        "execution_trace": result.get("execution_trace", [{
+            "type": "routing_decision",
+            "agent": "supervisor",
+            "route": result.get("route", "general"),
+        }]),
+    }
+
+
+def run_review_node(state: AgentState) -> dict:
+    result = review_specialist_result(state)
+
+    return {
+        **result,
+        "execution_trace": result.get("execution_trace", [{
+            "type": "handoff_decision",
+            "agent": "supervisor",
+            "next_route": result.get("next_route", "done"),
+        }]),
+    }
+
 def build_agent_graph():
     graph = StateGraph(AgentState)
-    graph.add_node("supervisor", route_request)
+    graph.add_node("supervisor", run_supervisor_node)
     graph.add_node("knowledge", retrieve_for_knowledge_agent)
     graph.add_node("data_analyst", run_data_analysis)
     graph.add_node("tools_actions", run_action_proposal)
     graph.add_node("general", run_general_response)
-    graph.add_node("review", review_specialist_result)
+    graph.add_node("review", run_review_node)
     graph.add_node("finalize", _merge_final_state)
 
     graph.add_edge(START, "supervisor")
@@ -204,4 +356,5 @@ def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UU
         "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query, "task_id": task_id, "answer_general": answer_general,
         "visited_agents": [], "handoff_count": 0,
         "agent_results": [], "retrievals": [],
+        "execution_trace": [],
     })
