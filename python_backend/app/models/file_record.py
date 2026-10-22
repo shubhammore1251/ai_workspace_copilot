@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     DateTime,
+    JSON,
     ForeignKey,
     String,
     UniqueConstraint,
@@ -26,6 +27,8 @@ class FileRecord(Base):
             name="uq_file_records_storage_key",
         ),
         Index("ix_file_records_conversation_id", "conversation_id"),
+        Index("ix_file_records_role_type", "file_role", "artifact_type"),
+        Index("ix_file_records_message_id", "message_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -46,6 +49,25 @@ class FileRecord(Base):
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=True,
         index=False,
+    )
+
+    # File lifecycle and provenance. Existing uploads default to user-owned source files.
+    file_role: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="upload", server_default="upload"
+    )
+    created_by_type: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="user", server_default="user"
+    )
+    artifact_type: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="source_data", server_default="source_data"
+    )
+    # The message that uploaded this file or returned this generated artifact.
+    # Nullable because upload and message creation are separate API operations.
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+    )
+    artifact_metadata: Mapped[dict] = mapped_column(
+        "metadata", JSON, nullable=False, default=dict, server_default="{}"
     )
 
     # Original filename displayed to the user.

@@ -136,7 +136,7 @@ def run_tools_actions_agent(
     llm = ChatOpenAI(
         model=settings.open_ai_model,
         api_key=settings.openai_api_key,
-        reasoning_effort="low",
+        reasoning_effort="medium",
         timeout=30,
         max_retries=1,
     ).bind_tools(tools, parallel_tool_calls=False)

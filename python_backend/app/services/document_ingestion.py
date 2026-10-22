@@ -2,6 +2,8 @@ import csv
 import logging
 import tempfile
 import uuid
+
+import pandas as pd
 from pathlib import Path
 
 from langchain_chroma import Chroma
@@ -123,6 +125,23 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                     "text": "\n".join(lines),
                     "source": "CSV rows",
                 })
+
+    elif extension == ".xls":
+        # Legacy Excel support uses xlrd (declared in pyproject.toml).
+        workbook = pd.ExcelFile(path, engine="xlrd")
+        try:
+            for sheet_name in workbook.sheet_names:
+                frame = pd.read_excel(workbook, sheet_name=sheet_name, header=None, nrows=10_000)
+                lines = []
+                for row_number, row in enumerate(frame.itertuples(index=False, name=None), start=1):
+                    values = [f"Column {index + 1}: {value}" for index, value in enumerate(row)
+                              if value is not None and str(value).strip() and not pd.isna(value)]
+                    if values:
+                        lines.append(f"Row {row_number}: " + " | ".join(values))
+                if lines:
+                    sections.append({"text": "\n".join(lines), "source": f"Sheet: {sheet_name}", "sheet": sheet_name})
+        finally:
+            workbook.close()
 
     elif extension == ".xlsx":
         workbook = load_workbook(

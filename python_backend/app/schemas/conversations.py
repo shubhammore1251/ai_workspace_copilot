@@ -99,6 +99,8 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.schemas.files import FileMetadataResponse
+
 
 ConversationTitle = Annotated[
     str,
@@ -140,6 +142,8 @@ class MessageResponse(BaseModel):
     role: str
     content: str
     created_at: datetime
+    files: list[FileMetadataResponse] = Field(default_factory=list)
+    artifacts: list[FileMetadataResponse] = Field(default_factory=list)
 
 
 class MessageListResponse(BaseModel):

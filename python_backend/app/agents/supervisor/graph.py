@@ -3,12 +3,14 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from app.agents.data_analyst.nodes import analyze_tabular_file
 from app.agents.knowledge.agent import run_knowledge_agent
 from app.agents.state import AgentState
 from app.agents.supervisor.nodes import review_specialist_result, route_request
 from app.agents.tools_agent.nodes import prepare_action
+from app.models.conversation import Message
 
 
 def _empty_retrieval(query: str) -> dict:
@@ -96,7 +98,7 @@ def run_general_response(state: AgentState) -> dict:
                 response = ChatOpenAI(
                     model=settings.open_ai_model,
                     api_key=settings.openai_api_key,
-                    reasoning_effort="low", timeout=30, max_retries=1,
+                    reasoning_effort="medium", timeout=60, max_retries=2,
                 ).invoke([
                     SystemMessage(content=(
                         "You are AI Workspace Copilot. Answer the user's request directly. "
@@ -352,8 +354,23 @@ agent_graph = build_agent_graph()
 
 
 def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, query: str, task_id: uuid.UUID | None = None, answer_general: bool = False) -> dict[str, Any]:
+    # Include recent user turns so short follow-ups such as "can you try again now"
+    # retain the intent of an earlier attachment-inspection request.
+    prior_user_messages = db.scalars(
+        select(Message.content)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+            Message.content != query,
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(8)
+    ).all()
+    recent_context = "\n".join(reversed([str(item) for item in prior_user_messages]))
     return agent_graph.invoke({
-        "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query, "task_id": task_id, "answer_general": answer_general,
+        "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query,
+        "recent_conversation_context": recent_context,
+        "task_id": task_id, "answer_general": answer_general,
         "visited_agents": [], "handoff_count": 0,
         "agent_results": [], "retrievals": [],
         "execution_trace": [],

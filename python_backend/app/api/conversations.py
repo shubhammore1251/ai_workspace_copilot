@@ -31,13 +31,43 @@ from app.schemas.conversations import ChatTurnResponse
 from app.schemas.files import FileMetadataResponse
 from app.models.file_record import FileRecord
 
-from app.api.files import get_owned_conversation
+from app.api.files import get_owned_conversation, serialize_file_record
 
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+
+def _message_payloads(db: Session, messages, user_id: uuid.UUID, conversation_id: uuid.UUID) -> list[dict]:
+    """Attach files/artifacts from file_records to each message in a conversation."""
+    messages = list(messages)
+    if not messages:
+        return []
+    message_ids = [message.id for message in messages]
+    records = list(db.scalars(
+        select(FileRecord)
+        .where(
+            FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
+            FileRecord.message_id.in_(message_ids),
+            FileRecord.deletion_status == "active",
+        )
+        .order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
+    ).all())
+    by_message: dict[uuid.UUID, list[dict]] = {}
+    for record in records:
+        by_message.setdefault(record.message_id, []).append(serialize_file_record(record))
+    result = []
+    for message in messages:
+        payload = MessageResponse.model_validate(message).model_dump(mode="python")
+        attached = by_message.get(message.id, [])
+        payload["files"] = attached
+        payload["artifacts"] = [item for item in attached if item.get("file_role") == "generated_artifact"]
+        result.append(payload)
+    return result
 
 
 @router.post(
@@ -76,12 +106,16 @@ def get_conversation_endpoint(
     db: DbSession,
     current_user: CurrentUser,
 ):
-    return get_conversation(
-        db,
-        current_user.id,
-        conversation_id,
-        include_messages=True,
+    conversation = get_conversation(
+        db, current_user.id, conversation_id, include_messages=True
     )
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+        "messages": _message_payloads(db, conversation.messages, current_user.id, conversation_id),
+    }
 
 
 @router.get(
@@ -95,13 +129,14 @@ def list_conversation_files(
 ):
     get_owned_conversation(db, conversation_id, user.id)
 
-    return db.scalars(
+    records = db.scalars(
         select(FileRecord).where(
             FileRecord.user_id == user.id,
             FileRecord.conversation_id == conversation_id,
             FileRecord.deletion_status == "active",
-        )
+        ).order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
     ).all()
+    return [serialize_file_record(record) for record in records]
 
 
 @router.get(
@@ -122,7 +157,7 @@ def list_messages_endpoint(
         limit=limit,
         offset=offset,
     )
-    return {"items": items, "total": total}
+    return {"items": _message_payloads(db, items, current_user.id, conversation_id), "total": total}
 
 
 @router.post(
@@ -145,8 +180,8 @@ def add_message_endpoint(
     )
 
     return {
-        "user_message": user_message,
-        "assistant_message": assistant_message,
+        "user_message": _message_payloads(db, [user_message], current_user.id, conversation_id)[0],
+        "assistant_message": _message_payloads(db, [assistant_message], current_user.id, conversation_id)[0],
         "citations": citations,
         "execution": execution,
     }

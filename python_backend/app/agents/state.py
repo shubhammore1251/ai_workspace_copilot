@@ -19,6 +19,7 @@ class AgentState(TypedDict, total=False):
     task_id: uuid.UUID | None
     answer_general: bool
     query: str
+    recent_conversation_context: str
     db: Session
     route: AgentRoute
     retrieval: dict[str, Any]

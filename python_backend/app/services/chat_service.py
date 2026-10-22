@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import Message
+from app.models.file_record import FileRecord
 from app.services.conversation_service import (
     add_user_message,
     get_conversation,
@@ -33,6 +34,9 @@ that is relevant to the latest request.
 
 Do not continue an earlier topic merely because it appears in history.
 Follow the requested format, length, and level of detail.
+If a missing choice materially changes the deliverable (for example, a report
+format is unspecified), ask one concise clarification rather than guessing.
+Prefer low-cost, fit-for-purpose solutions; do not over-engineer a response.
 Do not claim to have accessed files, external services, or tools
 unless their results are actually provided to you.
 
@@ -53,6 +57,7 @@ def _looks_like_data_analyst_clarification(content: str) -> bool:
         "available options:", "which column", "which numeric column",
         "which file should", "please select from the available columns",
         "clarify which columns", "which columns should", "which column should",
+        "which output format", "which format would you prefer", "which format do you prefer",
     )
     return any(marker in text for marker in markers)
 
@@ -111,6 +116,21 @@ def _format_data_analyst_answer(data: dict, analysis: dict) -> str:
         columns = analysis["columns"]
         lines.extend(_markdown_table(columns[:50], [key for key in ("name", "dtype", "missing_values", "missing_percentage", "unique_values") if key in columns[0]]))
         lines.append(f"Duplicate rows: {_format_value(analysis.get('duplicate_rows', 0))}")
+        invalid_dates = analysis.get("invalid_dates") or []
+        for item in invalid_dates:
+            lines.append(f"- Invalid date values in **{item.get('column')}**: {_format_value(item.get('invalid_values'))} of {_format_value(item.get('checked_values'))} non-empty values")
+        outliers = analysis.get("numeric_outliers") or []
+        if outliers:
+            lines.append("Potential numeric outliers (1.5×IQR rule; review, do not assume errors):")
+            for item in outliers[:20]:
+                lines.append(f"- **{item.get('column')}**: {_format_value(item.get('outlier_count'))} potential outlier(s)")
+
+    if analysis.get("numeric_summary"):
+        lines.extend(["", "### Numeric summary"])
+        numeric_summary = analysis["numeric_summary"]
+        for column, values in list(numeric_summary.items())[:20]:
+            if isinstance(values, dict):
+                lines.append(f"- **{column}:** " + ", ".join(f"{k}={_format_value(v)}" for k, v in values.items()))
 
     if analysis.get("statistics"):
         lines.extend(["", "### Descriptive statistics"])
@@ -132,6 +152,58 @@ def _format_data_analyst_answer(data: dict, analysis: dict) -> str:
         lines.extend(["", "Filters applied: " + "; ".join(f"{item.get('column')} {item.get('operator')} {item.get('value', item.get('values', ''))}" for item in analysis["filters_applied"])])
 
     return "\n".join(lines)
+
+
+def _associate_pending_uploads(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, user_message: Message, previous_user_message: Message | None) -> None:
+    """Associate uploads made since the previous user turn with this user message."""
+    statement = select(FileRecord).where(
+        FileRecord.user_id == user_id,
+        FileRecord.conversation_id == conversation_id,
+        FileRecord.message_id.is_(None),
+        FileRecord.file_role.in_(["upload", "cloud_import"]),
+        FileRecord.deletion_status == "active",
+    )
+    if previous_user_message is not None:
+        statement = statement.where(FileRecord.created_at > previous_user_message.created_at)
+    pending = list(db.scalars(statement).all())
+    if not pending:
+        return
+    try:
+        for record in pending:
+            record.message_id = user_message.id
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not associate uploaded files with user message %s", user_message.id)
+
+
+def _associate_artifacts_with_message(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, assistant_message: Message, artifacts: list[dict] | None) -> None:
+    """Link persisted artifacts to the assistant response that returned them."""
+    ids: list[uuid.UUID] = []
+    for artifact in artifacts or []:
+        raw_id = artifact.get("file_id") or artifact.get("id")
+        if not raw_id:
+            continue
+        try:
+            ids.append(uuid.UUID(str(raw_id)))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    if not ids:
+        return
+    try:
+        records = list(db.scalars(select(FileRecord).where(
+            FileRecord.id.in_(ids),
+            FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
+            FileRecord.file_role == "generated_artifact",
+            FileRecord.deletion_status == "active",
+        )).all())
+        for record in records:
+            record.message_id = assistant_message.id
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not associate artifacts with assistant message %s", assistant_message.id)
 
 
 def process_chat_message(
@@ -169,11 +241,20 @@ def process_chat_message(
             "Do not treat the clarification answer as a standalone analysis request."
         )
 
+    previous_user_message = db.scalar(
+        select(Message)
+        .where(Message.conversation_id == conversation_id, Message.role == "user")
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
     user_message = add_user_message(
         db=db,
         user_id=user_id,
         conversation_id=conversation_id,
         content=content,
+    )
+    _associate_pending_uploads(
+        db, user_id, conversation_id, user_message, previous_user_message
     )
 
     # Route the request through the LangGraph supervisor workflow.
@@ -272,9 +353,27 @@ def process_chat_message(
             execution,
         )
 
-    # Return completed Data Analyst results directly.
-    # Do not let the final-answer LLM override calculated figures.
-    # Return completed Data Analyst results using the actual calculated data.
+    if execution.get("final_agent") == "data_analyst" and agent_result.get("status") == "failed":
+        error_code = agent_result.get("error_code") or "analysis_error"
+        answer = (
+            "I couldn't complete the data analysis. No calculated result is being presented as successful. "
+            "Please check that the file is fully ingested, supported, and contains a readable table, then retry. "
+            f"(Error: {error_code})"
+        )
+        execution = dict(execution)
+        execution["status"] = "failed"
+        assistant_message = Message(conversation_id=conversation_id, role="assistant", content=answer)
+        try:
+            db.add(assistant_message)
+            db.commit()
+            db.refresh(assistant_message)
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Failed to persist the Data Analyst failure response")
+            raise HTTPException(status_code=500, detail="The analysis failure response could not be saved.") from exc
+        return user_message, assistant_message, retrieval.get("sources", []), execution
+
+    # Return completed Data Analyst results directly. Do not let the final-answer LLM override calculated figures.
     if (
         execution.get("final_agent") == "data_analyst"
         and agent_result.get("status") == "completed"
@@ -299,13 +398,9 @@ def process_chat_message(
         answer = _format_data_analyst_answer(data, analysis)
         execution = dict(execution)
         artifacts = list(agent_result.get("artifacts", []))
-        if re.search(r"\b(report|executive summary|written findings)\b", workflow_query, re.IGNORECASE):
-            artifacts.append({
-                "type": "report",
-                "format": "markdown",
-                "title": f"Data analysis report — {data.get('filename', 'uploaded file')}",
-                "content": answer,
-            })
+        warnings = agent_result.get("warnings") or []
+        if warnings:
+            answer += "\n\n### Artifact warnings\n" + "\n".join(f"- {warning}" for warning in warnings)
         execution["artifacts"] = artifacts
 
         assistant_message = Message(
@@ -318,6 +413,9 @@ def process_chat_message(
             db.add(assistant_message)
             db.commit()
             db.refresh(assistant_message)
+            _associate_artifacts_with_message(
+                db, user_id, conversation_id, assistant_message, artifacts
+            )
         except Exception as exc:
             db.rollback()
             logger.exception(
@@ -403,7 +501,7 @@ def process_chat_message(
         llm = ChatOpenAI(
             model=settings.open_ai_model,
             api_key=settings.openai_api_key,
-            reasoning_effort="low",
+            reasoning_effort="medium",
             timeout=30,
             max_retries=1,
         )
@@ -436,6 +534,10 @@ def process_chat_message(
         db.add(assistant_message)
         db.commit()
         db.refresh(assistant_message)
+        _associate_artifacts_with_message(
+            db, user_id, conversation_id, assistant_message,
+            list((execution or {}).get("artifacts") or []),
+        )
 
     except Exception as exc:
         db.rollback()

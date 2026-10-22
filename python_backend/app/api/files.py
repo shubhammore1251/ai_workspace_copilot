@@ -1,4 +1,3 @@
-
 import asyncio
 import csv
 import hashlib
@@ -59,6 +58,8 @@ MAX_AUDIO_SECONDS = 300
 ALLOWED_EXTENSIONS = {
     ".csv",
     ".xlsx",
+    ".xls",
+    ".docx",
     ".pdf",
     ".png",
     ".jpg",
@@ -75,6 +76,8 @@ SUPPORTED_INGESTION_EXTENSIONS = {
     ".pdf",
     ".csv",
     ".xlsx",
+    ".xls",
+    ".docx",
     ".png",
     ".jpg",
     ".jpeg",
@@ -88,6 +91,8 @@ SUPPORTED_INGESTION_EXTENSIONS = {
 
 CONTENT_TYPES = {
     ".csv": "text/csv",
+    ".xls": "application/vnd.ms-excel",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": (
         "application/vnd.openxmlformats-officedocument."
         "spreadsheetml.sheet"
@@ -103,6 +108,16 @@ CONTENT_TYPES = {
     ".ogg": "audio/ogg",
     ".flac": "audio/flac",
 }
+
+
+def serialize_file_record(record: FileRecord) -> dict:
+    """Serialize safe file metadata and a backend-mediated download URL."""
+    payload = FileMetadataResponse.model_validate(record).model_dump(mode="python")
+    if record.conversation_id:
+        payload["download_url"] = (
+            f"/api/v1/files/{record.id}/download?conversation_id={record.conversation_id}"
+        )
+    return payload
 
 
 def clean_filename(filename: str) -> str:
@@ -284,7 +299,7 @@ def validate_file(
         raise HTTPException(413, "File exceeds the upload limit")
 
     try:
-        if extension in {".csv", ".xlsx"}:
+        if extension in {".csv", ".xlsx", ".xls"}:
             if size_bytes > MAX_TABULAR_BYTES:
                 raise ValueError(
                     "CSV and XLSX files must not exceed 10 MB"
@@ -292,8 +307,13 @@ def validate_file(
 
             if extension == ".csv":
                 validate_csv(path)
-            else:
+            elif extension == ".xlsx":
                 validate_xlsx(path)
+            else:
+                import pandas as pd
+                frame = pd.read_excel(path, engine="xlrd", nrows=MAX_XLSX_ROWS + 1)
+                if len(frame) > MAX_XLSX_ROWS or len(frame.columns) > MAX_COLUMNS:
+                    raise ValueError("Spreadsheet contains too many rows or columns")
 
         elif extension == ".pdf":
             validate_pdf(path)
@@ -470,7 +490,7 @@ def upload_user_file(
         db.commit()
         db.refresh(record)
 
-        return record
+        return serialize_file_record(record)
 
     except HTTPException:
         db.rollback()
@@ -525,7 +545,7 @@ def list_user_files(
         .order_by(FileRecord.created_at.desc())
     )
 
-    return list(db.scalars(statement).all())
+    return [serialize_file_record(record) for record in db.scalars(statement).all()]
 
 
 @router.get(
@@ -540,9 +560,8 @@ def get_user_file(
 ):
     get_owned_conversation(db, conversation_id, user.id)
 
-    return get_owned_file(
-        db, file_id, user.id, conversation_id
-    )
+    record = get_owned_file(db, file_id, user.id, conversation_id)
+    return serialize_file_record(record)
 
 
 @router.post(
@@ -665,6 +684,8 @@ def download_user_file(
         ) from exc
 
     safe_filename = quote(record.original_filename, safe="")
+    ascii_filename = re.sub(r"[^A-Za-z0-9._ -]", "_", record.original_filename).strip(" .") or "download"
+    ascii_filename = ascii_filename.replace('"', "_")
 
     def stream():
         try:
@@ -680,10 +701,10 @@ def download_user_file(
 
     return StreamingResponse(
         stream(),
-        media_type="application/octet-stream",
+        media_type=record.content_type or "application/octet-stream",
         headers={
             "Content-Disposition": (
-                f"attachment; filename*=UTF-8''{safe_filename}"
+                f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{safe_filename}"
             ),
             "X-Content-Type-Options": "nosniff",
             "Content-Length": str(response["ContentLength"]),

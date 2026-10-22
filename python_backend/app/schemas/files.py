@@ -1,11 +1,11 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class FileMetadataResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: uuid.UUID
     conversation_id: uuid.UUID | None = None
@@ -14,6 +14,12 @@ class FileMetadataResponse(BaseModel):
     content_type: str
     size_bytes: int
     sha256: str
+    file_role: str = "upload"
+    created_by_type: str = "user"
+    artifact_type: str = "source_data"
+    message_id: uuid.UUID | None = None
+    download_url: str | None = None
+    metadata: dict = Field(default_factory=dict, validation_alias="artifact_metadata")
     ingestion_status: str
     created_at: datetime
     updated_at: datetime
