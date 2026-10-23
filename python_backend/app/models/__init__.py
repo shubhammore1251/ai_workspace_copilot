@@ -6,6 +6,7 @@ from app.models.file_record import FileRecord
 from app.models.task import Task, TaskEvent
 from app.models.conversation import Conversation, Message
 from app.models.file_extraction import FileExtraction
+from app.models.github_connection import GitHubOAuthState, GitHubConnection, GitHubRepository
 
 __all__ = [
     "User",
@@ -17,4 +18,7 @@ __all__ = [
     "Conversation",
     "Message",
     "FileExtraction",
+    "GitHubOAuthState",
+    "GitHubConnection",
+    "GitHubRepository",
 ]

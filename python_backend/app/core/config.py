@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     chroma_persist_directory: str = ".chroma"
     openai_embedding_model: str = "text-embedding-3-small"
 
+    # GitHub App: configure read-only repository permissions and expiring user tokens.
+    github_app_slug: str = ""
+    github_app_client_id: str = ""
+    github_app_client_secret: str = ""
+    github_oauth_callback_url: str = "http://localhost:8000/api/v1/github/oauth/callback"
+    github_setup_callback_url: str = "http://localhost:8000/api/v1/github/setup"
+    github_frontend_success_url: str = ""
+    github_token_encryption_key: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
