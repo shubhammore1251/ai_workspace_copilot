@@ -7,8 +7,8 @@
 - [x] Hybrid retrieval: Chroma vector search + BM25 + reciprocal-rank fusion + heuristic reranking
 - [x] Image description and audio transcription persisted as `FileExtraction`
 - [x] Upload, explicit ingestion, status and bounded extraction-result APIs
-- [x] CSV/XLSX analysis, DOCX text/native tables, and limited delimited PDF/image table analysis
-- [x] LangGraph supervisor with bounded Knowledge/Data Analyst handoff
+- [ ] Dedicated Data Analyst Agent is not present in the current source tree; do not treat structured CSV/XLSX agent analysis as implemented
+- [x] LangGraph supervisor with bounded Knowledge/Tools handoff
 - [x] Optional Tavily search and BeautifulSoup public-page reader with URL, redirect, content-type and size controls
 - [x] Composio discovery scoped to connected Gmail/Drive/Sheets accounts, with a strict action-name allowlist
 - [x] Read-only Composio tool calls execute through the user-scoped tool wrapper
@@ -17,6 +17,7 @@
 
 ## Remaining limitations
 - [ ] Full end-to-end testing with real PostgreSQL, B2, OpenAI, Tavily, and Composio accounts is environment-dependent and has not been performed in this review container.
+- [ ] Support Resolution graph currently drafts from ticket/triage/history only; owner-scoped RAG evidence retrieval and citation-backed resolution remain to be integrated.
 - [ ] PDF/image structured table analysis is intentionally limited to clearly delimited extracted tables; this is not general OCR/table-layout reconstruction.
 - [ ] DOCX structured analysis uses the first native table. Multi-table selection is not implemented.
 - [ ] Tool names and arguments depend on the connected toolkit's current Composio catalog. Only explicitly permitted action-name patterns are exposed; unsupported actions fail closed.

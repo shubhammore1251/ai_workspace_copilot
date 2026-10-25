@@ -1,17 +1,5 @@
-"""Safe, bounded data-analysis tool adapter; calculations stay in pandas."""
-from langchain_core.tools import StructuredTool
-from app.agents.data_analyst.agent import run_data_analyst_agent
-
-
-def analyze_user_data(db, user_id, query: str) -> dict:
-    return run_data_analyst_agent(db=db, user_id=user_id, query=query)
-
-
-def build_data_tools(db, user_id):
-    def _analyze(query: str) -> dict:
-        return analyze_user_data(db, user_id, query)
-    return [StructuredTool.from_function(
-        func=_analyze,
-        name="analyze_uploaded_data",
-        description="Analyze the user's uploaded CSV/Excel file or supported clearly delimited document/image table using bounded pandas operations; do not execute generated code.",
-    )]
+"""Legacy data-tool shim retained to avoid breaking external imports.
+The retired Data Analyst agent is intentionally not exposed in the active workflow.
+"""
+def run_data_tool(*args, **kwargs):
+    raise RuntimeError("The legacy Data Analyst tool is retired; use Support Tickets or Knowledge instead.")

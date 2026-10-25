@@ -1,20 +1,29 @@
-from app.agents.supervisor.nodes import route_request
+from types import SimpleNamespace
+
+from app.agents.supervisor import nodes
 
 
-def test_explicit_attached_file_inspection_routes_to_data_analyst():
-    result = route_request({
-        "query": "check the file attached in this conversation for this",
-    })
-    assert result["route"] == "data_analyst"
-    assert result["execution_trace"][0]["reason"] == (
-        "explicit_conversation_attachment_inspection"
-    )
+def test_uploaded_document_route_is_knowledge(monkeypatch):
+    class FakeRouter:
+        def invoke(self, messages):
+            return SimpleNamespace(route="knowledge")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def with_structured_output(self, schema):
+            assert schema.__name__ == "SupervisorDecision"
+            return FakeRouter()
+
+    monkeypatch.setattr(nodes, "ChatOpenAI", FakeChatOpenAI)
+    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
+    result = nodes.route_request({"query": "Please inspect the PDF I uploaded and summarize it."})
+    assert result["route"] == "knowledge"
 
 
-def test_short_follow_up_preserves_prior_attachment_inspection_intent():
-    result = route_request({
-        "query": "can you try again now",
-        "recent_conversation_context": "check the file attached in this conversation for this",
-    })
-    assert result["route"] == "data_analyst"
-    assert result["execution_trace"][0]["reason"] == "attachment_inspection_follow_up"
+def test_missing_api_key_falls_back_to_general(monkeypatch):
+    monkeypatch.setattr(nodes.settings, "openai_api_key", "")
+    result = nodes.route_request({"query": "Check the attached file"})
+    assert result["route"] == "general"
+    assert result["execution_trace"][0]["reason"] == "openai_api_key_missing"

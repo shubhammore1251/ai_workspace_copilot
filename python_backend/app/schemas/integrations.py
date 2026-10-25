@@ -1,0 +1,36 @@
+import uuid
+from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict
+
+class IntegrationCredentialCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+
+class IntegrationCredentialCreated(BaseModel):
+    id: uuid.UUID
+    name: str
+    client_id: str
+    client_secret: str
+    signing_instructions: str
+    created_at: datetime
+
+class IntegrationCredentialResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+    client_id: str
+    status: str
+    created_at: datetime
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+
+class WebhookTicketPayload(BaseModel):
+    external_ticket_id: str = Field(min_length=1, max_length=300)
+    customer_email: str | None = Field(default=None, max_length=320)
+    subject: str = Field(min_length=3, max_length=300)
+    body: str = Field(min_length=5, max_length=20000)
+    source: str = Field(default="webhook", max_length=30)
+
+class WebhookIngestResponse(BaseModel):
+    status: str
+    ticket_id: uuid.UUID | None = None
+    reason: str | None = None

@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 
 AgentRoute = Literal[
     "knowledge",
-    "data_analyst",
     "tools_actions",
     "general",
+    "support_resolution",
 ]
 
 
@@ -22,6 +22,16 @@ class AgentState(TypedDict, total=False):
     recent_conversation_context: str
     db: Session
     route: AgentRoute
+
+    # Support-ticket workflow fields
+    workflow_type: str
+    support_ticket: Any
+    support_triage: dict[str, Any]
+    support_customer_history: dict[str, Any]
+    support_duplicate_of: Any
+    support_tool_query: str | None
+    support_resolution: dict[str, Any]
+
     retrieval: dict[str, Any]
     agent_result: dict[str, Any]
     visited_agents: list[str]

@@ -21,7 +21,9 @@ class ConnectorConnection(Base):
         UniqueConstraint(
             "user_id",
             "provider",
-            name="uq_connector_connections_user_provider",
+            "purpose",
+            "display_name",
+            name="uq_connector_connections_user_provider_purpose_name",
         ),
     )
 
@@ -42,6 +44,10 @@ class ConnectorConnection(Base):
         String(50),
         nullable=False,
     )
+
+    purpose: Mapped[str] = mapped_column(String(30), nullable=False, default="general", server_default="general")
+
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False, default="Primary connection", server_default="Primary connection")
 
     toolkit_slug: Mapped[str] = mapped_column(
         String(100),
@@ -81,6 +87,12 @@ class ConnectorConnection(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+    last_email_sync_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    email_page_token: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

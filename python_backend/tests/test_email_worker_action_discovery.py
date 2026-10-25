@@ -1,0 +1,97 @@
+from types import SimpleNamespace
+from uuid import uuid4
+
+from app.services import email_ingestion_worker as worker
+
+
+class FakeTool:
+    def __init__(self, name, parameters, result=None):
+        self.name = name
+        self.input_parameters = {"properties": {key: {} for key in parameters}}
+        self.result = result or {"messages": []}
+        self.calls = []
+
+    def invoke(self, arguments):
+        self.calls.append(arguments)
+        return self.result
+
+
+class FakeTools:
+    def __init__(self, tools):
+        self.available = tools
+        self.kwargs = None
+
+    def get(self, *args, **kwargs):
+        self.kwargs = (args, kwargs)
+        return self.available
+
+
+def test_discovers_action_scoped_to_connected_account(monkeypatch):
+    irrelevant = FakeTool("GMAIL_SEND_EMAIL", {"to", "subject", "body"})
+    read_action = FakeTool(
+        "GMAIL_FETCH_EMAILS",
+        {"user_id", "query", "max_results", "page_token"},
+        {"messages": [{"id": "m1"}], "nextPageToken": "next"},
+    )
+    fake_tools = FakeTools([irrelevant, read_action])
+    fake_client = SimpleNamespace(tools=fake_tools)
+    monkeypatch.setattr(worker, "get_composio_client", lambda: fake_client)
+    connection = SimpleNamespace(
+        user_id=uuid4(),
+        composio_user_id="workspace-user",
+        connected_account_id="connected-account-123",
+        toolkit_slug="gmail",
+    )
+
+    selected = worker._find_search_tool(None, connection.user_id, connection)
+
+    assert selected is read_action
+    args, kwargs = fake_tools.kwargs
+    assert args == ("workspace-user",)
+    assert kwargs["connected_account_ids"] == ["connected-account-123"]
+    assert kwargs["toolkits"] == ["gmail"]
+
+
+def test_fetch_builds_only_supported_arguments(monkeypatch):
+    read_action = FakeTool(
+        "GMAIL_FETCH_EMAILS",
+        {"user_id", "query", "max_results", "page_token"},
+        {"messages": [{"id": "m1"}], "nextPageToken": "next"},
+    )
+    monkeypatch.setattr(worker, "_find_search_tool", lambda *_: read_action)
+    connection = SimpleNamespace(user_id=uuid4())
+
+    messages, next_token = worker._fetch_batch(
+        None, connection, 50, page_token="previous"
+    )
+
+    assert messages == [{"id": "m1"}]
+    assert next_token == "next"
+    assert read_action.calls == [{
+        "user_id": "me",
+        "query": "in:inbox",
+        "max_results": 50,
+        "page_token": "previous",
+    }]
+
+
+def test_discovery_fails_closed_when_no_read_action(monkeypatch):
+    fake_tools = FakeTools([FakeTool("GMAIL_SEND_EMAIL", {"to", "body"})])
+    monkeypatch.setattr(
+        worker,
+        "get_composio_client",
+        lambda: SimpleNamespace(tools=fake_tools),
+    )
+    connection = SimpleNamespace(
+        user_id=uuid4(),
+        composio_user_id="workspace-user",
+        connected_account_id="connected-account-123",
+        toolkit_slug="gmail",
+    )
+
+    try:
+        worker._find_search_tool(None, connection.user_id, connection)
+    except RuntimeError as exc:
+        assert "No suitable Gmail read/list/search action" in str(exc)
+    else:
+        raise AssertionError("Expected action discovery to fail closed")

@@ -25,10 +25,64 @@ def _client() -> OpenAI:
     )
 
 
+def _huggingface_client():
+    if not settings.huggingface_api_token.strip():
+        raise RuntimeError(
+            "Hugging Face media extraction is selected but HUGGINGFACE_API_TOKEN is not configured"
+        )
+    try:
+        from huggingface_hub import InferenceClient
+    except ImportError as exc:
+        raise RuntimeError(
+            "Hugging Face support requires the huggingface-hub package"
+        ) from exc
+    return InferenceClient(token=settings.huggingface_api_token, timeout=90)
+
+
 def extract_media_content(
     path: Path, extension: str
 ) -> tuple[str, str, str]:
-    """Return extracted text, extraction type, and model name."""
+    """Return extracted text, extraction type, and model name.
+
+    The provider is selected explicitly with MEDIA_PROVIDER. OpenAI remains the
+    default. Hugging Face is optional and only used for media extraction; the
+    embedding provider is deliberately unchanged to protect vector compatibility.
+    """
+
+    provider = settings.media_provider.strip().lower()
+    if provider not in {"openai", "huggingface"}:
+        raise ValueError("MEDIA_PROVIDER must be either 'openai' or 'huggingface'")
+
+    if provider == "huggingface":
+        client = _huggingface_client()
+        if extension in IMAGE_EXTENSIONS:
+            model = settings.huggingface_vision_model
+            result = client.image_to_text(path, model=model)
+            if isinstance(result, list):
+                text = "\n".join(
+                    str(item.get("generated_text", "")).strip()
+                    for item in result if isinstance(item, dict)
+                ).strip()
+            elif isinstance(result, dict):
+                text = str(result.get("generated_text", "")).strip()
+            else:
+                text = str(getattr(result, "generated_text", "") or "").strip()
+            if not text:
+                raise ValueError("No searchable content was extracted from image")
+            return text, "image_description", model
+
+        if extension in AUDIO_EXTENSIONS:
+            model = settings.huggingface_audio_model
+            result = client.automatic_speech_recognition(path, model=model)
+            text = str(
+                result.get("text", "") if isinstance(result, dict)
+                else getattr(result, "text", "") or ""
+            ).strip()
+            if not text:
+                raise ValueError("No speech transcript was produced")
+            return text, "audio_transcription", model
+
+        raise ValueError(f"Media extraction is not supported for {extension}")
 
     client = _client()
 
@@ -107,6 +161,7 @@ def save_extraction(
     status: str,
     extracted_text: str | None = None,
     error_message: str | None = None,
+    provider: str | None = None,
 ) -> None:
     """Insert or update the durable extraction record."""
 
@@ -118,14 +173,14 @@ def save_extraction(
             file_id=file_record.id,
             user_id=file_record.user_id,
             extraction_type=extraction_type,
-            provider="openai",
+            provider=provider or settings.media_provider.strip().lower() or "openai",
             model_name=model_name,
             status=status,
         )
         db.add(record)
 
     record.extraction_type = extraction_type
-    record.provider = "openai"
+    record.provider = provider or settings.media_provider.strip().lower() or "openai"
     record.model_name = model_name
     record.status = status
     # Keep the last successful extraction until a replacement succeeds.

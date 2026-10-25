@@ -217,3 +217,56 @@ def test_save_extraction_updates_text_after_success(file_record):
     assert existing.status == "completed"
     assert existing.extracted_text == "New extracted text"
     assert existing.error_message is None
+
+def test_huggingface_image_extraction_uses_configured_hosted_model(
+    monkeypatch, tmp_path
+):
+    image_path = tmp_path / "sample.png"
+    image_path.write_bytes(b"fake-image-bytes")
+    calls = []
+
+    fake_client = SimpleNamespace(
+        image_to_text=lambda path, model: (
+            calls.append((path, model))
+            or [{"generated_text": "A bar chart with three columns."}]
+        )
+    )
+    monkeypatch.setattr(media_extraction.settings, "media_provider", "huggingface")
+    monkeypatch.setattr(media_extraction.settings, "huggingface_vision_model", "test/blip")
+    monkeypatch.setattr(media_extraction, "_huggingface_client", lambda: fake_client)
+
+    text, extraction_type, model = media_extraction.extract_media_content(
+        image_path, ".png"
+    )
+
+    assert text == "A bar chart with three columns."
+    assert extraction_type == "image_description"
+    assert model == "test/blip"
+    assert calls == [(image_path, "test/blip")]
+
+
+def test_huggingface_audio_extraction_uses_configured_hosted_model(
+    monkeypatch, tmp_path
+):
+    audio_path = tmp_path / "sample.wav"
+    audio_path.write_bytes(b"fake-audio-bytes")
+    calls = []
+
+    fake_client = SimpleNamespace(
+        automatic_speech_recognition=lambda path, model: (
+            calls.append((path, model))
+            or {"text": "The service is unavailable."}
+        )
+    )
+    monkeypatch.setattr(media_extraction.settings, "media_provider", "huggingface")
+    monkeypatch.setattr(media_extraction.settings, "huggingface_audio_model", "test/whisper")
+    monkeypatch.setattr(media_extraction, "_huggingface_client", lambda: fake_client)
+
+    text, extraction_type, model = media_extraction.extract_media_content(
+        audio_path, ".wav"
+    )
+
+    assert text == "The service is unavailable."
+    assert extraction_type == "audio_transcription"
+    assert model == "test/whisper"
+    assert calls == [(audio_path, "test/whisper")]

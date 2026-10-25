@@ -20,14 +20,21 @@ def rerank_hits(query: str, hits: list[RetrievalHit], *, limit: int = 6) -> list
     phrase = " ".join(query.lower().split())
     rescored = []
     for original_rank, hit in enumerate(hits, start=1):
+        metadata = hit.document.metadata or {}
         content = hit.document.page_content.lower()
-        content_terms = set(token.lower() for token in _WORD_RE.findall(content))
+        # Paths are strong evidence for repository questions (e.g. route, service,
+        # schema, tests). Score them separately so matching filenames can surface.
+        path_text = " ".join(str(metadata.get(key, "")) for key in ("path", "filename", "source")).lower()
+        searchable_text = f"{path_text} {content}"
+        content_terms = set(token.lower() for token in _WORD_RE.findall(searchable_text))
+        path_terms = set(token.lower() for token in _WORD_RE.findall(path_text))
         coverage = len(query_terms & content_terms) / max(1, len(query_terms))
-        phrase_bonus = 0.25 if phrase and phrase in content else 0.0
+        phrase_bonus = 0.25 if phrase and phrase in searchable_text else 0.0
+        path_coverage = len(query_terms & path_terms) / max(1, len(query_terms))
         # Rank-based component keeps score scales from different retrievers comparable.
         rank = hit.rank or original_rank
         rank_score = 1.0 / (60 + rank)
-        score = (0.65 * coverage) + phrase_bonus + (0.35 * rank_score)
+        score = (0.55 * coverage) + (0.25 * path_coverage) + phrase_bonus + (0.20 * rank_score)
         rescored.append((score, original_rank, hit))
 
     rescored.sort(key=lambda item: (item[0], -item[1]), reverse=True)

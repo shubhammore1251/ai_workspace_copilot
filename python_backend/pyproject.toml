@@ -18,11 +18,13 @@ dependencies = [
     "cryptography>=42.0,<47",
 
     "langchain",
+    "langchain-core",
     "langgraph",
     "langchain-openai",
     "langchain-chroma",
     "langgraph-checkpoint-postgres",
     "openai",
+    "huggingface-hub>=0.27,<2",
     "chromadb",
 
     "composio",

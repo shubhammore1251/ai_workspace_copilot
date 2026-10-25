@@ -34,21 +34,14 @@ def test_composio_tool_name_policy_only_allows_known_reads_and_writes():
     assert classify_tool_name("SLACK_SEND_MESSAGE", "gmail") is None
 
 
-def test_text_table_parser_accepts_pipe_table_and_rejects_prose():
-    pytest.importorskip("pandas")
-    from app.agents.data_analyst.agent import _text_to_dataframe
+def test_support_triage_classifies_billing_and_marks_duplicate_charge_urgent():
+    from app.services.ticket_ingestion import classify_ticket
 
-    frame = _text_to_dataframe(
-        "| Product | Sales |\n| --- | ---: |\n| A | 10 |\n| B | 20 |"
-    )
-    assert list(frame.columns) == ["Product", "Sales"]
-    assert frame.to_dict(orient="records") == [
-        {"Product": "A", "Sales": "10"},
-        {"Product": "B", "Sales": "20"},
-    ]
-
-    with pytest.raises(ValueError, match="No reliably delimited table"):
-        _text_to_dataframe("This is prose, not a table.")
+    result = classify_ticket("Subscription payment", "I was charged twice this month.")
+    assert result["category"] == "billing"
+    assert result["priority"] == "urgent"
+    assert result["recommended_action"] == "escalate"
+    assert "invoice_or_transaction_reference" in result["missing_information"]
 
 
 def test_url_reader_rejects_localhost_without_network_access():

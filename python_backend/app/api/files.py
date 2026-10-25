@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfReader
+from docx import Document as DocxDocument
 from mutagen import File as MutagenFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session

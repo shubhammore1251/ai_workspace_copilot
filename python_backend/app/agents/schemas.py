@@ -4,7 +4,6 @@ from pydantic import BaseModel, Field
 
 AgentName = Literal[
     "knowledge",
-    "data_analyst",
     "tools_actions",
 ]
 
@@ -12,14 +11,13 @@ AgentName = Literal[
 class SupervisorDecision(BaseModel):
     route: Literal[
         "knowledge",
-        "data_analyst",
         "tools_actions",
         "general",
     ] = Field(
         description=(
-            "Choose knowledge for uploaded-document questions; "
-            "data_analyst for CSV/XLSX analysis; tools_actions for "
-            "requested external actions; general for ordinary questions."
+            "Choose knowledge for uploaded workspace documents and public-web "
+            "evidence; tools_actions for requested external actions; "
+            "general for ordinary questions."
         )
     )
 
@@ -38,9 +36,9 @@ class AgentResult(BaseModel):
 
 
 class SupervisorReview(BaseModel):
-    next_route: Literal["knowledge", "data_analyst", "done"] = Field(
+    next_route: Literal["knowledge", "done"] = Field(
         description=(
-            "Choose one complementary specialist only when the request "
-            "clearly needs it; otherwise choose done."
+            "Choose knowledge as one complementary specialist "
+            "only when the request clearly needs it; otherwise choose done."
         )
     )

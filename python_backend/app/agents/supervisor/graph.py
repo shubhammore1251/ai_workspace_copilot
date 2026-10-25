@@ -5,12 +5,12 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
-from app.agents.data_analyst.nodes import analyze_tabular_file
 from app.agents.knowledge.agent import run_knowledge_agent
 from app.agents.state import AgentState
 from app.agents.supervisor.nodes import review_specialist_result, route_request
 from app.agents.tools_agent.nodes import prepare_action
 from app.models.conversation import Message
+from app.agents.support_resolution.graph import run_support_resolution
 
 
 def _empty_retrieval(query: str) -> dict:
@@ -53,6 +53,14 @@ def _record(
 
     if operation:
         event["operation"] = operation
+
+    diagnostics = data.get("diagnostics", {}) if isinstance(data, dict) else {}
+    if isinstance(diagnostics, dict):
+        event["model_calls"] = int(diagnostics.get("model_calls", 0) or 0)
+        if diagnostics.get("total_elapsed_ms") is not None:
+            event["agent_elapsed_ms"] = diagnostics["total_elapsed_ms"]
+        if diagnostics:
+            event["diagnostics"] = diagnostics
 
     if result.get("status") == "failed":
         event["error_code"] = result.get("error_code", "unknown_error")
@@ -126,12 +134,6 @@ def run_general_response(state: AgentState) -> dict:
             "data": {}, "citations": [], "artifacts": [], "error": None,
         }
     return _record(state, "general", result, _empty_retrieval(state["query"]))
-
-
-def run_data_analysis(state: AgentState) -> dict:
-    result = analyze_tabular_file(state)["agent_result"]
-    retrieval = _empty_retrieval(state["query"])
-    return _record(state, "data_analyst", result, retrieval)
 
 
 def run_action_proposal(state: AgentState) -> dict:
@@ -270,7 +272,11 @@ def _merge_final_state(state: AgentState) -> dict:
             else state.get("route")
         ),
         "events": execution_events,
-        "model_calls": None,
+        "model_calls": sum(
+            int(event.get("model_calls", 0) or 0)
+            for event in execution_events
+            if isinstance(event, dict)
+        ),
     }
 
     return {
@@ -284,7 +290,7 @@ def _next_route(state: AgentState) -> str:
     route = state.get("next_route", "done")
     if route == "done":
         return "finalize"
-    if route not in {"knowledge", "data_analyst"}:
+    if route != "knowledge":
         return "finalize"
     if route in state.get("visited_agents", []):
         return "finalize"
@@ -294,8 +300,20 @@ def _next_route(state: AgentState) -> str:
 
 
 def run_supervisor_node(state: AgentState) -> dict:
-    result = route_request(state)
+    # Ticket workflows enter through the same main Supervisor graph as chat.
+    # The Supervisor routes ticket state to the dedicated resolution subgraph.
+    if state.get("workflow_type") == "support_ticket":
+        return {
+            "route": "support_resolution",
+            "execution_trace": [{
+                "type": "routing",
+                "agent": "supervisor",
+                "selected_route": "support_resolution",
+                "status": "completed",
+            }],
+        }
 
+    result = route_request(state)
     return {
         **result,
         "execution_trace": result.get("execution_trace", [{
@@ -303,6 +321,24 @@ def run_supervisor_node(state: AgentState) -> dict:
             "agent": "supervisor",
             "route": result.get("route", "general"),
         }]),
+    }
+
+
+def run_support_resolution_node(state: AgentState) -> dict:
+    ticket = state["support_ticket"]
+    resolution = run_support_resolution(
+        ticket=ticket,
+        triage=state.get("support_triage") or {},
+        customer_history=state.get("support_customer_history") or {},
+        duplicate_of=state.get("support_duplicate_of"),
+        db=state["db"],
+        user_id=state["user_id"],
+        tool_query=state.get("support_tool_query"),
+    )
+    subgraph_trace = resolution.pop("execution_trace", [])
+    return {
+        "support_resolution": resolution,
+        "execution_trace": subgraph_trace,
     }
 
 
@@ -322,27 +358,30 @@ def build_agent_graph():
     graph = StateGraph(AgentState)
     graph.add_node("supervisor", run_supervisor_node)
     graph.add_node("knowledge", retrieve_for_knowledge_agent)
-    graph.add_node("data_analyst", run_data_analysis)
     graph.add_node("tools_actions", run_action_proposal)
     graph.add_node("general", run_general_response)
     graph.add_node("review", run_review_node)
     graph.add_node("finalize", _merge_final_state)
+    graph.add_node("support_resolution", run_support_resolution_node)
 
     graph.add_edge(START, "supervisor")
     graph.add_conditional_edges(
         "supervisor",
         lambda state: state.get("route", "general"),
-        {"knowledge": "knowledge", "data_analyst": "data_analyst", "tools_actions": "tools_actions", "general": "general"},
+        {
+            "knowledge": "knowledge",
+            "tools_actions": "tools_actions",
+            "general": "general",
+            "support_resolution": "support_resolution",
+        },
     )
+    graph.add_edge("support_resolution", END)
     graph.add_conditional_edges(
         "knowledge", lambda state: "review", {"review": "review"}
     )
     graph.add_conditional_edges(
-        "data_analyst", lambda state: "review", {"review": "review"}
-    )
-    graph.add_conditional_edges(
         "review", _next_route,
-        {"knowledge": "knowledge", "data_analyst": "data_analyst", "finalize": "finalize"},
+        {"knowledge": "knowledge", "finalize": "finalize"},
     )
     graph.add_edge("tools_actions", "finalize")
     graph.add_edge("general", "finalize")
@@ -375,3 +414,28 @@ def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UU
         "agent_results": [], "retrievals": [],
         "execution_trace": [],
     })
+
+
+def run_support_ticket_workflow(
+    db: Session, user_id: uuid.UUID, ticket: Any, tool_query: str | None = None
+) -> dict[str, Any]:
+    """Run ticket resolution through the main Supervisor and its resolution subgraph."""
+    result = agent_graph.invoke({
+        "db": db,
+        "user_id": user_id,
+        "query": f"Support ticket: {ticket.subject}\n{ticket.body}",
+        "workflow_type": "support_ticket",
+        "support_ticket": ticket,
+        "support_triage": ticket.triage or {},
+        "support_customer_history": (ticket.triage or {}).get("customer_history", {}),
+        "support_duplicate_of": ticket.duplicate_of,
+        "support_tool_query": tool_query,
+        "visited_agents": [],
+        "handoff_count": 0,
+        "agent_results": [],
+        "retrievals": [],
+        "execution_trace": [],
+    })
+    resolution = dict(result.get("support_resolution") or {})
+    resolution["execution_trace"] = result.get("execution_trace", [])
+    return resolution

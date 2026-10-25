@@ -293,3 +293,99 @@ def retrieve_bm25(
         )
 
     return hits
+
+
+def stage_repository_chunks(
+    *, repository_key: str, user_id: str, generation: str,
+    documents: list[Document], chunk_ids: list[str], db_path: str | Path | None = None,
+) -> None:
+    """Stage repository chunks in the existing FTS5 index without activating them."""
+    if len(documents) != len(chunk_ids):
+        raise ValueError("Each repository document must have a matching chunk ID")
+    for document in documents:
+        metadata = document.metadata or {}
+        if (str(metadata.get("user_id")) != user_id
+                or metadata.get("source_type") != "github_repository"
+                or not metadata.get("github_repo_id")):
+            raise ValueError("Repository chunk metadata failed ownership validation")
+    with _connect(db_path) as connection:
+        connection.execute(
+            "DELETE FROM bm25_chunks WHERE file_id = ? AND user_id = ? AND generation = ?",
+            (repository_key, user_id, generation),
+        )
+        connection.executemany(
+            """INSERT INTO bm25_chunks
+               (chunk_id, file_id, user_id, generation, active, metadata_json, content)
+               VALUES (?, ?, ?, ?, 0, ?, ?)""",
+            [(chunk_id, repository_key, user_id, generation,
+              json.dumps(doc.metadata, ensure_ascii=False), doc.page_content)
+             for doc, chunk_id in zip(documents, chunk_ids)],
+        )
+
+
+def activate_repository_generation(
+    *, repository_key: str, user_id: str, generation: str,
+    db_path: str | Path | None = None,
+) -> None:
+    """Activate the new repository index generation and retire its predecessors."""
+    with _connect(db_path) as connection:
+        staged = connection.execute(
+            "SELECT COUNT(*) AS n FROM bm25_chunks WHERE file_id = ? AND user_id = ? AND generation = ?",
+            (repository_key, user_id, generation),
+        ).fetchone()["n"]
+        if not staged:
+            raise RuntimeError("No staged BM25 chunks found for repository")
+        connection.execute(
+            "UPDATE bm25_chunks SET active = 0 WHERE file_id = ? AND user_id = ?",
+            (repository_key, user_id),
+        )
+        connection.execute(
+            "UPDATE bm25_chunks SET active = 1 WHERE file_id = ? AND user_id = ? AND generation = ?",
+            (repository_key, user_id, generation),
+        )
+        connection.execute(
+            "DELETE FROM bm25_chunks WHERE file_id = ? AND user_id = ? AND generation != ?",
+            (repository_key, user_id, generation),
+        )
+
+
+def delete_repository_bm25(
+    repository_key: str, user_id: str, db_path: str | Path | None = None,
+) -> None:
+    with _connect(db_path) as connection:
+        connection.execute(
+            "DELETE FROM bm25_chunks WHERE file_id = ? AND user_id = ?",
+            (repository_key, user_id),
+        )
+
+
+def retrieve_repository_bm25(
+    query: str, user_id: str, repository_ids: list[int], k: int = 8,
+    *, db_path: str | Path | None = None,
+) -> list[RetrievalHit]:
+    """Search active GitHub chunks only for the caller's selected repository IDs."""
+    if not query.strip() or k <= 0 or not repository_ids:
+        return []
+    match_query = _build_match_query(query)
+    if not match_query:
+        return []
+    keys = [f"github-repo:{repo_id}" for repo_id in repository_ids]
+    placeholders = ",".join("?" for _ in keys)
+    sql = f"""SELECT file_id, user_id, metadata_json, content, bm25(bm25_chunks) AS score
+        FROM bm25_chunks WHERE bm25_chunks MATCH ? AND user_id = ? AND active = 1
+        AND file_id IN ({placeholders})
+        AND json_extract(metadata_json, '$.source_type') = 'github_repository'
+        ORDER BY bm25(bm25_chunks) ASC LIMIT ?"""
+    with _connect(db_path) as connection:
+        rows = connection.execute(sql, [match_query, user_id, *keys, k]).fetchall()
+    hits = []
+    for rank, row in enumerate(rows, start=1):
+        try:
+            metadata = json.loads(row["metadata_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if str(metadata.get("user_id")) != user_id or str(metadata.get("github_repo_id")) not in {str(x) for x in repository_ids}:
+            continue
+        hits.append(RetrievalHit(document=Document(page_content=row["content"], metadata=metadata),
+                                 score=float(-row["score"]), source_method="bm25", rank=rank))
+    return hits

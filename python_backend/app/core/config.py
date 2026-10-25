@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     openai_vision_model: str = "gpt-4o-mini"
     openai_transcription_model: str = "gpt-4o-mini-transcribe"
 
+    # Media extraction can optionally use Hugging Face hosted inference.
+    # Embeddings remain on the configured OpenAI model to avoid mixing vector spaces.
+    media_provider: str = "openai"
+    huggingface_api_token: str = ""
+    huggingface_vision_model: str = "Salesforce/blip-image-captioning-large"
+    huggingface_audio_model: str = "openai/whisper-large-v3-turbo"
+
     session_cookie_name: str = "awc_session"
     session_idle_minutes: int = 30
     session_absolute_hours: int = 168
@@ -41,15 +48,6 @@ class Settings(BaseSettings):
     
     chroma_persist_directory: str = ".chroma"
     openai_embedding_model: str = "text-embedding-3-small"
-
-    # GitHub App: configure read-only repository permissions and expiring user tokens.
-    github_app_slug: str = ""
-    github_app_client_id: str = ""
-    github_app_client_secret: str = ""
-    github_oauth_callback_url: str = "http://localhost:8000/api/v1/github/oauth/callback"
-    github_setup_callback_url: str = "http://localhost:8000/api/v1/github/setup"
-    github_frontend_success_url: str = ""
-    github_token_encryption_key: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -14,6 +14,7 @@ from app.models.connector_connection import ConnectorConnection
 from app.models.user import User
 from app.schemas.connectors import (
     ConnectResponse,
+    ConnectRequest,
     ConnectorConnectionListResponse,
     ConnectorConnectionResponse,
     ConnectorInfo,
@@ -98,6 +99,8 @@ def response_from_connection(
         id=connection.id,
         provider=connection.provider,
         status=connection.status,
+        purpose=connection.purpose,
+        display_name=connection.display_name,
         created_at=connection.created_at,
         updated_at=connection.updated_at,
     )
@@ -129,6 +132,7 @@ def connect_provider(
     provider: Provider,
     user: CurrentUser,
     db: DbSession,
+    payload: ConnectRequest = ConnectRequest(),
 ) -> ConnectResponse:
     """Create an OAuth link for the authenticated user."""
 
@@ -138,6 +142,8 @@ def connect_provider(
         select(ConnectorConnection).where(
             ConnectorConnection.user_id == user.id,
             ConnectorConnection.provider == provider,
+            ConnectorConnection.purpose == payload.purpose,
+            ConnectorConnection.display_name == payload.display_name,
         )
     )
 
@@ -155,7 +161,7 @@ def connect_provider(
             user_id=composio_user_id,
             auth_config_id=auth_config_id,
             callback_url=settings.composio_callback_url or None,
-            allow_multiple=False,
+            allow_multiple=True,
         )
     except RuntimeError:
         raise HTTPException(
@@ -178,6 +184,8 @@ def connect_provider(
     if existing:
         connection = existing
         connection.auth_config_id = auth_config_id
+        connection.purpose = payload.purpose
+        connection.display_name = payload.display_name.strip()
         connection.composio_user_id = composio_user_id
         connection.connection_request_id = str(connection_request.id)
         connection.connected_account_id = None
@@ -186,6 +194,8 @@ def connect_provider(
         connection = ConnectorConnection(
             user_id=user.id,
             provider=provider,
+            purpose=payload.purpose,
+            display_name=payload.display_name.strip(),
             toolkit_slug=CONNECTORS[provider]["toolkit_slug"],
             auth_config_id=auth_config_id,
             composio_user_id=composio_user_id,
@@ -201,7 +211,7 @@ def connect_provider(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A connection for this provider already exists",
+            detail="A connection with this provider, purpose, and name already exists",
         )
 
     return ConnectResponse(

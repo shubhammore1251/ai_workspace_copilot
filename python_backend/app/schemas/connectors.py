@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 Provider = Literal["googledrive", "googlesheets", "gmail"]
@@ -22,6 +22,11 @@ class ConnectorInfo(BaseModel):
     configured: bool
 
 
+class ConnectRequest(BaseModel):
+    purpose: Literal["support_inbound", "outbound_email", "general"] = "general"
+    display_name: str = Field(default="Primary connection", min_length=2, max_length=120)
+
+
 class ConnectResponse(BaseModel):
     connection_id: uuid.UUID
     redirect_url: str
@@ -33,6 +38,8 @@ class ConnectorConnectionResponse(BaseModel):
 
     id: uuid.UUID
     provider: str
+    purpose: str
+    display_name: str
     status: str
     created_at: datetime
     updated_at: datetime
