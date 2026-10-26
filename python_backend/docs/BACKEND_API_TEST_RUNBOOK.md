@@ -179,16 +179,15 @@ Repeat 3.1–3.4 with a separate upload and record the file ID for each:
 - [ ] Corrupt or unsupported file content produces a clear failure without a false completed status.
 - [ ] Delete a test file with `DELETE /api/v1/files/{{fileId}}`; expect successful deletion and verify it no longer appears in list/retrieval.
 
-## 4. Data Analyst agent
+## 4. Support ticket workflow
 
-Use a CSV/XLSX with known values and a small dataset. For example: `product,amount` rows `A,10`, `A,15`, `B,5`.
-
-- [ ] Ask chat: `Analyze {{filename}} and report the row count and sum of amount.`
-- [ ] Verify arithmetic against the source data, not just whether the response sounds plausible.
-- [ ] Ask for grouping by product; verify group totals.
-- [ ] Ask for a chart if supported; verify returned chart specification/artifact metadata.
-- [ ] Try an ambiguous filename or a request referencing a file owned by another user; it must not expose the other user's data.
-- [ ] Try a PDF/image with a clearly delimited table; mark as PASS only if parsed values exactly match the source. General arbitrary PDF table extraction is not guaranteed.
+- [ ] Create a ticket and verify persisted triage fields.
+- [ ] Upload and ingest a document containing known support guidance.
+- [ ] Generate a resolution draft and verify relevant evidence/source metadata is included when retrieval finds it.
+- [ ] Verify a no-evidence case is clearly identified and does not invent product-specific claims.
+- [ ] Exercise approve, edit, reject, escalate, and resolve decisions. Approval must not send email.
+- [ ] Submit the same external webhook event twice and verify the second request is reported as a duplicate rather than creating another ticket.
+- [ ] Verify ticket list filters and `GET /api/v1/dashboard/summary` return only the authenticated user's data.
 - Result: [ ] PASS [ ] FAIL
 
 ## 5. Task API and agent workflow

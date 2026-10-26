@@ -1,20 +1,34 @@
 # Agentic Support Workflow
 
-## End-to-end flow
+## Purpose
 
-The support-resolution endpoint runs a bounded LangGraph workflow:
+The product's primary workflow helps support staff classify incoming requests, find relevant company knowledge, draft a response, and review the proposed response before any customer-facing action.
 
-1. **Supervisor** — starts and records the support workflow.
-2. **Triage Agent** — classifies the ticket, derives priority, detects urgency signals, and identifies missing information.
-3. **Customer Context** — retrieves owner-scoped ticket history and checks for likely duplicates.
-4. **Knowledge Agent** — searches completed, active workspace documents owned by the authenticated user, across that user's conversations. It records source metadata for evidence returned to the operator.
-5. **Tools Agent** — runs only when the operator explicitly supplies `tool_query`; it uses connected tools and persists external write operations for approval instead of executing them immediately.
-6. **Resolution Agent** — drafts a response grounded in ticket context and any retrieved evidence. It uses a safe fallback if the model is unavailable.
-7. **Human Review Gate** — records the draft, evidence references, execution trace, and pending review state. No customer message is sent by this workflow.
+## Components and responsibilities
 
-The existing general chat Supervisor remains responsible for routing normal chat requests to the Knowledge Agent, Tools Agent, or general response. Support tickets use this dedicated supervisor-led subgraph because ticket processing has its own persisted ticket context and safety gates.
+1. **Supervisor:** routes normal chat/task requests and directs support-ticket resolution into the dedicated support-resolution graph.
+2. **Triage Agent:** deterministic, explainable classification, priority, urgency signals, missing-information checks, and recommended action.
+3. **Customer context:** database-backed customer history and duplicate detection. Repeat contact is continuity context and must not be used to deprioritize a customer.
+4. **Knowledge retrieval:** searches only active, completed documents owned by the authenticated user. It searches eligible conversations and reranks the combined candidate set before assembling bounded evidence.
+5. **Tools & Actions:** skipped unless the operator explicitly supplies `tool_query`. Ticket body text alone never triggers a tool operation. External write actions use the existing persisted approval workflow.
+6. **Resolution Agent:** drafts using ticket context, triage, customer history, and retrieved evidence. It uses a deterministic safe fallback when escalation is required, the model is unavailable, or generation fails.
+7. **Human review gate:** persists the draft, evidence metadata, execution trace, and pending-review state. This graph does not send email.
 
-## Run a ticket through the complete workflow
+## Data boundaries
+
+- Ticket records, customer identifiers, triage output, review decisions, and draft responses are operational PostgreSQL data. They are not automatically indexed into the shared knowledge base.
+- Uploaded documents and explicitly ingested help content are the RAG corpus.
+- The ticket subject/body become the retrieval query; the retriever returns relevant indexed document passages.
+- Retrieval filters use user ownership, conversation scope, completed ingestion status, active deletion status, and eligible file IDs.
+- Retrieved document text and ticket text are untrusted content, not agent instructions.
+
+## Resolution flow
+
+`ticket created → triage → customer history / duplicate detection → workspace knowledge retrieval → prepare context and policy decision → optional operator-requested tools → draft or safe fallback → human review`
+
+The resolution API runs this graph through the main Supervisor graph. The final `resolution` payload includes `draft_response`, `draft_status`, `recommended_action`, `evidence`, `evidence_note`, `customer_history`, `execution_trace`, `review_status`, and `external_action_executed`.
+
+## API sequence
 
 Create a ticket:
 
@@ -25,18 +39,7 @@ X-CSRF-Token: <csrf-token>
 Cookie: awc_session=<session-cookie>
 ```
 
-Example body:
-
-```json
-{
-  "customer_email": "customer@example.com",
-  "subject": "Subscription payment failed",
-  "body": "My subscription payment failed today. The dashboard shows an error after payment confirmation.",
-  "source": "portal"
-}
-```
-
-Copy the returned ticket ID, then generate the resolution:
+Generate a draft:
 
 ```http
 POST /api/v1/tickets/<ticket-id>/resolve
@@ -44,17 +47,13 @@ X-CSRF-Token: <csrf-token>
 Cookie: awc_session=<session-cookie>
 ```
 
-To explicitly ask the Tools Agent to prepare a connected-tool operation, pass an operator-provided query:
+Optional operator-requested tool lookup:
 
 ```http
 POST /api/v1/tickets/<ticket-id>/resolve?tool_query=Search%20Gmail%20for%20the%20customer%20invoice
 ```
 
-Only provide `tool_query` when the operator intentionally wants a connected-tool lookup/action. External write operations remain approval-gated by the existing Tools Agent.
-
-Review the resulting `resolution` object in the ticket response. It includes `draft_response`, `recommended_action`, `evidence`, `customer_history`, `execution_trace`, `review_status`, and `external_action_executed`.
-
-Then record a review decision using the existing review endpoint:
+Record a decision:
 
 ```http
 POST /api/v1/tickets/<ticket-id>/review?decision=approve
@@ -62,14 +61,8 @@ X-CSRF-Token: <csrf-token>
 Cookie: awc_session=<session-cookie>
 ```
 
-Approval records that a human may manually send the draft; it does not send the message automatically.
+Supported decisions are `approve`, `edit`, `reject`, `escalate`, and `resolve`. `edit` also requires the `draft_response` query parameter. Approval records `approved_for_manual_send`; it does not send the response.
 
-## Safety and boundaries
+## Retrieval evaluation required
 
-- All ticket operations are scoped to the authenticated user's tickets.
-- Knowledge retrieval uses only active, completed files belonging to that user.
-- Ticket text and retrieved document content are treated as untrusted input.
-- Tool calls are not inferred from ticket content. A tool query must be explicitly supplied by the operator.
-- Tool write operations require the existing persisted approval workflow.
-- The workflow never sends a customer response automatically.
-- If there are no eligible documents, the workflow continues with an empty evidence list and explicitly notes that evidence was unavailable.
+Do not assume hybrid retrieval is better merely because it combines methods. Compare vector-only, BM25-only, hybrid RRF, and hybrid plus reranking using a fixed set of questions and labeled relevant passages. Record Recall@k and MRR/nDCG, p50/p95 latency, candidate counts, and context size. The project currently contains the implementation, not a claimed benchmark result.

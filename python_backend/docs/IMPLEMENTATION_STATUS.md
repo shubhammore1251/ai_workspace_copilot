@@ -1,37 +1,37 @@
 # Implementation Status
 
-## Backend foundation
-- [x] FastAPI app, health route, PostgreSQL models, and Alembic migrations
-- [x] Registration/login, server-side sessions, CSRF and Origin validation
-- [x] User-owned file records, B2 storage, ingestion status, and deletion flow
-- [x] Hybrid retrieval: Chroma vector search + BM25 + reciprocal-rank fusion + heuristic reranking
-- [x] Image description and audio transcription persisted as `FileExtraction`
-- [x] Upload, explicit ingestion, status and bounded extraction-result APIs
-- [ ] Dedicated Data Analyst Agent is not present in the current source tree; do not treat structured CSV/XLSX agent analysis as implemented
-- [x] LangGraph supervisor with bounded Knowledge/Tools handoff
-- [x] Optional Tavily search and BeautifulSoup public-page reader with URL, redirect, content-type and size controls
-- [x] Composio discovery scoped to connected Gmail/Drive/Sheets accounts, with a strict action-name allowlist
-- [x] Read-only Composio tool calls execute through the user-scoped tool wrapper
-- [x] Write tool calls persist a task/action plan and wait for explicit approval; the approval endpoint attempts the approved Composio execution
-- [x] `POST /api/v1/tasks/{task_id}/run` runs a queued task through the supervisor and persists task events/results
+## Core backend
+- [x] FastAPI app, PostgreSQL models, and Alembic migration history
+- [x] Session-based authentication, CSRF/Origin validation, and database-backed session revocation
+- [x] Owner-scoped file metadata, object-storage integration, extraction, ingestion status, and deletion flow
+- [x] Chroma vector retrieval and BM25 lexical retrieval
+- [x] Hybrid fusion, lightweight reranking, and bounded context assembly
+- [x] Supervisor graph for chat/task routing
+- [x] Knowledge Agent with optional configured web search and public-URL reader
+- [x] Tools & Actions with user-scoped discovery and persisted approval for external writes
+- [x] Support-ticket creation, deterministic triage, duplicate detection, and customer-history context
+- [x] Supervisor-routed support-resolution graph with workspace retrieval, draft generation/fallback, evidence metadata, and human-review gate
+- [x] External ticket webhook authenticated with client ID/client secret and idempotent external event handling
+- [x] Ticket listing filters for status, priority, category, source, and search
+- [x] User-scoped dashboard summary API with persisted counts, seven-day incoming volume, category counts, and recent ticket activity
+- [x] Development schema synchronizer preview/apply flow, plus guarded development schema reset script
 
-## Remaining limitations
-- [ ] Full end-to-end testing with real PostgreSQL, B2, OpenAI, Tavily, and Composio accounts is environment-dependent and has not been performed in this review container.
-- [ ] Support Resolution graph currently drafts from ticket/triage/history only; owner-scoped RAG evidence retrieval and citation-backed resolution remain to be integrated.
-- [ ] PDF/image structured table analysis is intentionally limited to clearly delimited extracted tables; this is not general OCR/table-layout reconstruction.
-- [ ] DOCX structured analysis uses the first native table. Multi-table selection is not implemented.
-- [ ] Tool names and arguments depend on the connected toolkit's current Composio catalog. Only explicitly permitted action-name patterns are exposed; unsupported actions fail closed.
-- [ ] External side effects cannot be made transactionally atomic with PostgreSQL. A provider may complete an action even if persisting the final result subsequently fails; the task/event history records the execution attempt.
-- [ ] The public URL reader blocks non-public DNS targets, non-standard ports, redirects and non-text content. Public-site scraping can still fail for JavaScript-rendered pages or sites that block automated clients.
+## Explicitly retired / not implemented
+- [x] Data Analyst agent is not part of the current architecture
+- [x] GitHub/repository intelligence agent is not part of the current architecture
+- [ ] Historical tickets are not automatically indexed for vector search
+- [ ] Automated email sending is not performed by the ticket approval endpoint
+- [ ] Average response time and auto-resolution metrics are not exposed as real dashboard values because reliable event timestamps/outcomes are not currently stored
 
-## Verification status
-- Python syntax compilation is checked for the delivered source archive.
-- The full pytest suite could not be run in the review container because runtime dependencies such as `langchain_core` are not installed there. Do not treat tests as passed until run in the project's configured virtual environment.
-- Run `pip install -e ".[dev]"` and `pytest -q` in `python_backend` before frontend integration.
+## Verification still required
+- [ ] Run the complete test suite in the project's Python 3.11 virtual environment with `pip install -e ".[dev]"`
+- [ ] Run API integration tests against a disposable PostgreSQL database
+- [ ] Verify the development schema sync dry-run against the current database before applying changes
+- [ ] Verify upload → ingestion → retrieval → cited chat response with a real indexed document
+- [ ] Verify ticket webhook → triage → retrieval evidence → draft → review transitions
+- [ ] Verify cross-user retrieval isolation and webhook duplicate handling under concurrent requests
+- [ ] Run provider-backed smoke tests for configured B2, OpenAI, Tavily, and Composio integrations
+- [ ] Benchmark vector-only, BM25-only, hybrid, and hybrid-plus-reranking retrieval before claiming retrieval-quality gains
+- [ ] Measure support handling time against a manual baseline before claiming time saved
 
-
-## Extension documentation
-- Backend architecture and flow: [`README.md`](README.md).
-- Composio toolkit extension procedure: [`COMPOSIO_TOOLKIT_GUIDE.md`](COMPOSIO_TOOLKIT_GUIDE.md).
-
-The source tree is implementation-complete only after the full test suite and real-provider end-to-end smoke tests pass. The code being present is not evidence that PostgreSQL, OpenAI, B2, Tavily, or Composio are correctly configured in a particular environment.
+Syntax compilation alone does not verify database/provider behavior. No benchmark improvement percentages are claimed in this document.

@@ -9,10 +9,13 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from langchain_core.documents import Document
 
 from app.core.config import settings
 from app.models.file_record import FileRecord
 from app.services.retrieval_service import retrieve as retrieve_workspace_documents
+from app.services.retrieval.base import RetrievalHit
+from app.services.retrieval.reranking import rerank_hits
 from app.services.ticket_ingestion import customer_history, detect_duplicate
 from app.agents.triage.nodes import run_triage_node
 
@@ -100,23 +103,16 @@ def _load_customer_context(state: ResolutionState) -> dict[str, Any]:
 
 
 def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
-    """Retrieve only completed, active documents owned by this user, across their conversations."""
+    """Retrieve eligible knowledge across the user's conversations, then rerank globally."""
     db, user_id = state.get("db"), state.get("user_id")
-    query = f"{state['ticket'].get('subject', '')}\n{state['ticket'].get('body', '')}"[
-        :8000
-    ].strip()
+    query = f"{state['ticket'].get('subject', '')}\n{state['ticket'].get('body', '')}"[:8000].strip()
     if db is None or user_id is None:
         return {
             "evidence": [],
             "knowledge_context": "",
-            "execution_trace": [
-                _trace(
-                    "knowledge_agent",
-                    evidence_count=0,
-                    reason="database_context_unavailable",
-                )
-            ],
+            "execution_trace": [_trace("knowledge_agent", evidence_count=0, reason="database_context_unavailable")],
         }
+
     conversation_ids = db.scalars(
         select(FileRecord.conversation_id)
         .where(
@@ -128,7 +124,8 @@ def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
         .distinct()
         .limit(100)
     ).all()
-    results: list[dict[str, Any]] = []
+
+    candidates: list[RetrievalHit] = []
     errors: list[str] = []
     for conversation_id in conversation_ids:
         try:
@@ -138,24 +135,34 @@ def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
                 query,
                 conversation_id,
                 candidate_k=8,
-                result_k=3,
-                max_context_chars=5000,
+                result_k=8,
+                max_context_chars=8000,
             )
-            for item in retrieved.get("results", []):
-                metadata = item.get("metadata") or {}
-                results.append(
-                    {
-                        "content": str(item.get("content", ""))[:5000],
-                        "source": str(
-                            metadata.get("original_filename")
-                            or metadata.get("filename")
-                            or metadata.get("file_id")
-                            or "Workspace document"
+            for index, item in enumerate(retrieved.get("results", []), start=1):
+                raw_metadata = dict(item.get("metadata") or {})
+                file_id = str(raw_metadata.get("file_id", ""))
+                source = str(
+                    raw_metadata.get("original_filename")
+                    or raw_metadata.get("filename")
+                    or file_id
+                    or "Workspace document"
+                )
+                metadata = {
+                    **raw_metadata,
+                    "file_id": file_id,
+                    "source": source,
+                    "conversation_id": str(conversation_id),
+                }
+                candidates.append(
+                    RetrievalHit(
+                        document=Document(
+                            page_content=str(item.get("content", ""))[:5000],
+                            metadata=metadata,
                         ),
-                        "file_id": str(metadata.get("file_id", "")),
-                        "conversation_id": str(conversation_id),
-                        "score": item.get("score"),
-                    }
+                        score=float(item.get("score") or 0.0),
+                        source_method=str(item.get("retrieval_method", "hybrid")),
+                        rank=int(item.get("rank") or index),
+                    )
                 )
         except Exception as exc:
             logger.warning(
@@ -163,22 +170,36 @@ def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
                 type(exc).__name__,
             )
             errors.append(type(exc).__name__)
-    # Retrieval scores can be incomparable across conversation collections; preserve
-    # per-query ordering and cap evidence rather than pretending to globally rerank it.
-    evidence = results[:8]
+
+    # The underlying per-conversation retrieval scores are not globally comparable.
+    # Rerank the combined candidate set with the same deterministic reranker used by chat.
+    reranked = rerank_hits(query, candidates, limit=8)
+    evidence = []
+    for hit in reranked:
+        metadata = hit.document.metadata or {}
+        evidence.append({
+            "content": hit.document.page_content,
+            "source": str(metadata.get("source") or "Workspace document"),
+            "file_id": str(metadata.get("file_id", "")),
+            "conversation_id": str(metadata.get("conversation_id", "")),
+            "score": hit.score,
+            "rank": hit.rank,
+            "retrieval_method": hit.source_method,
+        })
+
     context = "\n\n".join(
         f"[Source: {item['source']}]\n{item['content']}" for item in evidence
     )[:14000]
     return {
         "evidence": evidence,
         "knowledge_context": context,
-        "execution_trace": [
-            _trace(
-                "knowledge_agent",
-                evidence_count=len(evidence),
-                retrieval_errors=len(errors),
-            )
-        ],
+        "execution_trace": [_trace(
+            "knowledge_agent",
+            evidence_count=len(evidence),
+            candidate_count=len(candidates),
+            retrieval_errors=len(errors),
+            retrieval_methods=["vector", "bm25", "rrf", "reranking"],
+        )],
     }
 
 

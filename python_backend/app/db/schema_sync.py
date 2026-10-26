@@ -217,3 +217,36 @@ def sync_schema(*, apply: bool = False, allow_destructive: bool = False) -> list
             return descriptions
     finally:
         engine.dispose()
+
+
+def reset_schema(*, confirm: bool = False) -> None:
+    """Drop and recreate all registered tables in an explicitly confirmed dev DB.
+
+    This is intentionally separate from ``sync_schema``. It is destructive and
+    must never run outside a development environment or without ``--confirm``.
+    """
+    if not confirm:
+        raise RuntimeError(
+            "Schema reset is destructive. Re-run only for a disposable development database with --confirm."
+        )
+    environment = str(settings.environment or "").strip().lower()
+    if environment not in {"development", "dev", "local", "test"}:
+        raise RuntimeError(
+            "Schema reset is allowed only when ENVIRONMENT is development, dev, local, or test."
+        )
+
+    url = _database_url()
+    parsed = make_url(url)
+    if parsed.drivername not in {"postgresql", "postgresql+psycopg"}:
+        raise RuntimeError("Schema reset supports PostgreSQL databases only.")
+
+    engine = create_engine(url, pool_pre_ping=True)
+    try:
+        # The explicit confirmation and environment guard are mandatory. Drop
+        # only tables registered in the current SQLAlchemy model metadata.
+        with engine.begin() as connection:
+            Base.metadata.drop_all(bind=connection, checkfirst=True)
+            Base.metadata.create_all(bind=connection, checkfirst=True)
+        print("Development schema reset completed from registered SQLAlchemy models.")
+    finally:
+        engine.dispose()

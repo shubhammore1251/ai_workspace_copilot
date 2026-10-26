@@ -274,7 +274,12 @@ def execute_approved_action(
         return task
     provider = str(plan.get("provider", ""))
     tool_name = str(plan.get("tool_name", ""))
-    if provider not in {"gmail", "googledrive", "googlesheets"} or not tool_name.upper().startswith(provider.upper()):
+    connected_account_id = str(plan.get("connected_account_id", ""))
+    if (
+        provider not in {"gmail", "googledrive", "googlesheets"}
+        or not tool_name.upper().startswith(provider.upper())
+        or not connected_account_id
+    ):
         task.status = "failed"
         task.error_code = "approved_action_policy_denied"
         task.error_message = "The approved action did not match the persisted provider policy."
@@ -305,8 +310,9 @@ def execute_approved_action(
         action_output = invoke_composio_tool(
             db=db,
             user_id=user_id,
-            tool_name=str(plan.get("tool_name", "")),
+            tool_name=tool_name,
             arguments=plan.get("arguments") if isinstance(plan.get("arguments"), dict) else {},
+            connected_account_id=connected_account_id,
         )
         task = get_user_task(db, user_id, task_id)
         task.status = "completed"

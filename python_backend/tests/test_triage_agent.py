@@ -25,3 +25,15 @@ def test_triage_agent_preserves_existing_reviewed_fields():
 
     assert result["triage"]["category"] == "integration"
     assert result["triage"]["priority"] == "high"
+
+
+def test_triage_agent_recognizes_reporting_ticket():
+    from app.agents.triage.agent import run_triage_agent
+
+    result = run_triage_agent(
+        subject="Unable to export my monthly report",
+        body="The export fails when I click Export PDF. We need to send the report to a client by the end of the day.",
+    )
+
+    assert result["triage"]["category"] == "reporting"
+    assert result["triage"]["priority"] == "high"

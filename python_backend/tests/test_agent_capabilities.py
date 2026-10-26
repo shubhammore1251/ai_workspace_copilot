@@ -102,6 +102,7 @@ def test_write_tool_call_is_persisted_for_approval_without_execution(monkeypatch
             return FakeBoundLLM()
 
     monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+    monkeypatch.setattr(action_agent, "resolve_unique_connection_id", lambda *args, **kwargs: "account-123")
     db = FakeDB()
     result = action_agent.run_tools_actions_agent(db, uuid.uuid4(), "Send an email to the client")
 
@@ -109,6 +110,7 @@ def test_write_tool_call_is_persisted_for_approval_without_execution(monkeypatch
     assert result["status"] == "needs_approval"
     assert task.status == "waiting_for_approval"
     assert task.result["action_plan"]["tool_name"] == "GMAIL_SEND_EMAIL"
+    assert task.result["action_plan"]["connected_account_id"] == "account-123"
     assert fake_tool.invoked is False
     assert any(isinstance(item, TaskEvent) and item.event_type == "approval_requested" for item in db.added)
 
@@ -132,6 +134,7 @@ def test_approved_action_executes_only_after_approval(monkeypatch):
             "action_plan": {
                 "tool_name": "GMAIL_SEND_EMAIL",
                 "provider": "gmail",
+                "connected_account_id": "account-123",
                 "arguments": {"recipient": "client@example.com", "subject": "Update", "body": "Approved"},
                 "requires_approval": True,
             },

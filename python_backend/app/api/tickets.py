@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
@@ -73,20 +73,33 @@ def list_tickets(
     user: CurrentUser,
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    status_filter: str | None = Query(None, alias="status"),
+    status_filter: str | None = Query(None, alias="status", max_length=30),
+    priority: str | None = Query(None, max_length=20),
+    category: str | None = Query(None, max_length=50),
+    source: str | None = Query(None, max_length=30),
+    search: str | None = Query(None, min_length=1, max_length=200),
 ):
-    stmt = select(SupportTicket).where(SupportTicket.user_id == user.id)
-    count_stmt = (
-        select(func.count())
-        .select_from(SupportTicket)
-        .where(SupportTicket.user_id == user.id)
-    )
+    """List the authenticated user's tickets with inbox-friendly filters."""
+    filters = [SupportTicket.user_id == user.id]
     if status_filter:
-        stmt = stmt.where(SupportTicket.status == status_filter)
-        count_stmt = count_stmt.where(SupportTicket.status == status_filter)
+        filters.append(SupportTicket.status == status_filter)
+    if priority:
+        filters.append(SupportTicket.priority == priority)
+    if category:
+        filters.append(SupportTicket.category == category)
+    if source:
+        filters.append(SupportTicket.source == source)
+    if search:
+        pattern = f"%{search.strip()}%"
+        filters.append(or_(SupportTicket.subject.ilike(pattern), SupportTicket.body.ilike(pattern), SupportTicket.customer_email.ilike(pattern)))
+
+    stmt = select(SupportTicket).where(*filters)
+    count_stmt = select(func.count()).select_from(SupportTicket).where(*filters)
     total = db.scalar(count_stmt) or 0
     items = db.scalars(
-        stmt.order_by(SupportTicket.created_at.desc()).offset(offset).limit(limit)
+        stmt.order_by(SupportTicket.created_at.desc(), SupportTicket.id.desc())
+        .offset(offset)
+        .limit(limit)
     ).all()
     return {"items": items, "total": total}
 

@@ -110,18 +110,76 @@ def discover_composio_tools(
                 if key not in seen:
                     seen.add(key)
                     result.append(tool)
-    return result
+
+    # Tool names are the identifiers presented to LangChain. If the same name
+    # exists on multiple accounts, exposing both makes account selection
+    # ambiguous. Fail closed rather than allowing last-one-wins behavior.
+    name_counts: dict[str, int] = {}
+    for tool in result:
+        name = _tool_name(tool)
+        name_counts[name] = name_counts.get(name, 0) + 1
+    ambiguous = {name for name, count in name_counts.items() if count > 1}
+    if ambiguous:
+        logger.warning(
+            "Hiding ambiguous Composio actions available on multiple connected accounts: %s",
+            sorted(ambiguous),
+        )
+    return [tool for tool in result if _tool_name(tool) not in ambiguous]
+
+
+def _provider_for_tool(tool_name: str) -> str | None:
+    upper_name = tool_name.upper()
+    return next((provider for provider in PROVIDERS if upper_name.startswith(provider.upper())), None)
+
+
+def resolve_unique_connection_id(
+    db: Session,
+    user_id: uuid.UUID,
+    provider: str,
+    access: str,
+) -> str:
+    """Resolve one eligible connected account or fail on ambiguity.
+
+    Gmail reads prefer support_inbound; writes prefer outbound_email. General
+    connections are a compatibility fallback only when no role-specific
+    connection exists.
+    """
+    if provider not in PROVIDERS or access not in {"read", "write"}:
+        raise ValueError("Unsupported provider or access mode.")
+    connections = _connections_for_action(db, user_id, provider, access)
+    if len(connections) != 1:
+        if not connections:
+            raise ValueError(f"No eligible connected {provider} account is available for {access} actions.")
+        raise ValueError(
+            f"Multiple eligible {provider} accounts are connected. Select an account before executing this action."
+        )
+    return str(connections[0].connected_account_id)
 
 
 def invoke_composio_tool(
-    db: Session, user_id: uuid.UUID, tool_name: str, arguments: dict[str, Any]
+    db: Session,
+    user_id: uuid.UUID,
+    tool_name: str,
+    arguments: dict[str, Any],
+    connected_account_id: str,
 ) -> Any:
-    tools = discover_composio_tools(db, user_id, include_writes=True)
+    """Invoke an allowlisted write only on its persisted connected account."""
+    provider = _provider_for_tool(tool_name)
+    if provider is None or classify_tool_name(tool_name, provider) != "write":
+        raise ValueError("The requested Composio action is not allowlisted.")
+    eligible_account_id = resolve_unique_connection_id(db, user_id, provider, "write")
+    if eligible_account_id != str(connected_account_id):
+        raise ValueError("The approved action's connected account is no longer the eligible account.")
+
+    tools = discover_composio_tools(
+        db,
+        user_id,
+        include_writes=True,
+        providers=[provider],
+    )
     tool = next((item for item in tools if _tool_name(item) == tool_name), None)
-    if tool is None or classify_tool_name(tool_name) != "write":
-        raise ValueError(
-            "The requested Composio action is no longer allowlisted or available for the selected connection."
-        )
+    if tool is None:
+        raise ValueError("The requested Composio action is no longer available for the selected connection.")
     invoke = getattr(tool, "invoke", None)
     if not callable(invoke):
         raise RuntimeError("The discovered Composio tool does not support invocation.")

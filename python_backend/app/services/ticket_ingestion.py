@@ -16,6 +16,9 @@ URGENT_TERMS = (
     "urgent",
 )
 CATEGORY_TERMS = {
+    "reporting": ("report", "export", "dashboard", "analytics", "csv download", "pdf export"),
+    "shipping": ("shipping", "shipment", "delivery", "tracking number", "package"),
+    "order": ("order", "purchase", "order number"),
     "billing": ("invoice", "billing", "charged", "payment", "refund", "subscription"),
     "account_access": (
         "login",
@@ -70,6 +73,9 @@ def classify_ticket(subject: str, body: str) -> dict:
                     "deadline",
                     "multiple users",
                     "business stopped",
+                    "end of the day",
+                    "by today",
+                    "due today",
                 )
             )
             else "normal"

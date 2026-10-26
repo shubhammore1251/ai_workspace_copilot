@@ -220,3 +220,13 @@ python -m scripts.sync_dev_schema --apply --allow-destructive
 ```
 
 **Rule:** Update the SQLAlchemy models first, preview the plan, inspect it carefully, and only then apply it to the development database.
+
+## 9. Reset a disposable development schema
+
+The reset utility is separate from Alembic and the schema synchronizer. It drops and recreates all tables registered in SQLAlchemy model metadata and does not change Alembic revision history. This destroys data. Only run it against a disposable development database after verifying `DATABASE_URL`:
+
+```bash
+python -m scripts.reset_dev_schema --confirm
+```
+
+The command refuses to run without `--confirm` and refuses when `ENVIRONMENT=production`. Use Alembic revisions for versioned schema changes and `scripts.sync_dev_schema` for reviewed model-to-database synchronization; do not use reset to apply routine schema changes.

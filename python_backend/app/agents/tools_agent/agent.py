@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.models import Task, TaskEvent
 # from tools.gmail_tools import get_gmail_tools
 # from tools.drive_tools import get_drive_tools, get_sheets_tools
-from app.services.composio_tool_service import discover_composio_tools
+from app.services.composio_tool_service import discover_composio_tools, resolve_unique_connection_id
 from app.tools.registry import classify_tool_name
 
 SYSTEM_PROMPT = """You are the Tools & Actions Agent for AI Workspace Copilot.
@@ -167,9 +167,32 @@ def run_tools_actions_agent(
             provider = next((p for p in ("gmail", "googledrive", "googlesheets") if tool_name.upper().startswith(p.upper())), None)
             if provider is None:
                 return AgentResult(status="failed", summary="The requested write action is not allowlisted.", error="write_tool_not_allowlisted", citations=[], artifacts=[]).model_dump(mode="json")
+            try:
+                connected_account_id = resolve_unique_connection_id(
+                    db, user_id, provider, "write"
+                )
+            except ValueError as exc:
+                return AgentResult(
+                    status="needs_input",
+                    summary=str(exc),
+                    data={
+                        "requested_action": query,
+                        "provider": provider,
+                        "account_selection_required": True,
+                    },
+                    error="connected_account_selection_required",
+                    citations=[], artifacts=[],
+                ).model_dump(mode="json")
             return _save_approval_task(
                 db, user_id, query,
-                {"tool_name": tool_name, "provider": provider, "arguments": arguments, "access": "write", "requires_approval": True},
+                {
+                    "tool_name": tool_name,
+                    "provider": provider,
+                    "connected_account_id": connected_account_id,
+                    "arguments": arguments,
+                    "access": "write",
+                    "requires_approval": True,
+                },
                 task_id=task_id,
             )
 
