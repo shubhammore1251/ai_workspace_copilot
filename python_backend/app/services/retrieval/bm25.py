@@ -142,9 +142,7 @@ def activate_file_generation(
         ).fetchone()["n"]
 
         if not staged:
-            raise RuntimeError(
-                f"No staged BM25 chunks found for file {file_id}"
-            )
+            raise RuntimeError(f"No staged BM25 chunks found for file {file_id}")
 
         connection.execute(
             """
@@ -236,7 +234,7 @@ def retrieve_bm25(
           AND user_id = ?
           AND active = 1
           AND file_id IN ({file_placeholders})
-          AND json_extract(metadata_json, '$.conversation_id') = ?
+          AND json_extract(metadata_json, '$.conversation_id') IN (?, ?)
         ORDER BY bm25(bm25_chunks) ASC
         LIMIT ?
     """
@@ -248,6 +246,7 @@ def retrieve_bm25(
                 match_query,
                 user_id,
                 *eligible_file_ids,
+                "__workspace__",
                 conversation_id,
                 k,
             ],
@@ -273,7 +272,8 @@ def retrieve_bm25(
         # Defense in depth: validate all three identifiers.
         if (
             str(metadata.get("user_id")) != user_id
-            or str(metadata.get("conversation_id")) != conversation_id
+            or str(metadata.get("conversation_id"))
+            not in {"__workspace__", conversation_id}
             or str(metadata.get("file_id")) != row["file_id"]
         ):
             continue
@@ -296,17 +296,24 @@ def retrieve_bm25(
 
 
 def stage_repository_chunks(
-    *, repository_key: str, user_id: str, generation: str,
-    documents: list[Document], chunk_ids: list[str], db_path: str | Path | None = None,
+    *,
+    repository_key: str,
+    user_id: str,
+    generation: str,
+    documents: list[Document],
+    chunk_ids: list[str],
+    db_path: str | Path | None = None,
 ) -> None:
     """Stage repository chunks in the existing FTS5 index without activating them."""
     if len(documents) != len(chunk_ids):
         raise ValueError("Each repository document must have a matching chunk ID")
     for document in documents:
         metadata = document.metadata or {}
-        if (str(metadata.get("user_id")) != user_id
-                or metadata.get("source_type") != "github_repository"
-                or not metadata.get("github_repo_id")):
+        if (
+            str(metadata.get("user_id")) != user_id
+            or metadata.get("source_type") != "github_repository"
+            or not metadata.get("github_repo_id")
+        ):
             raise ValueError("Repository chunk metadata failed ownership validation")
     with _connect(db_path) as connection:
         connection.execute(
@@ -317,14 +324,25 @@ def stage_repository_chunks(
             """INSERT INTO bm25_chunks
                (chunk_id, file_id, user_id, generation, active, metadata_json, content)
                VALUES (?, ?, ?, ?, 0, ?, ?)""",
-            [(chunk_id, repository_key, user_id, generation,
-              json.dumps(doc.metadata, ensure_ascii=False), doc.page_content)
-             for doc, chunk_id in zip(documents, chunk_ids)],
+            [
+                (
+                    chunk_id,
+                    repository_key,
+                    user_id,
+                    generation,
+                    json.dumps(doc.metadata, ensure_ascii=False),
+                    doc.page_content,
+                )
+                for doc, chunk_id in zip(documents, chunk_ids)
+            ],
         )
 
 
 def activate_repository_generation(
-    *, repository_key: str, user_id: str, generation: str,
+    *,
+    repository_key: str,
+    user_id: str,
+    generation: str,
     db_path: str | Path | None = None,
 ) -> None:
     """Activate the new repository index generation and retire its predecessors."""
@@ -350,7 +368,9 @@ def activate_repository_generation(
 
 
 def delete_repository_bm25(
-    repository_key: str, user_id: str, db_path: str | Path | None = None,
+    repository_key: str,
+    user_id: str,
+    db_path: str | Path | None = None,
 ) -> None:
     with _connect(db_path) as connection:
         connection.execute(
@@ -360,8 +380,12 @@ def delete_repository_bm25(
 
 
 def retrieve_repository_bm25(
-    query: str, user_id: str, repository_ids: list[int], k: int = 8,
-    *, db_path: str | Path | None = None,
+    query: str,
+    user_id: str,
+    repository_ids: list[int],
+    k: int = 8,
+    *,
+    db_path: str | Path | None = None,
 ) -> list[RetrievalHit]:
     """Search active GitHub chunks only for the caller's selected repository IDs."""
     if not query.strip() or k <= 0 or not repository_ids:
@@ -384,8 +408,16 @@ def retrieve_repository_bm25(
             metadata = json.loads(row["metadata_json"])
         except (TypeError, json.JSONDecodeError):
             continue
-        if str(metadata.get("user_id")) != user_id or str(metadata.get("github_repo_id")) not in {str(x) for x in repository_ids}:
+        if str(metadata.get("user_id")) != user_id or str(
+            metadata.get("github_repo_id")
+        ) not in {str(x) for x in repository_ids}:
             continue
-        hits.append(RetrievalHit(document=Document(page_content=row["content"], metadata=metadata),
-                                 score=float(-row["score"]), source_method="bm25", rank=rank))
+        hits.append(
+            RetrievalHit(
+                document=Document(page_content=row["content"], metadata=metadata),
+                score=float(-row["score"]),
+                source_method="bm25",
+                rank=rank,
+            )
+        )
     return hits

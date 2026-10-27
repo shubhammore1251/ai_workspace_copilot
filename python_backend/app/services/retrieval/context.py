@@ -1,9 +1,16 @@
+
 from __future__ import annotations
+
+import hashlib
 
 from app.services.retrieval.base import RetrievalHit
 
 
-def assemble_context(hits: list[RetrievalHit], *, max_chars: int = 12000) -> dict:
+def assemble_context(
+    hits: list[RetrievalHit],
+    *,
+    max_chars: int = 12000,
+) -> dict:
     """Build bounded context and stable source citations from ranked chunks."""
     if max_chars <= 0:
         return {"context": "", "sources": []}
@@ -16,10 +23,12 @@ def assemble_context(hits: list[RetrievalHit], *, max_chars: int = 12000) -> dic
     for hit in hits:
         doc = hit.document
         metadata = doc.metadata or {}
+        content = doc.page_content.strip()
+
         identity = (
             str(metadata.get("file_id", "")),
             str(metadata.get("chunk_index", "")),
-            doc.page_content,
+            content,
         )
         if identity in seen:
             continue
@@ -29,27 +38,46 @@ def assemble_context(hits: list[RetrievalHit], *, max_chars: int = 12000) -> dic
         location = metadata.get("page")
         if location is None:
             location = metadata.get("sheet") or metadata.get("source") or "chunk"
+
         citation = f"[{filename}, {location}]"
-        block = f"{citation}\n{doc.page_content.strip()}"
+        source_material = "|".join(
+            [
+                str(metadata.get("file_id", "")),
+                str(metadata.get("chunk_index", "")),
+                str(location),
+                content,
+            ]
+        )
+        source_id = hashlib.sha256(
+            source_material.encode("utf-8")
+        ).hexdigest()[:20]
+
+        block = f"{citation}\n{content}"
         remaining = max_chars - used
+
         if remaining <= 0:
             break
         if len(block) > remaining:
             if remaining < 80:
                 break
             block = block[:remaining]
+
         blocks.append(block)
         used += len(block) + 2
 
-        source = {
-            "file_id": str(metadata.get("file_id", "")),
-            "filename": filename,
-            "location": str(location),
-            "citation": citation,
-            "score": hit.score,
-            "retrieval_method": hit.source_method,
-        }
-        if source not in sources:
-            sources.append(source)
+        sources.append(
+            {
+                "source_id": source_id,
+                "file_id": str(metadata.get("file_id", "")),
+                "filename": filename,
+                "location": str(location),
+                "citation": citation,
+                "score": hit.score,
+                "retrieval_method": hit.source_method,
+            }
+        )
 
-    return {"context": "\n\n".join(blocks), "sources": sources}
+    return {
+        "context": "\n\n".join(blocks),
+        "sources": sources,
+    }

@@ -211,13 +211,9 @@ def build_documents_from_sections(
     file_record: FileRecord,
     sections: list[dict],
 ) -> list[Document]:
-    """Build document chunks with user, conversation, and file scope."""
+    """Build document chunks with owner, workspace/conversation, and file scope."""
 
-    if file_record.conversation_id is None:
-        raise ValueError(
-            "Cannot index a file that is not assigned to a conversation."
-        )
-
+    scope_id = str(file_record.conversation_id) if file_record.conversation_id else "__workspace__"
     documents = []
     chunk_index = 0
 
@@ -225,7 +221,8 @@ def build_documents_from_sections(
         for chunk in split_text(section["text"]):
             metadata = {
                 "user_id": str(file_record.user_id),
-                "conversation_id": str(file_record.conversation_id),
+                "conversation_id": scope_id,
+                "scope": "conversation" if file_record.conversation_id else "workspace",
                 "file_id": str(file_record.id),
                 "filename": file_record.original_filename,
                 "source": section["source"],
@@ -267,38 +264,39 @@ def delete_file_vectors(file_id: uuid.UUID) -> None:
 
 
 def ingest_file(db: Session, file_record: FileRecord) -> int:
-    """Index a conversation-scoped file while preserving the previous index."""
+    """Index a workspace document or conversation attachment atomically."""
 
     file_id = file_record.id
     user_id = file_record.user_id
     conversation_id = file_record.conversation_id
+    # Legacy callers may provide record-like objects without file_role.
+    # Treat them as ordinary uploads, not workspace documents.
+    file_role = getattr(file_record, "file_role", "upload")
+    is_workspace_file = file_role == "workspace_document"
 
-    # Legacy files without a conversation must not enter conversation retrieval.
-    if conversation_id is None:
-        raise ValueError(
-            "Cannot ingest this file because it is not assigned to a conversation."
+    if conversation_id is None and not is_workspace_file:
+        raise ValueError("A file without a conversation must be a workspace document.")
+    if conversation_id is not None:
+        conversation = db.scalar(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.user_id == user_id,
+            )
         )
+        if conversation is None:
+            raise ValueError(
+                "Cannot ingest this file because its conversation "
+                "does not exist or does not belong to the file owner."
+            )
 
-    # Confirm that the conversation belongs to the file owner.
-    conversation = db.scalar(
-        select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-        )
-    )
-
-    if conversation is None:
-        raise ValueError(
-            "Cannot ingest this file because its conversation "
-            "does not exist or does not belong to the file owner."
-        )
-
-    # Reload the file with its ownership and conversation scope enforced.
+    # Reload with owner and correct scope enforced.
+    scope_predicate = FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id
     current_record = db.scalar(
         select(FileRecord).where(
             FileRecord.id == file_id,
             FileRecord.user_id == user_id,
-            FileRecord.conversation_id == conversation_id,
+            scope_predicate,
+            FileRecord.file_role == file_role,
             FileRecord.deletion_status == "active",
         )
     )
@@ -392,7 +390,8 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                FileRecord.conversation_id == conversation_id,
+                (FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id),
+                FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )
         )
@@ -404,7 +403,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
         store = get_vector_store()
 
-        # Every Chroma/BM25 document carries the conversation scope.
+        # Every Chroma/BM25 document carries workspace or conversation scope.
         for document in documents:
             document.metadata["index_version"] = generation
 
@@ -432,7 +431,8 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                FileRecord.conversation_id == conversation_id,
+                (FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id),
+                FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )
         )

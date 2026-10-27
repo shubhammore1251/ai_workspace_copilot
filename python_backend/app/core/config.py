@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     openai_vision_model: str = "gpt-4o-mini"
     openai_transcription_model: str = "gpt-4o-mini-transcribe"
 
+    openai_model_timeout: int = 60
+
     # Media extraction can optionally use Hugging Face hosted inference.
     # Embeddings remain on the configured OpenAI model to avoid mixing vector spaces.
     media_provider: str = "openai"

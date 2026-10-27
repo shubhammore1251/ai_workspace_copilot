@@ -39,10 +39,12 @@ def normalize_filter(
             ]
         }
 
+    # Workspace documents use the sentinel scope "__workspace__"; chat
+    # attachments use the active conversation ID. Both remain owner-scoped.
     return {
         "$and": [
             {"user_id": user_id},
-            {"conversation_id": conversation_id},
+            {"conversation_id": {"$in": ["__workspace__", conversation_id]}},
             {"file_id": {"$in": eligible_file_ids}},
         ]
     }

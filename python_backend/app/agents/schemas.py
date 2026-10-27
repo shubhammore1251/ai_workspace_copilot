@@ -13,11 +13,12 @@ class SupervisorDecision(BaseModel):
         "knowledge",
         "tools_actions",
         "general",
+        "out_of_scope",
     ] = Field(
         description=(
             "Choose knowledge for uploaded workspace documents and public-web "
             "evidence; tools_actions for requested external actions; "
-            "general for ordinary questions."
+            "general for ordinary questions; out_of_scope for requests unrelated to supported capabilities."
         )
     )
 
@@ -36,7 +37,7 @@ class AgentResult(BaseModel):
 
 
 class SupervisorReview(BaseModel):
-    next_route: Literal["knowledge", "done"] = Field(
+    next_route: Literal["knowledge", "general", "done"] = Field(
         description=(
             "Choose knowledge as one complementary specialist "
             "only when the request clearly needs it; otherwise choose done."

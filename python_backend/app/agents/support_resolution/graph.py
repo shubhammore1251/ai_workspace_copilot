@@ -351,7 +351,7 @@ def _draft_response(state: ResolutionState) -> dict[str, Any]:
             response = ChatOpenAI(
                 model=settings.open_ai_model,
                 api_key=settings.openai_api_key,
-                timeout=30,
+                timeout=settings.openai_model_timeout,
                 max_retries=1,
             ).invoke(
                 [

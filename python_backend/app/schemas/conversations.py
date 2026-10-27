@@ -156,12 +156,22 @@ class ConversationDetailResponse(ConversationResponse):
 
 
 class SourceCitation(BaseModel):
-    file_id: str
-    filename: str
-    location: str
-    citation: str
-    score: float
-    retrieval_method: str
+    """Citation from an uploaded document or a public web source."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    # Document citation fields. Optional for web citations.
+    file_id: str | None = None
+    filename: str | None = None
+    location: str | None = None
+    citation: str | None = None
+    score: float | None = None
+    retrieval_method: str | None = None
+
+    # Web citation fields.
+    source: str | None = None
+    url: str | None = None
+    title: str | None = None
 
 
 class ExecutionTool(BaseModel):

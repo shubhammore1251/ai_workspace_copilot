@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from langchain_chroma import Chroma
-
 from app.services.retrieval.base import RetrievalHit, normalize_filter
 
 
@@ -18,7 +16,11 @@ def retrieve_vector(
 
     eligible_ids = set(eligible_file_ids)
 
-    results = store.similarity_search_with_relevance_scores(
+    # Chroma returns distances here. LangChain's relevance-score helper can emit
+    # a large warning block when its distance-to-relevance conversion produces
+    # values outside [0, 1]. Convert distances to a bounded monotonic score
+    # locally instead; ranking order is preserved and no warning is printed.
+    results = store.similarity_search_with_score(
         query,
         k=k,
         filter=normalize_filter(
@@ -30,13 +32,13 @@ def retrieve_vector(
 
     hits = []
 
-    for rank, (document, score) in enumerate(results, start=1):
+    for rank, (document, distance) in enumerate(results, start=1):
         metadata = document.metadata or {}
 
         if str(metadata.get("user_id")) != user_id:
             continue
 
-        if str(metadata.get("conversation_id")) != conversation_id:
+        if str(metadata.get("conversation_id")) not in {"__workspace__", conversation_id}:
             continue
 
         if str(metadata.get("file_id")) not in eligible_ids:
@@ -45,7 +47,7 @@ def retrieve_vector(
         hits.append(
             RetrievalHit(
                 document=document,
-                score=float(score),
+                score=1.0 / (1.0 + max(float(distance), 0.0)),
                 source_method="vector",
                 rank=rank,
             )

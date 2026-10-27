@@ -137,7 +137,7 @@ def run_tools_actions_agent(
         model=settings.open_ai_model,
         api_key=settings.openai_api_key,
         reasoning_effort="medium",
-        timeout=30,
+        timeout=settings.openai_model_timeout,
         max_retries=1,
     ).bind_tools(tools, parallel_tool_calls=False)
     messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=query[:8000])]

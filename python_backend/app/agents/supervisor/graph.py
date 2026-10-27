@@ -1,4 +1,6 @@
 import uuid
+import logging
+from time import perf_counter
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -11,7 +13,11 @@ from app.agents.supervisor.nodes import review_specialist_result, route_request
 from app.agents.tools_agent.nodes import prepare_action
 from app.models.conversation import Message
 from app.agents.support_resolution.graph import run_support_resolution
+from app.core.execution_logging import execution_log_context, log_execution_event
 
+
+
+logger = logging.getLogger(__name__)
 
 def _empty_retrieval(query: str) -> dict:
     return {"query": query, "results": [], "context": "", "sources": [], "retrieval": []}
@@ -65,6 +71,18 @@ def _record(
     if result.get("status") == "failed":
         event["error_code"] = result.get("error_code", "unknown_error")
 
+    log_execution_event(
+        "agent_completed",
+        user_id=state.get("user_id"),
+        conversation_id=state.get("conversation_id"),
+        ticket_id=getattr(state.get("support_ticket"), "id", None),
+        workflow="ticket" if state.get("workflow_type") == "support_ticket" else "conversation",
+        status="failed" if result.get("status") == "failed" else "completed",
+        agent=route,
+        elapsed_ms=(data.get("diagnostics", {}).get("total_elapsed_ms") if isinstance(data, dict) and isinstance(data.get("diagnostics"), dict) else None),
+        details={"operation": operation, "result_count": data.get("result_count"), "web_result_count": data.get("web_result_count"), "error_code": result.get("error_code")},
+    )
+
     return {
         "route": route,
         "agent_result": result,
@@ -81,7 +99,12 @@ def retrieve_for_knowledge_agent(state: AgentState) -> dict:
     result = {
         "status": "completed",
         "summary": "Retrieved workspace evidence and any configured public-web evidence.",
-        "data": {"result_count": len(retrieval.get("results", [])), "web_result_count": len(retrieval.get("web_results", []))},
+        "data": {
+            "result_count": len(retrieval.get("results", [])),
+            "web_result_count": len(retrieval.get("web_results", [])),
+            "diagnostics": retrieval.get("knowledge_diagnostics", {}),
+            "evidence_plan": retrieval.get("evidence_plan", {}),
+        },
         "citations": retrieval.get("sources", []),
         "artifacts": [],
         "error": retrieval.get("web_search_error"),
@@ -90,7 +113,7 @@ def retrieve_for_knowledge_agent(state: AgentState) -> dict:
 
 
 def run_general_response(state: AgentState) -> dict:
-    if state.get("answer_general"):
+    if state.get("answer_general") or state.get("route") in {"general", "out_of_scope"}:
         from langchain_core.messages import HumanMessage, SystemMessage
         from langchain_openai import ChatOpenAI
         from app.core.config import settings
@@ -106,11 +129,14 @@ def run_general_response(state: AgentState) -> dict:
                 response = ChatOpenAI(
                     model=settings.open_ai_model,
                     api_key=settings.openai_api_key,
-                    reasoning_effort="medium", timeout=60, max_retries=2,
+                    reasoning_effort="medium", 
+                    timeout=settings.openai_model_timeout,
+                    max_retries=2,
                 ).invoke([
                     SystemMessage(content=(
                         "You are AI Workspace Copilot. Answer the user's request directly. "
-                        "Do not claim to have used files or external tools unless results are supplied."
+                        "Do not claim to have used files or external tools unless results are supplied. "
+                        + ("The supervisor classified this request as out of scope. Briefly and politely explain that it is outside the supported capabilities; do not invent tools or perform unrelated retrieval. " if state.get("route") == "out_of_scope" else "")
                     )),
                     HumanMessage(content=state["query"][:8000]),
                 ])
@@ -236,6 +262,18 @@ def _merge_final_state(state: AgentState) -> dict:
         "context": "\n\n".join(contexts)[:24000],
         "sources": sources,
         "retrieval": retrieval_methods,
+        "retrieval_scope": next(
+            (item.get("retrieval_scope") for item in retrievals if item.get("retrieval_scope")),
+            "unknown",
+        ),
+        "workspace_file_count": max(
+            (int(item.get("workspace_file_count", 0) or 0) for item in retrievals),
+            default=0,
+        ),
+        "conversation_file_count": max(
+            (int(item.get("conversation_file_count", 0) or 0) for item in retrievals),
+            default=0,
+        ),
     }
 
     execution_events = list(state.get("execution_trace", []))
@@ -290,6 +328,8 @@ def _next_route(state: AgentState) -> str:
     route = state.get("next_route", "done")
     if route == "done":
         return "finalize"
+    if route == "general":
+        return "general"
     if route != "knowledge":
         return "finalize"
     if route in state.get("visited_agents", []):
@@ -303,6 +343,11 @@ def run_supervisor_node(state: AgentState) -> dict:
     # Ticket workflows enter through the same main Supervisor graph as chat.
     # The Supervisor routes ticket state to the dedicated resolution subgraph.
     if state.get("workflow_type") == "support_ticket":
+        log_execution_event(
+            "agent_routed", user_id=state.get("user_id"),
+            ticket_id=getattr(state.get("support_ticket"), "id", None),
+            workflow="ticket", status="routed", agent="support_resolution",
+        )
         return {
             "route": "support_resolution",
             "execution_trace": [{
@@ -314,6 +359,12 @@ def run_supervisor_node(state: AgentState) -> dict:
         }
 
     result = route_request(state)
+    log_execution_event(
+        "agent_routed", user_id=state.get("user_id"),
+        conversation_id=state.get("conversation_id"),
+        status="routed", agent=result.get("route", "general"),
+        details={"reason": (result.get("execution_trace") or [{}])[0].get("reason")},
+    )
     return {
         **result,
         "execution_trace": result.get("execution_trace", [{
@@ -372,6 +423,7 @@ def build_agent_graph():
             "knowledge": "knowledge",
             "tools_actions": "tools_actions",
             "general": "general",
+            "out_of_scope": "general",
             "support_resolution": "support_resolution",
         },
     )
@@ -381,7 +433,7 @@ def build_agent_graph():
     )
     graph.add_conditional_edges(
         "review", _next_route,
-        {"knowledge": "knowledge", "finalize": "finalize"},
+        {"knowledge": "knowledge", "general": "general", "finalize": "finalize"},
     )
     graph.add_edge("tools_actions", "finalize")
     graph.add_edge("general", "finalize")
@@ -395,6 +447,7 @@ agent_graph = build_agent_graph()
 def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, query: str, task_id: uuid.UUID | None = None, answer_general: bool = False) -> dict[str, Any]:
     # Include recent user turns so short follow-ups such as "can you try again now"
     # retain the intent of an earlier attachment-inspection request.
+    workflow_started = perf_counter()
     prior_user_messages = db.scalars(
         select(Message.content)
         .where(
@@ -406,36 +459,55 @@ def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UU
         .limit(8)
     ).all()
     recent_context = "\n".join(reversed([str(item) for item in prior_user_messages]))
-    return agent_graph.invoke({
-        "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query,
-        "recent_conversation_context": recent_context,
-        "task_id": task_id, "answer_general": answer_general,
-        "visited_agents": [], "handoff_count": 0,
-        "agent_results": [], "retrievals": [],
-        "execution_trace": [],
-    })
+    execution_id = uuid.uuid4()
+    log_execution_event("workflow_started", user_id=user_id, conversation_id=conversation_id, status="started")
+    try:
+        with execution_log_context(user_id=user_id, conversation_id=conversation_id, workflow="conversation", execution_id=execution_id):
+            result = agent_graph.invoke({
+                "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query,
+                "recent_conversation_context": recent_context,
+                "task_id": task_id, "answer_general": answer_general,
+                "visited_agents": [], "handoff_count": 0,
+                "agent_results": [], "retrievals": [],
+                "execution_trace": [],
+            })
+    except Exception:
+        log_execution_event("workflow_failed", user_id=user_id, conversation_id=conversation_id, status="failed")
+        raise
+    log_execution_event("workflow_completed", user_id=user_id, conversation_id=conversation_id, status="completed", elapsed_ms=(perf_counter() - workflow_started) * 1000, details={"visited_agents": result.get("visited_agents", [])})
+    logger.info("chat_timing stage=agent_graph elapsed_ms=%.2f visited_agents=%s", (perf_counter() - workflow_started) * 1000, result.get("visited_agents", []))
+    return result
 
 
 def run_support_ticket_workflow(
     db: Session, user_id: uuid.UUID, ticket: Any, tool_query: str | None = None
 ) -> dict[str, Any]:
     """Run ticket resolution through the main Supervisor and its resolution subgraph."""
-    result = agent_graph.invoke({
-        "db": db,
-        "user_id": user_id,
-        "query": f"Support ticket: {ticket.subject}\n{ticket.body}",
-        "workflow_type": "support_ticket",
-        "support_ticket": ticket,
-        "support_triage": ticket.triage or {},
-        "support_customer_history": (ticket.triage or {}).get("customer_history", {}),
-        "support_duplicate_of": ticket.duplicate_of,
-        "support_tool_query": tool_query,
-        "visited_agents": [],
-        "handoff_count": 0,
-        "agent_results": [],
-        "retrievals": [],
-        "execution_trace": [],
-    })
+    workflow_started = perf_counter()
+    execution_id = uuid.uuid4()
+    log_execution_event("workflow_started", user_id=user_id, ticket_id=getattr(ticket, "id", None), workflow="ticket", status="started")
+    try:
+        with execution_log_context(user_id=user_id, ticket_id=getattr(ticket, "id", None), workflow="ticket", execution_id=execution_id):
+            result = agent_graph.invoke({
+                "db": db,
+                "user_id": user_id,
+                "query": f"Support ticket: {ticket.subject}\n{ticket.body}",
+                "workflow_type": "support_ticket",
+                "support_ticket": ticket,
+                "support_triage": ticket.triage or {},
+                "support_customer_history": (ticket.triage or {}).get("customer_history", {}),
+                "support_duplicate_of": ticket.duplicate_of,
+                "support_tool_query": tool_query,
+                "visited_agents": [],
+                "handoff_count": 0,
+                "agent_results": [],
+                "retrievals": [],
+                "execution_trace": [],
+            })
+    except Exception:
+        log_execution_event("workflow_failed", user_id=user_id, ticket_id=getattr(ticket, "id", None), workflow="ticket", status="failed")
+        raise
+    log_execution_event("workflow_completed", user_id=user_id, ticket_id=getattr(ticket, "id", None), workflow="ticket", status="completed", elapsed_ms=(perf_counter() - workflow_started) * 1000, details={"visited_agents": result.get("visited_agents", [])})
     resolution = dict(result.get("support_resolution") or {})
     resolution["execution_trace"] = result.get("execution_trace", [])
     return resolution

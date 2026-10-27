@@ -478,7 +478,7 @@ def process_chat_message(
             model=settings.open_ai_model,
             api_key=settings.openai_api_key,
             reasoning_effort="low",
-            timeout=30,
+            timeout=settings.openai_model_timeout,
             max_retries=1,
         )
 

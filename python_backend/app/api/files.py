@@ -37,7 +37,7 @@ from app.schemas.files import FileIngestionResponse, FileExtractionResponse
 from app.services.document_ingestion import ingest_file, delete_file_vectors
 
 from fastapi import Form, Query
-from app.models.conversation import Conversation
+from app.models.conversation import Conversation, Message
 
 logger = logging.getLogger(__name__)
 
@@ -94,10 +94,7 @@ CONTENT_TYPES = {
     ".csv": "text/csv",
     ".xls": "application/vnd.ms-excel",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xlsx": (
-        "application/vnd.openxmlformats-officedocument."
-        "spreadsheetml.sheet"
-    ),
+    ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     ".pdf": "application/pdf",
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -118,6 +115,8 @@ def serialize_file_record(record: FileRecord) -> dict:
         payload["download_url"] = (
             f"/api/v1/files/{record.id}/download?conversation_id={record.conversation_id}"
         )
+    elif record.file_role == "workspace_document":
+        payload["download_url"] = f"/api/v1/files/{record.id}/download?scope=workspace"
     return payload
 
 
@@ -139,9 +138,7 @@ def validate_csv(path: Path) -> None:
     rows = 0
 
     try:
-        with path.open(
-            "r", encoding="utf-8-sig", newline=""
-        ) as csv_file:
+        with path.open("r", encoding="utf-8-sig", newline="") as csv_file:
             reader = csv.reader(csv_file, strict=True)
 
             for row in reader:
@@ -174,23 +171,17 @@ def validate_xlsx(path: Path) -> None:
 
         for worksheet in workbook.worksheets:
             if worksheet.max_column > MAX_COLUMNS:
-                raise ValueError(
-                    "Spreadsheet contains too many columns"
-                )
+                raise ValueError("Spreadsheet contains too many columns")
 
             for row in worksheet.iter_rows(values_only=True):
                 total_rows += 1
 
                 if total_rows > MAX_XLSX_ROWS:
-                    raise ValueError(
-                        "Spreadsheet contains too many rows"
-                    )
+                    raise ValueError("Spreadsheet contains too many rows")
 
                 for cell in row:
                     if isinstance(cell, str) and len(cell) > MAX_CELL_CHARS:
-                        raise ValueError(
-                            "Spreadsheet contains an oversized cell"
-                        )
+                        raise ValueError("Spreadsheet contains an oversized cell")
 
     except ValueError:
         raise
@@ -241,6 +232,7 @@ def validate_docx(path: Path) -> None:
     except Exception as exc:
         raise ValueError("Invalid or unsupported DOCX file") from exc
 
+
 def validate_image(path: Path, extension: str) -> None:
     expected_formats = {
         ".png": {"PNG"},
@@ -252,9 +244,7 @@ def validate_image(path: Path, extension: str) -> None:
     try:
         with Image.open(path) as image:
             if image.format not in expected_formats[extension]:
-                raise ValueError(
-                    "Image content does not match its extension"
-                )
+                raise ValueError("Image content does not match its extension")
             image.verify()
 
     except ValueError:
@@ -302,9 +292,7 @@ def validate_file(
     try:
         if extension in {".csv", ".xlsx", ".xls"}:
             if size_bytes > MAX_TABULAR_BYTES:
-                raise ValueError(
-                    "CSV and XLSX files must not exceed 10 MB"
-                )
+                raise ValueError("CSV and XLSX files must not exceed 10 MB")
 
             if extension == ".csv":
                 validate_csv(path)
@@ -312,6 +300,7 @@ def validate_file(
                 validate_xlsx(path)
             else:
                 import pandas as pd
+
                 frame = pd.read_excel(path, engine="xlrd", nrows=MAX_XLSX_ROWS + 1)
                 if len(frame) > MAX_XLSX_ROWS or len(frame.columns) > MAX_COLUMNS:
                     raise ValueError("Spreadsheet contains too many rows or columns")
@@ -329,9 +318,7 @@ def validate_file(
                 raise ValueError("Image files must not exceed 10 MB")
             validate_image(path, extension)
 
-        elif extension in {
-            ".wav", ".mp3", ".m4a", ".ogg", ".flac"
-        }:
+        elif extension in {".wav", ".mp3", ".m4a", ".ogg", ".flac"}:
             if size_bytes > MAX_MEDIA_BYTES:
                 raise ValueError("Audio files must not exceed 10 MB")
             validate_audio(path)
@@ -341,30 +328,37 @@ def validate_file(
 
     return CONTENT_TYPES[extension]
 
+
 def get_owned_file(
     db: Session,
     file_id: uuid.UUID,
     user_id: uuid.UUID,
-    conversation_id: uuid.UUID,
+    conversation_id: uuid.UUID | None,
     *,
     allow_pending_deletion: bool = False,
+    workspace_scope: bool = False,
 ) -> FileRecord:
-    """Retrieve a user's file and reject pending deletions by default."""
+    """Retrieve an owned file in exactly one authorized scope."""
+    scope_filter = (
+        (
+            FileRecord.conversation_id.is_(None)
+            & (FileRecord.file_role == "workspace_document")
+        )
+        if workspace_scope
+        else (FileRecord.conversation_id == conversation_id)
+    )
     record = db.scalar(
         select(FileRecord).where(
             FileRecord.id == file_id,
             FileRecord.user_id == user_id,
-            FileRecord.conversation_id == conversation_id,
+            scope_filter,
         )
     )
 
     if record is None:
         raise HTTPException(404, "File not found")
 
-    if (
-        record.deletion_status == "pending"
-        and not allow_pending_deletion
-    ):
+    if record.deletion_status == "pending" and not allow_pending_deletion:
         raise HTTPException(
             status_code=409,
             detail="File deletion is pending; this operation is unavailable",
@@ -401,32 +395,77 @@ def get_owned_conversation(
     dependencies=[Depends(require_csrf)],
 )
 def upload_user_file(
-    conversation_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
+    scope: str = Form("conversation"),
+    conversation_id: uuid.UUID | None = Form(None),
+    message_id: uuid.UUID | None = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_owned_conversation(db, conversation_id, user.id)
+    if scope not in {"conversation", "workspace"}:
+        raise HTTPException(
+            status_code=422,
+            detail="scope must be 'conversation' or 'workspace'",
+        )
+
+    if scope == "workspace":
+        if conversation_id is not None or message_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="Workspace uploads must not include conversation_id or message_id",
+            )
+    else:
+        if conversation_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail="conversation_id is required for conversation uploads",
+            )
+
+        # Verify that the conversation belongs to the authenticated user.
+        get_owned_conversation(db, conversation_id, user.id)
+
+        # Chat attachments are uploaded before the user message is created.
+        # In that staged-upload flow, message_id is intentionally None and
+        # chat_service associates the pending upload with the new message.
+        # If a message_id is supplied explicitly, validate its conversation.
+        if message_id is not None:
+            message = db.scalar(
+                select(Message).where(
+                    Message.id == message_id,
+                    Message.conversation_id == conversation_id,
+                )
+            )
+
+            if message is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Message not found in the specified conversation",
+                )
 
     if not file.filename:
-        raise HTTPException(400, "A filename is required")
+        raise HTTPException(
+            status_code=400,
+            detail="A filename is required",
+        )
 
     original_filename = clean_filename(file.filename)
     extension = Path(original_filename).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(415, "File type is not supported")
+        raise HTTPException(
+            status_code=415,
+            detail="File type is not supported",
+        )
 
-    temp_path = None
-    object_key = None
+    temp_path: Path | None = None
+    object_key: str | None = None
     uploaded_to_b2 = False
 
     try:
         digest = hashlib.sha256()
         size_bytes = 0
 
-        # Disk-backed temporary upload avoids buffering the whole file
-        # in application memory.
+        # Disk-backed temporary upload avoids buffering the entire file in memory.
         with tempfile.NamedTemporaryFile(delete=False) as temp:
             temp_path = Path(temp.name)
 
@@ -440,7 +479,8 @@ def upload_user_file(
 
                 if size_bytes > MAX_UPLOAD_BYTES:
                     raise HTTPException(
-                        413, "File exceeds the upload limit"
+                        status_code=413,
+                        detail="File exceeds the upload limit",
                     )
 
                 digest.update(chunk)
@@ -456,10 +496,9 @@ def upload_user_file(
         file_id = uuid.uuid4()
         random_filename = f"{secrets.token_hex(16)}{extension}"
 
-        # The original user-supplied filename never becomes an object key.
         object_key = build_object_key(
             str(user.id),
-            str(conversation_id),
+            str(conversation_id) if conversation_id else "workspace",
             str(file_id),
             random_filename,
         )
@@ -478,6 +517,11 @@ def upload_user_file(
             id=file_id,
             user_id=user.id,
             conversation_id=conversation_id,
+            message_id=message_id,
+            file_role=("workspace_document" if scope == "workspace" else "upload"),
+            artifact_type=(
+                "workspace_document" if scope == "workspace" else "source_data"
+            ),
             original_filename=original_filename,
             storage_key=object_key,
             extension=extension,
@@ -500,9 +544,8 @@ def upload_user_file(
             try:
                 b2_delete_file(object_key)
             except Exception:
-                logger.exception(
-                    "Failed to clean up B2 object after upload failure"
-                )
+                logger.exception("Failed to clean up B2 object after upload failure")
+
         raise
 
     except Exception as exc:
@@ -512,13 +555,12 @@ def upload_user_file(
             try:
                 b2_delete_file(object_key)
             except Exception:
-                logger.exception(
-                    "Failed to clean up B2 object after database failure"
-                )
+                logger.exception("Failed to clean up B2 object after database failure")
 
         logger.exception("File upload failed")
         raise HTTPException(
-            502, "File upload could not be completed"
+            status_code=502,
+            detail="File upload could not be completed",
         ) from exc
 
     finally:
@@ -530,19 +572,34 @@ def upload_user_file(
 
 @router.get("", response_model=list[FileMetadataResponse])
 def list_user_files(
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_owned_conversation(db, conversation_id, user.id)
+    if scope == "workspace":
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+        scope_filter = FileRecord.conversation_id.is_(None) & (
+            FileRecord.file_role == "workspace_document"
+        )
+    elif scope == "conversation":
+        if conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
+        scope_filter = FileRecord.conversation_id == conversation_id
+    else:
+        raise HTTPException(422, "scope must be 'conversation' or 'workspace'")
 
     statement = (
-    select(FileRecord)
-    .where(
-        FileRecord.user_id == user.id,
-        FileRecord.conversation_id == conversation_id,
-        FileRecord.deletion_status == "active",
-    )
+        select(FileRecord)
+        .where(
+            FileRecord.user_id == user.id,
+            scope_filter,
+            FileRecord.deletion_status == "active",
+        )
         .order_by(FileRecord.created_at.desc())
     )
 
@@ -555,13 +612,25 @@ def list_user_files(
 )
 def get_user_file(
     file_id: uuid.UUID,
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_owned_conversation(db, conversation_id, user.id)
+    workspace_scope = scope == "workspace"
+    if workspace_scope:
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+    else:
+        if scope != "conversation" or conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
 
-    record = get_owned_file(db, file_id, user.id, conversation_id)
+    record = get_owned_file(
+        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
+    )
     return serialize_file_record(record)
 
 
@@ -572,14 +641,24 @@ def get_user_file(
 )
 def ingest_user_file(
     file_id: uuid.UUID,
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_owned_conversation(db, conversation_id, user.id)
+    workspace_scope = scope == "workspace"
+    if workspace_scope:
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+    else:
+        if scope != "conversation" or conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
 
     record = get_owned_file(
-        db, file_id, user.id, conversation_id
+        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
     )
 
     if record.extension.lower() not in SUPPORTED_INGESTION_EXTENSIONS:
@@ -615,16 +694,26 @@ def ingest_user_file(
 )
 def get_file_extraction(
     file_id: uuid.UUID,
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Return conversation-scoped extraction status and bounded text."""
 
-    get_owned_conversation(db, conversation_id, user.id)
+    workspace_scope = scope == "workspace"
+    if workspace_scope:
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+    else:
+        if scope != "conversation" or conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
 
     record = get_owned_file(
-        db, file_id, user.id, conversation_id
+        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
     )
 
     extraction = db.scalar(
@@ -664,14 +753,24 @@ def get_file_extraction(
 @router.get("/{file_id}/download")
 def download_user_file(
     file_id: uuid.UUID,
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_owned_conversation(db, conversation_id, user.id)
+    workspace_scope = scope == "workspace"
+    if workspace_scope:
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+    else:
+        if scope != "conversation" or conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
 
     record = get_owned_file(
-        db, file_id, user.id, conversation_id
+        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
     )
 
     try:
@@ -685,7 +784,10 @@ def download_user_file(
         ) from exc
 
     safe_filename = quote(record.original_filename, safe="")
-    ascii_filename = re.sub(r"[^A-Za-z0-9._ -]", "_", record.original_filename).strip(" .") or "download"
+    ascii_filename = (
+        re.sub(r"[^A-Za-z0-9._ -]", "_", record.original_filename).strip(" .")
+        or "download"
+    )
     ascii_filename = ascii_filename.replace('"', "_")
 
     def stream():
@@ -720,12 +822,22 @@ def download_user_file(
 )
 def delete_user_file(
     file_id: uuid.UUID,
-    conversation_id: uuid.UUID = Query(...),
+    conversation_id: uuid.UUID | None = Query(None),
+    scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     # Validate conversation ownership first.
-    get_owned_conversation(db, conversation_id, user.id)
+    workspace_scope = scope == "workspace"
+    if workspace_scope:
+        if conversation_id is not None:
+            raise HTTPException(422, "workspace scope must not include conversation_id")
+    else:
+        if scope != "conversation" or conversation_id is None:
+            raise HTTPException(
+                422, "conversation_id is required for conversation scope"
+            )
+        get_owned_conversation(db, conversation_id, user.id)
 
     # Allow retries for files already marked pending.
     record = get_owned_file(
@@ -734,6 +846,7 @@ def delete_user_file(
         user.id,
         conversation_id,
         allow_pending_deletion=True,
+        workspace_scope=workspace_scope,
     )
 
     file_id_value = record.id
@@ -747,9 +860,7 @@ def delete_user_file(
             db.commit()
         except Exception as exc:
             db.rollback()
-            logger.exception(
-                "Failed to mark file deletion as pending"
-            )
+            logger.exception("Failed to mark file deletion as pending")
             raise HTTPException(
                 status_code=500,
                 detail="Could not start file deletion",
@@ -779,9 +890,7 @@ def delete_user_file(
         db.commit()
     except Exception as exc:
         db.rollback()
-        logger.exception(
-            "External file cleanup succeeded, but database cleanup failed"
-        )
+        logger.exception("External file cleanup succeeded, but database cleanup failed")
         raise HTTPException(
             status_code=500,
             detail=(
