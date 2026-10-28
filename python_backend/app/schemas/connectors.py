@@ -5,7 +5,20 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-Provider = Literal["googledrive", "googlesheets", "gmail"]
+Provider = Literal[
+    "gmail",
+    "googlesheets",
+    "googledrive",
+    "trello",
+    "microsoft_teams",
+    "jira",
+    "googlecalendar",
+    "slack",
+    "outlook",
+    "notion",
+    "hubspot",
+    "zendesk",
+]
 
 ConnectionStatus = Literal[
     "pending",

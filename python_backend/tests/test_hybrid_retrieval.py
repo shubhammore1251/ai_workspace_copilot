@@ -56,3 +56,15 @@ def test_context_assembly_includes_citations_and_respects_limit():
 
 def test_rrf_invalid_limit_returns_empty():
     assert reciprocal_rank_fusion([[hit("x", "vector", 1)]], limit=0) == []
+
+def test_context_sources_deduplicate_same_file_location_and_keep_best_score():
+    lower = hit("First chunk", "vector", 1, chunk=1, score=0.4)
+    higher = hit("Second chunk", "bm25", 2, chunk=2, score=0.9)
+
+    result = assemble_context([lower, higher])
+
+    # Both chunks remain available as evidence, but the citation list is unique.
+    assert "First chunk" in result["context"]
+    assert "Second chunk" in result["context"]
+    assert len(result["sources"]) == 1
+    assert result["sources"][0]["score"] == 0.9

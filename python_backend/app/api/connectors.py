@@ -1,3 +1,4 @@
+
 import logging
 import uuid
 from typing import Annotated
@@ -33,22 +34,71 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 CONNECTORS = {
-    "googledrive": {
-        "name": "Google Drive",
-        "toolkit_slug": "googledrive",
-        "setting": "composio_google_drive_auth_config_id",
+    "gmail": {
+        "name": "Gmail",
+        "toolkit_slug": "gmail",
+        "setting": "composio_gmail_auth_config_id",
     },
     "googlesheets": {
         "name": "Google Sheets",
         "toolkit_slug": "googlesheets",
         "setting": "composio_google_sheets_auth_config_id",
     },
-    "gmail": {
-        "name": "Gmail",
-        "toolkit_slug": "gmail",
-        "setting": "composio_gmail_auth_config_id",
+    "googledrive": {
+        "name": "Google Drive",
+        "toolkit_slug": "googledrive",
+        "setting": "composio_google_drive_auth_config_id",
+    },
+    "trello": {
+        "name": "Trello",
+        "toolkit_slug": "trello",
+        "setting": "composio_trello_auth_config_id",
+    },
+    "microsoft_teams": {
+        "name": "Microsoft Teams",
+        "toolkit_slug": "microsoft_teams",
+        "setting": "composio_microsoft_teams_auth_config_id",
+    },
+    "jira": {
+        "name": "Jira",
+        "toolkit_slug": "jira",
+        "setting": "composio_jira_auth_config_id",
+    },
+    "googlecalendar": {
+        "name": "Google Calendar",
+        "toolkit_slug": "googlecalendar",
+        "setting": "composio_google_calendar_auth_config_id",
+    },
+    "slack": {
+        "name": "Slack",
+        "toolkit_slug": "slack",
+        "setting": "composio_slack_auth_config_id",
+    },
+    "outlook": {
+        "name": "Outlook",
+        "toolkit_slug": "outlook",
+        "setting": "composio_outlook_auth_config_id",
+    },
+    "notion": {
+        "name": "Notion",
+        "toolkit_slug": "notion",
+        "setting": "composio_notion_auth_config_id",
+    },
+    "hubspot": {
+        "name": "HubSpot",
+        "toolkit_slug": "hubspot",
+        "setting": "composio_hubspot_auth_config_id",
+    },
+    "zendesk": {
+        "name": "Zendesk",
+        "toolkit_slug": "zendesk",
+        "setting": "composio_zendesk_auth_config_id",
     },
 }
+
+ACTIVE_COMPOSIO_STATUSES = {"ACTIVE"}
+FAILED_COMPOSIO_STATUSES = {"FAILED", "EXPIRED", "INACTIVE", "REVOKED"}
+PENDING_COMPOSIO_STATUSES = {"INITIALIZING", "INITIATED"}
 
 
 def get_auth_config_id(provider: str) -> str:
@@ -106,10 +156,53 @@ def response_from_connection(
     )
 
 
+def _normalize_status(value: object) -> str:
+    return str(value or "").strip().upper()
+
+
+def _sync_connected_account_status(
+    db: Session,
+    connection: ConnectorConnection,
+    client: object,
+) -> None:
+    """Synchronize a persisted connection with its exact Composio account."""
+    if not connection.connected_account_id:
+        # Never use a connection request ID as a connected account ID.
+        if connection.status == "connected":
+            connection.status = "failed"
+            db.commit()
+        return
+
+    account = client.connected_accounts.get(
+        str(connection.connected_account_id)
+    )
+
+    print(f"account: {account}")
+
+    raw_status = _normalize_status(getattr(account, "status", None))
+
+    print(f"raw_status: {raw_status}")
+
+    if raw_status in ACTIVE_COMPOSIO_STATUSES:
+        connection.status = "connected"
+    elif raw_status in FAILED_COMPOSIO_STATUSES:
+        connection.status = "failed"
+    elif raw_status in PENDING_COMPOSIO_STATUSES:
+        connection.status = "pending"
+    else:
+        # Unknown statuses must not be interpreted as active.
+        raise RuntimeError(
+            f"Composio returned an unrecognized connected-account status: "
+            f"{raw_status or 'missing'}"
+        )
+
+    db.commit()
+    db.refresh(connection)
+
+
 @router.get("", response_model=list[ConnectorInfo])
 def list_connectors() -> list[ConnectorInfo]:
     """List supported integrations and whether each is configured."""
-
     return [
         ConnectorInfo(
             provider=provider,
@@ -135,15 +228,15 @@ def connect_provider(
     payload: ConnectRequest = ConnectRequest(),
 ) -> ConnectResponse:
     """Create an OAuth link for the authenticated user."""
-
     auth_config_id = get_auth_config_id(provider)
 
+    display_name = payload.display_name.strip()
     existing = db.scalar(
         select(ConnectorConnection).where(
             ConnectorConnection.user_id == user.id,
             ConnectorConnection.provider == provider,
             ConnectorConnection.purpose == payload.purpose,
-            ConnectorConnection.display_name == payload.display_name,
+            ConnectorConnection.display_name == display_name,
         )
     )
 
@@ -185,7 +278,7 @@ def connect_provider(
         connection = existing
         connection.auth_config_id = auth_config_id
         connection.purpose = payload.purpose
-        connection.display_name = payload.display_name.strip()
+        connection.display_name = display_name
         connection.composio_user_id = composio_user_id
         connection.connection_request_id = str(connection_request.id)
         connection.connected_account_id = None
@@ -195,7 +288,7 @@ def connect_provider(
             user_id=user.id,
             provider=provider,
             purpose=payload.purpose,
-            display_name=payload.display_name.strip(),
+            display_name=display_name,
             toolkit_slug=CONNECTORS[provider]["toolkit_slug"],
             auth_config_id=auth_config_id,
             composio_user_id=composio_user_id,
@@ -211,7 +304,10 @@ def connect_provider(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A connection with this provider, purpose, and name already exists",
+            detail=(
+                "A connection with this provider, purpose, and name "
+                "already exists"
+            ),
         )
 
     return ConnectResponse(
@@ -230,7 +326,6 @@ def list_connections(
     db: DbSession,
 ) -> ConnectorConnectionListResponse:
     """List only the authenticated user's connections."""
-
     connections = db.scalars(
         select(ConnectorConnection)
         .where(ConnectorConnection.user_id == user.id)
@@ -254,48 +349,61 @@ def check_connection_status(
     user: CurrentUser,
     db: DbSession,
 ) -> ConnectorConnectionResponse:
-    """Check OAuth completion for a connection owned by this user."""
-
+    """Check the current Composio status for a user's connection."""
     connection = get_owned_connection(db, user, connection_id)
-
-    if connection.status != "pending" or not connection.connection_request_id:
-        return response_from_connection(connection)
 
     try:
         client = get_composio_client()
-        result = client.connected_accounts.wait_for_connection(
-            connection.connection_request_id,
-            timeout=1.0,
-        )
-    except TimeoutError:
-        # OAuth may still be in progress. The frontend can poll again.
-        return response_from_connection(connection)
+
+        if connection.status == "pending":
+            if not connection.connection_request_id:
+                return response_from_connection(connection)
+
+            try:
+                result = client.connected_accounts.wait_for_connection(
+                    connection.connection_request_id,
+                    timeout=1.0,
+                )
+            except TimeoutError:
+                # OAuth is not complete yet. Leave the status unchanged.
+                return response_from_connection(connection)
+
+            account_id = (
+                getattr(result, "id", None)
+                or getattr(result, "connected_account_id", None)
+            )
+
+            if not account_id:
+                logger.error(
+                    "Composio returned no connected account ID for local "
+                    "connection %s",
+                    connection.id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Composio did not return a connected account ID",
+                )
+
+            connection.connected_account_id = str(account_id)
+
+        if connection.connected_account_id:
+            _sync_connected_account_status(db, connection, client)
+        elif connection.status == "connected":
+            connection.status = "failed"
+            db.commit()
+            db.refresh(connection)
+
+    except HTTPException:
+        raise
     except Exception:
         logger.exception(
-            "Unable to check Composio status for local connection %s",
+            "Unable to verify Composio status for local connection %s",
             connection.id,
         )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Unable to verify connection status",
         )
-
-    raw_status = str(getattr(result, "status", "ACTIVE")).upper()
-    account_id = (
-        getattr(result, "id", None)
-        or getattr(result, "connected_account_id", None)
-    )
-
-    if "ACTIVE" in raw_status or "CONNECTED" in raw_status:
-        connection.status = "connected"
-        connection.connected_account_id = str(
-            account_id or connection.connection_request_id
-        )
-    elif any(value in raw_status for value in ("FAILED", "ERROR", "EXPIRED")):
-        connection.status = "failed"
-
-    db.commit()
-    db.refresh(connection)
 
     return response_from_connection(connection)
 
@@ -311,7 +419,6 @@ def disconnect_provider(
     db: DbSession,
 ) -> ConnectorMessageResponse:
     """Revoke an established connection owned by the current user."""
-
     connection = get_owned_connection(db, user, connection_id)
 
     if connection.status == "pending":
@@ -324,7 +431,7 @@ def disconnect_provider(
         try:
             client = get_composio_client()
             client.connected_accounts.revoke(
-                connection.connected_account_id
+                str(connection.connected_account_id)
             )
         except Exception:
             logger.exception(

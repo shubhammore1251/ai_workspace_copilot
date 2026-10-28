@@ -1,8 +1,9 @@
-"""Policy registry for Composio-backed capabilities.
+"""Policy registry for user-scoped Composio capabilities.
 
-Only the supported Gmail, Drive and Sheets toolkits are considered. Read tools
-are limited by action-name patterns; write tools must match explicit prefixes
-and are never executed until a user approves a persisted task.
+Provider toolkits are discovered dynamically, but actions are classified by
+known toolkit prefixes and conservative verb rules. Reads can run immediately.
+Writes are staged as persisted approval tasks. Destructive and access-control
+operations fail closed and are never exposed by this registry.
 """
 from __future__ import annotations
 
@@ -31,14 +32,42 @@ ALLOWLIST: tuple[ToolCapability, ...] = (
     ToolCapability("sheets_write", "googlesheets", "update_values", "write", True),
 )
 
-PROVIDERS = ("gmail", "googledrive", "googlesheets")
-READ_VERBS = ("SEARCH", "LIST", "GET", "FETCH", "READ", "FIND", "DOWNLOAD", "QUERY", "LOOKUP", "RETRIEVE", "VIEW")
-WRITE_PREFIXES = (
-    "GMAIL_SEND_EMAIL", "GMAIL_CREATE_DRAFT", "GMAIL_REPLY_TO_THREAD",
-    "GOOGLEDRIVE_CREATE_FILE", "GOOGLEDRIVE_UPLOAD_FILE", "GOOGLEDRIVE_UPDATE_FILE",
-    "GOOGLESHEETS_CREATE_SPREADSHEET", "GOOGLESHEETS_UPDATE_SPREADSHEET",
-    "GOOGLESHEETS_BATCH_UPDATE_SPREADSHEET", "GOOGLESHEETS_APPEND_VALUES",
-    "GOOGLESHEETS_UPDATE_VALUES",
+# These are the stable Composio toolkit slugs used by connected_accounts and
+# tools.get(). Action names use the corresponding uppercase action prefix.
+PROVIDERS = (
+    "gmail",
+    "googlesheets",
+    "googledrive",
+    "trello",
+    "microsoft_teams",
+    "jira",
+    "googlecalendar",
+    "slack",
+    "outlook",
+    "notion",
+    "hubspot",
+    "zendesk",
+)
+
+PROVIDER_ACTION_PREFIXES: dict[str, str] = {
+    provider: provider.upper() for provider in PROVIDERS
+}
+READ_VERBS = (
+    "SEARCH", "LIST", "GET", "FETCH", "READ", "FIND", "DOWNLOAD",
+    "QUERY", "LOOKUP", "RETRIEVE", "VIEW", "COUNT", "CHECK", "DESCRIBE",
+    "ENUMERATE", "PULL", "LOAD", "EXPORT", "BATCH_GET", "BATCH_LIST",
+    "BATCH_SEARCH",
+)
+WRITE_VERBS = (
+    "CREATE", "UPDATE", "INSERT", "APPEND", "UPLOAD", "MOVE", "MODIFY",
+    "WRITE", "SEND", "REPLY", "FORWARD", "POST", "ADD", "ASSIGN",
+    "COMPLETE", "CLOSE", "RESOLVE", "TRANSITION", "COMMENT", "MARK",
+    "PIN", "SNOOZE", "DRAFT", "ATTACH", "SUBMIT", "REOPEN", "EDIT",
+    "BATCH_CREATE", "BATCH_UPDATE", "BATCH_APPEND", "BATCH_SEND",
+)
+DENIED_ACTION_TOKENS = (
+    "DELETE", "TRASH", "REMOVE", "PERMANENT", "DESTROY", "PURGE", "ARCHIVE",
+    "SHARE", "PERMISSION", "GRANT", "REVOKE", "INVITE", "DEACTIVATE", "DISABLE",
 )
 
 
@@ -46,27 +75,54 @@ def _normalise_tool_name(name: str) -> str:
     return re.sub(r"[^A-Z0-9_]", "", str(name).upper())
 
 
+def provider_for_tool_name(name: str) -> str | None:
+    """Return the configured provider whose action prefix matches the name."""
+    slug = _normalise_tool_name(name)
+    matches = [
+        provider for provider, prefix in PROVIDER_ACTION_PREFIXES.items()
+        if slug.startswith(prefix + "_")
+    ]
+    if not matches:
+        return None
+    return max(matches, key=lambda item: len(PROVIDER_ACTION_PREFIXES[item]))
+
+
 def classify_tool_name(name: str, provider: str | None = None) -> str | None:
-    """Return read/write only for the bounded toolkit/action allowlist."""
+    """Classify an action as read/write, rejecting unknown or high-risk actions.
+
+    Writes are only surfaced to the agent as approval plans. This function does
+    not execute anything. Delete/trash/removal and access-control actions remain
+    denied even when a caller would otherwise require approval.
+    """
     slug = _normalise_tool_name(name)
     if not slug:
         return None
-    if provider and provider not in PROVIDERS:
+    detected_provider = provider_for_tool_name(slug)
+    if detected_provider is None or (provider is not None and provider != detected_provider):
         return None
-    if any(slug.startswith(prefix) for prefix in WRITE_PREFIXES):
-        if provider and not slug.startswith(provider.upper()):
-            return None
+
+    action = slug[len(PROVIDER_ACTION_PREFIXES[detected_provider]) + 1:]
+    if not action:
+        return None
+
+    tokens = action.split("_")
+    if any(token in DENIED_ACTION_TOKENS for token in tokens):
+        return None
+
+    # Compound verbs cover common batch actions (for example BATCH_UPDATE).
+    first_two = "_".join(tokens[:2]) if len(tokens) >= 2 else tokens[0]
+    if first_two in WRITE_VERBS or tokens[0] in WRITE_VERBS:
         return "write"
-    if any(slug.startswith(provider.upper()) for provider in PROVIDERS):
-        # Mutating verbs are denied before the read allowlist is considered.
-        if any(token in slug for token in ("DELETE", "TRASH", "REMOVE", "SEND", "CREATE", "UPDATE", "INSERT", "APPEND", "UPLOAD", "MOVE", "MODIFY", "WRITE", "REPLY", "FORWARD")):
-            return None
-        if any(token in slug for token in READ_VERBS):
-            return "read"
+    # A mixed action containing a mutation is never treated as read-only.
+    if any(token in WRITE_VERBS for token in tokens):
+        return "write"
+    if first_two in READ_VERBS or tokens[0] in READ_VERBS:
+        return "read"
     return None
 
 
 def classify_action_request(query: str) -> dict:
+    """Classify a small set of natural-language examples for legacy callers."""
     text = query.lower()
     candidates = (
         (("send", "email"), "gmail_send"), (("send", "mail"), "gmail_send"),

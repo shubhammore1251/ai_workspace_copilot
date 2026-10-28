@@ -17,7 +17,7 @@ def assemble_context(
 
     seen = set()
     blocks = []
-    sources = []
+    sources_by_location: dict[tuple[str, str], dict] = {}
     used = 0
 
     for hit in hits:
@@ -65,19 +65,21 @@ def assemble_context(
         blocks.append(block)
         used += len(block) + 2
 
-        sources.append(
-            {
-                "source_id": source_id,
-                "file_id": str(metadata.get("file_id", "")),
-                "filename": filename,
-                "location": str(location),
-                "citation": citation,
-                "score": hit.score,
-                "retrieval_method": hit.source_method,
-            }
-        )
+        source = {
+            "source_id": source_id,
+            "file_id": str(metadata.get("file_id", "")),
+            "filename": filename,
+            "location": str(location),
+            "citation": citation,
+            "score": hit.score,
+            "retrieval_method": hit.source_method,
+        }
+        location_identity = (source["file_id"] or filename, str(location))
+        previous = sources_by_location.get(location_identity)
+        if previous is None or hit.score > previous["score"]:
+            sources_by_location[location_identity] = source
 
     return {
         "context": "\n\n".join(blocks),
-        "sources": sources,
+        "sources": list(sources_by_location.values()),
     }

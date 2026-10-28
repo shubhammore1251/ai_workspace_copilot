@@ -209,7 +209,6 @@ def poll_support_mailboxes(
                     page_token = None
                     break
                 totals["fetched"] += len(messages)
-                processed = 0
                 for message in messages[:batch_size]:
                     message_id = _first(
                         message, "id", "message_id", "messageId", "threadId"
@@ -241,12 +240,10 @@ def poll_support_mailboxes(
                         if outcome in {"created", "skipped", "duplicate"}
                         else "errors"
                     ] += 1
-                    processed += 1
                 # Advance only when the provider returns a real pagination token.
                 if (
                     not next_page_token
                     or next_page_token == page_token
-                    or processed == 0
                 ):
                     if len(messages) < batch_size:
                         exhausted = True

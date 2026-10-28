@@ -695,7 +695,7 @@
           }
         ],
         "url": "{{baseUrl}}/api/v1/connectors/{{provider}}/connect",
-        "description": "Set provider to gmail, googledrive, or googlesheets. Requires configured Composio Auth Config ID. Open redirect_url manually to complete OAuth."
+        "description": "Set provider to one of the 12 supported values: gmail, googlesheets, googledrive, trello, microsoft_teams, jira, googlecalendar, slack, outlook, notion, hubspot, or zendesk. Requires a configured Composio Auth Config ID. Open redirect_url manually to complete OAuth."
       },
       "event": [
         {

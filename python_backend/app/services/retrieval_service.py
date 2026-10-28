@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.models.file_record import FileRecord
 from app.services.document_ingestion import get_vector_store
-from app.services.retrieval.bm25 import retrieve_bm25
+from app.services.retrieval.bm25 import retrieve_all_file_chunks, retrieve_bm25
+from langchain_core.documents import Document
+
+from app.services.retrieval.base import RetrievalHit
 from app.services.retrieval.context import assemble_context
 from app.services.retrieval.hybrid import retrieve_hybrid
 from app.services.retrieval.reranking import rerank_hits
@@ -64,13 +67,43 @@ def retrieve(
     if candidate_k < 1 or result_k < 1:
         raise ValueError("Retrieval limits must be positive")
 
+    lowered_query = query.lower()
+    summary_request = any(
+        phrase in lowered_query
+        for phrase in (
+            "summarize my uploaded documents",
+            "summarise my uploaded documents",
+            "summarize uploaded documents",
+            "summarise uploaded documents",
+            "summarize my documents",
+            "summarise my documents",
+            "summarize all documents",
+            "summarise all documents",
+            "summarize the documents",
+            "summarise the documents",
+            "key points",
+            "across my documents",
+            "across all documents",
+        )
+    )
+
     store_holder = {"store": None}
+    search_diagnostics: dict[str, dict[str, int]] = {}
+    # Resolve workspace eligibility once and reuse it for summary and semantic
+    # retrieval. This avoids duplicate database queries and keeps the normal
+    # retrieval path's eligibility checks deterministic.
+    workspace_files = eligible_file_ids(
+        db, user_id, conversation_id, scope="workspace"
+    )
 
     def search_scope(scope: str, scoped_conversation_id: str) -> tuple[list, list[str]]:
-        files = eligible_file_ids(
-            db, user_id, conversation_id, scope=scope
+        files = (
+            workspace_files
+            if scope == "workspace"
+            else eligible_file_ids(db, user_id, conversation_id, scope=scope)
         )
         if not files:
+            search_diagnostics[scope] = {"eligible_file_count": 0, "vector_hit_count": 0, "bm25_hit_count": 0, "hybrid_hit_count": 0}
             return [], files
         if store_holder["store"] is None:
             store_holder["store"] = get_vector_store()
@@ -82,7 +115,108 @@ def retrieve(
             store, query, str(user_id), scoped_conversation_id, files, k=candidate_k
         )
         hybrid_hits = retrieve_hybrid(vector_hits, bm25_hits, limit=candidate_k)
+        search_diagnostics[scope] = {
+            "eligible_file_count": len(files),
+            "vector_hit_count": len(vector_hits),
+            "bm25_hit_count": len(bm25_hits),
+            "hybrid_hit_count": len(hybrid_hits),
+        }
         return rerank_hits(query, hybrid_hits, limit=result_k), files
+
+    if summary_request and workspace_files:
+        # Summaries need broad document coverage, not only the six chunks most
+        # similar to the word "summarize". Read indexed chunks for each eligible
+        # workspace file; this also lets diagnostics distinguish missing lexical
+        # index data from a semantic search miss.
+        summary_hits = retrieve_all_file_chunks(
+            user_id=str(user_id),
+            eligible_file_ids=workspace_files,
+            conversation_id="__workspace__",
+        )
+        summary_index_source = "bm25_index"
+        # If the lexical index is absent or stale, inspect Chroma directly. This
+        # both recovers valid indexed documents and distinguishes an index-sync
+        # problem from an ingestion/eligibility problem in the diagnostics.
+        if not summary_hits:
+            if store_holder["store"] is None:
+                store_holder["store"] = get_vector_store()
+            stored = store_holder["store"].get(
+                where={
+                    "$and": [
+                        {"user_id": str(user_id)},
+                        {"conversation_id": "__workspace__"},
+                        {"file_id": {"$in": workspace_files}},
+                    ]
+                },
+                include=["documents", "metadatas"],
+            )
+            ids = stored.get("ids", [])
+            contents = stored.get("documents", [])
+            metadatas = stored.get("metadatas", [])
+            eligible_set = set(workspace_files)
+            for index, chunk_id in enumerate(ids):
+                metadata = (metadatas[index] or {}) if index < len(metadatas) else {}
+                file_id = str(metadata.get("file_id", ""))
+                content = contents[index] if index < len(contents) else None
+                if (
+                    str(metadata.get("user_id")) != str(user_id)
+                    or str(metadata.get("conversation_id")) != "__workspace__"
+                    or file_id not in eligible_set
+                    or not content
+                ):
+                    continue
+                summary_hits.append(
+                    RetrievalHit(
+                        document=Document(page_content=content, metadata=metadata),
+                        score=1.0,
+                        source_method="chroma_index_scan",
+                        rank=len(summary_hits) + 1,
+                        debug={"chunk_id": chunk_id},
+                    )
+                )
+            summary_hits.sort(
+                key=lambda hit: (
+                    str(hit.document.metadata.get("file_id", "")),
+                    int(hit.document.metadata.get("chunk_index", 0) or 0),
+                )
+            )
+            summary_index_source = "chroma_index_scan"
+        if summary_hits:
+            assembled = assemble_context(summary_hits, max_chars=max_context_chars * 2)
+            return {
+                "query": query,
+                "results": [
+                    {
+                        "content": hit.document.page_content,
+                        "metadata": hit.document.metadata,
+                        "score": hit.score,
+                        "rank": hit.rank,
+                        "retrieval_method": hit.source_method,
+                    }
+                    for hit in summary_hits
+                ],
+                "context": assembled["context"],
+                "sources": assembled["sources"],
+                "retrieval": ["indexed_document_chunks"],
+                "retrieval_scope": "workspace",
+                "workspace_file_count": len(workspace_files),
+                "conversation_file_count": len(eligible_file_ids(
+                    db, user_id, conversation_id, scope="conversation"
+                )),
+                "summary_mode": True,
+                "summary_chunk_count": len(summary_hits),
+                "summary_index_source": summary_index_source,
+                "summary_file_count": len({
+                    str(hit.document.metadata.get("file_id")) for hit in summary_hits
+                }),
+                "retrieval_diagnostics": {
+                    "workspace": {
+                        "eligible_file_count": len(workspace_files),
+                        "indexed_chunk_count": len(summary_hits),
+                        "index_source": summary_index_source,
+                    }
+                },
+            }
 
     ranked_hits, workspace_files = search_scope("workspace", "__workspace__")
     selected_scope = "workspace"
@@ -107,6 +241,9 @@ def retrieve(
             "retrieval_scope": selected_scope,
             "workspace_file_count": len(workspace_files),
             "conversation_file_count": len(conversation_files),
+            "summary_mode": summary_request,
+            "summary_indexed_chunk_count": 0 if summary_request else None,
+            "retrieval_diagnostics": search_diagnostics,
         }
 
     assembled = assemble_context(ranked_hits, max_chars=max_context_chars)
@@ -129,4 +266,6 @@ def retrieve(
         "retrieval_scope": selected_scope,
         "workspace_file_count": len(workspace_files),
         "conversation_file_count": len(conversation_files),
+        "summary_mode": summary_request,
+        "retrieval_diagnostics": search_diagnostics,
     }

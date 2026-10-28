@@ -82,6 +82,9 @@ def _load_customer_context(state: ResolutionState) -> dict[str, Any]:
             email,
             str(ticket.get("subject", "")),
             str(ticket.get("body", "")),
+            exclude_ticket_id=(
+                uuid.UUID(str(ticket["id"])) if ticket.get("id") else None
+            ),
         )
         current_id = str(ticket.get("id", ""))
         duplicate_id = (

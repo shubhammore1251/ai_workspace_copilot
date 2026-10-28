@@ -95,3 +95,58 @@ def test_discovery_fails_closed_when_no_read_action(monkeypatch):
         assert "No suitable Gmail read/list/search action" in str(exc)
     else:
         raise AssertionError("Expected action discovery to fail closed")
+
+
+def test_malformed_message_does_not_block_email_pagination_checkpoint(monkeypatch):
+    connection = SimpleNamespace(
+        id=uuid4(),
+        user_id=uuid4(),
+        provider="gmail",
+        purpose="support_inbound",
+        status="connected",
+        connected_account_id="connected-account-123",
+        email_page_token=None,
+        last_email_sync_at=None,
+    )
+
+    class FakeRows:
+        def all(self):
+            return [connection]
+
+    class FakeDb:
+        def __init__(self):
+            self.commits = 0
+            self.rollbacks = 0
+
+        def scalars(self, statement):
+            return FakeRows()
+
+        def commit(self):
+            self.commits += 1
+
+        def rollback(self):
+            self.rollbacks += 1
+
+    db = FakeDb()
+    monkeypatch.setattr(
+        worker,
+        "_fetch_batch",
+        lambda *args, **kwargs: ([{"id": "malformed-message"}], "next-page-token"),
+    )
+    monkeypatch.setattr(
+        worker,
+        "persist_external_ticket",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Malformed message should not be persisted")
+        ),
+    )
+
+    totals = worker.poll_support_mailboxes(
+        db, batch_size=1, max_batches_per_connection=1
+    )
+
+    assert totals["fetched"] == 1
+    assert totals["skipped"] == 1
+    assert totals["errors"] == 0
+    assert connection.email_page_token == "next-page-token"
+    assert db.commits >= 1

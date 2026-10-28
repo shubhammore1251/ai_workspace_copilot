@@ -1,0 +1,195 @@
+
+import os
+
+if not os.environ.get("DATABASE_URL", "").strip():
+    os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
+
+import sys
+import types
+import uuid
+from datetime import datetime, timezone
+
+from app.core.config import settings
+from app.services import composio_tool_service as service
+
+
+class FakeConnection:
+    def __init__(
+        self,
+        *,
+        provider="gmail",
+        purpose="general",
+        account_id="gmail-account-1",
+    ):
+        self.id = uuid.uuid4()
+        self.user_id = uuid.uuid4()
+        self.provider = provider
+        self.purpose = purpose
+        self.status = "connected"
+        self.connected_account_id = account_id
+        self.composio_user_id = "app-user-1"
+        self.created_at = datetime.now(timezone.utc)
+
+
+class FakeScalars:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def all(self):
+        return self.rows
+
+
+class FakeDB:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def scalars(self, _statement):
+        return FakeScalars(self.rows)
+
+
+class FakeDiscoveredTool:
+    name = "GMAIL_FETCH_EMAILS"
+    description = "Fetch emails from Gmail"
+    args_schema = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+    }
+    version = "20260101_00"
+
+
+class FakeStructuredTool:
+    @classmethod
+    def from_function(cls, *, func, name, description, args_schema):
+        instance = cls()
+        instance.name = name
+        instance.description = description
+        instance.args_schema = args_schema
+        instance._func = func
+        return instance
+
+    def invoke(self, arguments):
+        return self._func(**arguments)
+
+
+class FakeToolsAPI:
+    def __init__(self):
+        self.discovery_calls = []
+        self.execution_calls = []
+
+    def get(self, user_id, *, toolkits, limit):
+        self.discovery_calls.append(
+            {
+                "user_id": user_id,
+                "toolkits": toolkits,
+                "limit": limit,
+            }
+        )
+        return [FakeDiscoveredTool()]
+
+    def execute(self, tool_name, **kwargs):
+        self.execution_calls.append(
+            {
+                "tool_name": tool_name,
+                **kwargs,
+            }
+        )
+        return {"data": {"emails": []}, "successful": True}
+
+
+class FakeComposioClient:
+    def __init__(self):
+        self.tools = FakeToolsAPI()
+
+
+def install_fake_langchain(monkeypatch):
+    """Stub StructuredTool so tests don't require LangChain or network access."""
+    langchain_core = types.ModuleType("langchain_core")
+    langchain_tools = types.ModuleType("langchain_core.tools")
+
+    langchain_tools.StructuredTool = FakeStructuredTool
+    langchain_core.tools = langchain_tools
+
+    monkeypatch.setitem(sys.modules, "langchain_core", langchain_core)
+    monkeypatch.setitem(
+        sys.modules,
+        "langchain_core.tools",
+        langchain_tools,
+    )
+
+
+def test_discovery_uses_supported_get_signature_and_pins_execution_account(
+    monkeypatch,
+):
+    user_id = uuid.uuid4()
+    connection = FakeConnection()
+    db = FakeDB([connection])
+    client = FakeComposioClient()
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(
+        service,
+        "get_composio_client",
+        lambda: client,
+    )
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        user_id,
+        providers=["gmail"],
+    )
+
+    assert len(tools) == 1
+    assert tools[0].name == "GMAIL_FETCH_EMAILS"
+
+    assert client.tools.discovery_calls == [
+        {
+            "user_id": "app-user-1",
+            "toolkits": ["gmail"],
+            "limit": 100,
+        }
+    ]
+
+    result = tools[0].invoke(
+        {"query": "newer_than:7d"}
+    )
+
+    assert result["successful"] is True
+
+    assert client.tools.execution_calls == [
+        {
+            "tool_name": "GMAIL_FETCH_EMAILS",
+            "arguments": {"query": "newer_than:7d"},
+            "user_id": "app-user-1",
+            "connected_account_id": "gmail-account-1",
+            "version": "20260101_00",
+        }
+    ]
+
+
+def test_discovery_does_not_expose_duplicate_tool_names_for_multiple_accounts(
+    monkeypatch,
+):
+    user_id = uuid.uuid4()
+
+    first = FakeConnection(account_id="gmail-account-1")
+    second = FakeConnection(account_id="gmail-account-2")
+
+    db = FakeDB([first, second])
+    client = FakeComposioClient()
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(
+        service,
+        "get_composio_client",
+        lambda: client,
+    )
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        user_id,
+        providers=["gmail"],
+    )
+
+    assert tools == []

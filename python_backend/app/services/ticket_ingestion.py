@@ -127,16 +127,26 @@ def classify_ticket(subject: str, body: str) -> dict:
     }
 
 
-def detect_duplicate(db: Session, user_id, email: str | None, subject: str, body: str):
+def detect_duplicate(
+    db: Session,
+    user_id,
+    email: str | None,
+    subject: str,
+    body: str,
+    exclude_ticket_id=None,
+):
     if not email:
         return None
+    filters = [
+        SupportTicket.user_id == user_id,
+        SupportTicket.customer_email == email,
+        SupportTicket.status.in_(["open", "triaged", "waiting_for_customer"]),
+    ]
+    if exclude_ticket_id is not None:
+        filters.append(SupportTicket.id != exclude_ticket_id)
     candidates = db.scalars(
         select(SupportTicket)
-        .where(
-            SupportTicket.user_id == user_id,
-            SupportTicket.customer_email == email,
-            SupportTicket.status.in_(["open", "triaged", "waiting_for_customer"]),
-        )
+        .where(*filters)
         .order_by(SupportTicket.created_at.desc())
         .limit(10)
     ).all()

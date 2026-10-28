@@ -1,6 +1,6 @@
 # Adding a Composio Toolkit
 
-This guide describes how to extend the current Gmail, Google Drive, and Google Sheets integration. Example: adding Google Docs. Exact toolkit slugs and action names must be confirmed in the Composio dashboard/catalog; do not guess them.
+This guide documents the twelve supported integrations: Gmail, Google Sheets, Google Drive, Trello, Microsoft Teams, Jira, Google Calendar, Slack, Outlook, Notion, HubSpot, and Zendesk. Exact toolkit slugs and action names must be confirmed in the Composio dashboard/catalog; do not guess them.
 
 ## How the current integration works
 
@@ -10,7 +10,7 @@ This guide describes how to extend the current Gmail, Google Drive, and Google S
 4. **Connection API:** `POST /api/v1/connectors/{provider}/connect` creates a Composio OAuth link using the authenticated application's user ID as the Composio user ID. It stores a `ConnectorConnection` row with pending status and the connection-request ID, then returns a redirect URL.
 5. **OAuth completion:** the client sends the user to the redirect URL, then polls `GET /api/v1/connectors/connections/{connection_id}/status`. The backend checks Composio, persists connected/failed status and the connected-account ID, and exposes only the current user's connections through `GET /api/v1/connectors/connections`.
 6. **Tool discovery:** `app/services/composio_tool_service.py` discovers tools only for providers that have a connected record for the authenticated user. It filters discovered actions through `app/tools/registry.py`.
-7. **Agent access:** adapter functions under `tools/` call the discovery service. `app/agents/tools_agent/agent.py` imports the adapters and binds the resulting tools to the LLM. This import/registration step is what makes a toolkit available to the agent; configuring OAuth alone does not do that.
+7. **Agent access:** `app/agents/tools_agent/agent.py` dynamically discovers eligible actions for the authenticated user and binds them to the LLM. Configuring OAuth alone does not make actions available; the account must be connected and the action must pass the registry policy.
 8. **Read/write policy:** read actions may be invoked by the agent. A permitted write is converted into a persisted approval task and must not run before explicit approval. The approval endpoint re-discovers and revalidates the tool before attempting execution.
 9. **Tests:** mock the Composio SDK for unit tests; also verify OAuth completion, actual read calls, approval/rejection, and a safe write against a test account.
 
@@ -49,12 +49,12 @@ The existing connect, status, list, and disconnect endpoints use this mapping. C
 
 In `app/tools/registry.py`:
 
-- Add the exact provider key to `PROVIDERS`.
-- Add explicit `ToolCapability` entries for each supported action.
-- Add only the verified action-name prefixes to the write allowlist, and ensure read actions cannot match mutating verbs.
-- Extend `classify_action_request()` only if natural-language request classification is still used for that action. Prefer explicit capability mapping over permissive broad patterns.
+- Add the exact provider key to `PROVIDERS` and `PROVIDER_ACTION_PREFIXES`.
+- Add explicit `ToolCapability` entries when natural-language capability classification is needed.
+- Confirm action names in the live toolkit catalog. The runtime classifier recognizes supported read/write verb prefixes; all writes remain approval-gated.
+- Extend `classify_action_request()` only if natural-language request classification is still used for that action.
 
-**Fail closed.** Do not allow every action from a toolkit. In particular, delete, share/permission changes, external sends, and other high-impact operations must not become available by default.
+**Fail closed.** Delete/trash/removal/archive and access-control actions are denied. Never execute a write from the initial model tool call; it must be persisted as an approval task and revalidated on approval.
 
 ### 5. Add a toolkit adapter
 

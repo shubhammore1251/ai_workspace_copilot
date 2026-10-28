@@ -35,9 +35,18 @@ class Settings(BaseSettings):
     composio_api_key: str = ""
     tavily_api_key: str = ""
 
-    composio_google_drive_auth_config_id: str = ""
-    composio_google_sheets_auth_config_id: str = ""
     composio_gmail_auth_config_id: str = ""
+    composio_google_sheets_auth_config_id: str = ""
+    composio_google_drive_auth_config_id: str = ""
+    composio_trello_auth_config_id: str = ""
+    composio_microsoft_teams_auth_config_id: str = ""
+    composio_jira_auth_config_id: str = ""
+    composio_google_calendar_auth_config_id: str = ""
+    composio_slack_auth_config_id: str = ""
+    composio_outlook_auth_config_id: str = ""
+    composio_notion_auth_config_id: str = ""
+    composio_hubspot_auth_config_id: str = ""
+    composio_zendesk_auth_config_id: str = ""
 
     composio_callback_url: str = ""
     

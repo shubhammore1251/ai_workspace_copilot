@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Task, TaskEvent
+from app.tools.registry import PROVIDERS, classify_tool_name, provider_for_tool_name
 
 
 def _sanitize_json_value(value):
@@ -276,8 +277,9 @@ def execute_approved_action(
     tool_name = str(plan.get("tool_name", ""))
     connected_account_id = str(plan.get("connected_account_id", ""))
     if (
-        provider not in {"gmail", "googledrive", "googlesheets"}
-        or not tool_name.upper().startswith(provider.upper())
+        provider not in PROVIDERS
+        or provider_for_tool_name(tool_name) != provider
+        or classify_tool_name(tool_name, provider) != "write"
         or not connected_account_id
     ):
         task.status = "failed"

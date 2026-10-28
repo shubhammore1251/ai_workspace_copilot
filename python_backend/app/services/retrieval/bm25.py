@@ -295,6 +295,69 @@ def retrieve_bm25(
     return hits
 
 
+
+def retrieve_all_file_chunks(
+    *,
+    user_id: str,
+    eligible_file_ids: list[str],
+    conversation_id: str = "__workspace__",
+    db_path: str | Path | None = None,
+    limit_per_file: int = 80,
+) -> list[RetrievalHit]:
+    """Load indexed chunks for each eligible file, independent of query similarity.
+
+    Intended for explicit whole-workspace summaries, where semantic top-k retrieval
+    can omit documents or sections. Results remain owner-, file-, and scope-scoped.
+    """
+    if not eligible_file_ids or limit_per_file <= 0:
+        return []
+
+    placeholders = ",".join("?" for _ in eligible_file_ids)
+    sql = f"""
+        SELECT chunk_id, file_id, user_id, metadata_json, content
+        FROM bm25_chunks
+        WHERE user_id = ?
+          AND active = 1
+          AND file_id IN ({placeholders})
+          AND json_extract(metadata_json, '$.conversation_id') = ?
+        ORDER BY file_id, CAST(json_extract(metadata_json, '$.chunk_index') AS INTEGER)
+    """
+    with _connect(db_path) as connection:
+        rows = connection.execute(
+            sql, [user_id, *eligible_file_ids, conversation_id]
+        ).fetchall()
+
+    per_file: dict[str, int] = {}
+    hits: list[RetrievalHit] = []
+    eligible = set(eligible_file_ids)
+    for row in rows:
+        file_id = str(row["file_id"])
+        if row["user_id"] != user_id or file_id not in eligible:
+            continue
+        if per_file.get(file_id, 0) >= limit_per_file:
+            continue
+        try:
+            metadata = json.loads(row["metadata_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (
+            str(metadata.get("user_id")) != user_id
+            or str(metadata.get("file_id")) != file_id
+            or str(metadata.get("conversation_id")) != conversation_id
+        ):
+            continue
+        hits.append(
+            RetrievalHit(
+                document=Document(page_content=row["content"], metadata=metadata),
+                score=1.0,
+                source_method="indexed_document_chunks",
+                rank=len(hits) + 1,
+                debug={"chunk_id": row["chunk_id"]},
+            )
+        )
+        per_file[file_id] = per_file.get(file_id, 0) + 1
+    return hits
+
 def stage_repository_chunks(
     *,
     repository_key: str,

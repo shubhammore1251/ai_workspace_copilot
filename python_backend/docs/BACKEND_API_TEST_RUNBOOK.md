@@ -230,13 +230,13 @@ Use only a dedicated test account and non-destructive test data.
 
 ### 6.1 List providers
 `GET /api/v1/connectors`
-- Expected: configured status for `googledrive`, `googlesheets`, `gmail`.
+- Expected: all twelve providers appear with a `configured` flag: `gmail`, `googlesheets`, `googledrive`, `trello`, `microsoft_teams`, `jira`, `googlecalendar`, `slack`, `outlook`, `notion`, `hubspot`, and `zendesk`.
 - If `configured: false`, check the corresponding Auth Config ID in `python_backend/.env`.
 - Result: [ ] PASS [ ] FAIL
 
 ### 6.2 Start OAuth
 `POST /api/v1/connectors/{{provider}}/connect`
-- Allowed current provider values: `googledrive`, `googlesheets`, `gmail`.
+- Allowed provider values: `gmail`, `googlesheets`, `googledrive`, `trello`, `microsoft_teams`, `jira`, `googlecalendar`, `slack`, `outlook`, `notion`, `hubspot`, and `zendesk`.
 - Include `X-CSRF-Token`.
 - Expected: `200`, `connection_id`, `redirect_url`, status `pending`.
 - Open `redirect_url` in a browser and complete OAuth.
