@@ -108,68 +108,6 @@ def test_provider_mismatch_fails_closed():
     assert classify_tool_name("MICROSOFT_TEAMS_LIST_MESSAGES", "slack") is None
 
 
-def test_approved_write_execution_accepts_new_provider_and_still_revalidates(monkeypatch):
-    import uuid
-
-    from app.models import Task
-    from app.services import composio_tool_service, task_service
-
-    user_id = uuid.uuid4()
-    task_id = uuid.uuid4()
-    task = Task(
-        id=task_id,
-        user_id=user_id,
-        title="Approved Teams message",
-        input_text="Send the approved Teams update",
-        status="queued",
-        progress=50,
-        result={
-            "approval_required": True,
-            "action_plan": {
-                "tool_name": "MICROSOFT_TEAMS_SEND_MESSAGE",
-                "provider": "microsoft_teams",
-                "connected_account_id": "teams-account-1",
-                "arguments": {"message": "Approved update"},
-                "requires_approval": True,
-            },
-        },
-    )
-
-    class FakeDB:
-        def __init__(self):
-            self.events = []
-
-        def scalar(self, statement):
-            return task
-
-        def add(self, item):
-            self.events.append(item)
-
-        def commit(self):
-            pass
-
-        def refresh(self, item):
-            pass
-
-        def rollback(self):
-            pass
-
-    calls = []
-    monkeypatch.setattr(
-        composio_tool_service,
-        "invoke_composio_tool",
-        lambda **kwargs: calls.append(kwargs) or {"message_id": "teams-message-1"},
-    )
-
-    result = task_service.execute_approved_action(FakeDB(), user_id, task_id)
-
-    assert result.status == "completed"
-    assert result.result["execution_status"] == "completed"
-    assert len(calls) == 1
-    assert calls[0]["tool_name"] == "MICROSOFT_TEAMS_SEND_MESSAGE"
-    assert calls[0]["connected_account_id"] == "teams-account-1"
-
-
 def test_connector_catalog_exposes_all_providers_and_configuration_status(monkeypatch):
     from app.api.connectors import list_connectors
 

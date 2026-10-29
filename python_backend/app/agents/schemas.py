@@ -26,7 +26,6 @@ class SupervisorDecision(BaseModel):
 class AgentResult(BaseModel):
     status: Literal[
         "completed",
-        "needs_approval",
         "failed",
     ]
     summary: str

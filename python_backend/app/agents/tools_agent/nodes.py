@@ -6,7 +6,7 @@ def prepare_action(state: AgentState) -> dict:
     result = run_tools_actions_agent(
         db=state["db"],
         user_id=state["user_id"],
+        conversation_id=state.get("conversation_id"),
         query=state["query"],
-        task_id=state.get("task_id"),
     )
     return {"agent_result": result}

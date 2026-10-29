@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.connector_connection import ConnectorConnection
+from app.models.pending_action import PendingAction
+from app.services.composio_tool_service import execute_composio_tool_for_connection
+from app.tools.registry import classify_tool_name, provider_for_tool_name
+
+logger = logging.getLogger(__name__)
+APPROVAL_TTL = timedelta(minutes=15)
+
+
+def _canonical_hash(arguments: dict[str, Any]) -> str:
+    encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _summary(provider: str, tool_name: str, arguments: dict[str, Any]) -> str:
+    # Never rely on model-generated summaries for what the approval authorizes.
+    details = []
+    for key in ("to", "recipient", "email", "subject", "title", "name", "channel", "file_name", "spreadsheet_id", "calendar_id"):
+        value = arguments.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            details.append(f"{key.replace('_', ' ')}: {str(value)[:120]}")
+    return (f"{provider} · {tool_name}" + (" — " + "; ".join(details) if details else ""))[:500]
+
+
+def create_pending_action(
+    db: Session, *, user_id: uuid.UUID, conversation_id: uuid.UUID | None,
+    connection_id: uuid.UUID, provider: str, tool_name: str, operation_type: str,
+    arguments: dict[str, Any],
+) -> PendingAction:
+    if operation_type not in {"write", "destructive", "permission"}:
+        raise ValueError("Only external mutations can require approval.")
+    connection = db.scalar(select(ConnectorConnection).where(
+        ConnectorConnection.id == connection_id,
+        ConnectorConnection.user_id == user_id,
+        ConnectorConnection.provider == provider,
+        ConnectorConnection.status == "connected",
+        ConnectorConnection.connected_account_id.is_not(None),
+    ))
+    if connection is None:
+        raise ValueError("The connected account is no longer available.")
+    action = PendingAction(
+        user_id=user_id, conversation_id=conversation_id, connector_connection_id=connection_id,
+        provider=provider, tool_name=tool_name, operation_type=operation_type,
+        summary=_summary(provider, tool_name, arguments), arguments=arguments,
+        arguments_sha256=_canonical_hash(arguments), status="pending_approval",
+        expires_at=datetime.now(timezone.utc) + APPROVAL_TTL,
+    )
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+    return action
+
+
+def list_pending_actions(db: Session, user_id: uuid.UUID, *, status_filter: str | None = None, limit: int = 50) -> list[PendingAction]:
+    query = select(PendingAction).where(PendingAction.user_id == user_id)
+    if status_filter:
+        query = query.where(PendingAction.status == status_filter)
+    return list(db.scalars(query.order_by(PendingAction.requested_at.desc()).limit(limit)).all())
+
+
+def _owned_action(db: Session, user_id: uuid.UUID, action_id: uuid.UUID, *, lock: bool = False) -> PendingAction:
+    query = select(PendingAction).where(PendingAction.id == action_id, PendingAction.user_id == user_id)
+    if lock:
+        query = query.with_for_update()
+    action = db.scalar(query)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Pending action not found")
+    return action
+
+
+def deny_pending_action(db: Session, user_id: uuid.UUID, action_id: uuid.UUID) -> PendingAction:
+    action = _owned_action(db, user_id, action_id, lock=True)
+    now = datetime.now(timezone.utc)
+    if action.status != "pending_approval":
+        raise HTTPException(status_code=409, detail=f"Action cannot be denied from status '{action.status}'")
+    if action.expires_at <= now:
+        action.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=409, detail="Approval request has expired")
+    action.status = "denied"
+    action.denied_at = now
+    db.commit()
+    db.refresh(action)
+    return action
+
+
+def approve_and_execute_pending_action(db: Session, user_id: uuid.UUID, action_id: uuid.UUID) -> PendingAction:
+    # Lock and commit the transition before external I/O to prevent duplicate approvals.
+    action = _owned_action(db, user_id, action_id, lock=True)
+    now = datetime.now(timezone.utc)
+    if action.status != "pending_approval":
+        raise HTTPException(status_code=409, detail=f"Action cannot be approved from status '{action.status}'")
+    if action.expires_at <= now:
+        action.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=409, detail="Approval request has expired")
+    if _canonical_hash(action.arguments) != action.arguments_sha256:
+        action.status = "failed"
+        action.error_code = "approved_payload_integrity_check_failed"
+        db.commit()
+        raise HTTPException(status_code=409, detail="Action payload changed; create a new approval request")
+    action.approved_at = now
+    action.status = "executing"
+    db.commit()
+    db.refresh(action)
+
+    connection = db.scalar(select(ConnectorConnection).where(
+        ConnectorConnection.id == action.connector_connection_id,
+        ConnectorConnection.user_id == user_id,
+        ConnectorConnection.provider == action.provider,
+        ConnectorConnection.status == "connected",
+        ConnectorConnection.connected_account_id.is_not(None),
+    ))
+    if connection is None:
+        action.status = "failed"
+        action.error_code = "connected_account_unavailable"
+        action.error_detail = "The connected account was disconnected before approval execution."
+        db.commit()
+        db.refresh(action)
+        return action
+
+    actual_provider = provider_for_tool_name(action.tool_name)
+    access = classify_tool_name(action.tool_name, action.provider)
+    if actual_provider != action.provider or access not in {"write", "destructive", "permission"}:
+        action.status = "failed"
+        action.error_code = "tool_policy_denied"
+        action.error_detail = "The tool no longer satisfies the mutation policy."
+        db.commit()
+        db.refresh(action)
+        return action
+
+    try:
+        output = execute_composio_tool_for_connection(
+            db, connection, action.tool_name, action.arguments, expected_access=access
+        )
+        safe_output = json.loads(json.dumps(output, ensure_ascii=False, default=str))
+        if not isinstance(safe_output, dict):
+            safe_output = {"value": safe_output}
+        action.result = {"output": safe_output}
+        action.status = "executed"
+        action.executed_at = datetime.now(timezone.utc)
+        action.error_code = None
+        action.error_detail = None
+    except Exception as exc:
+        logger.exception("Approved action execution failed action_id=%s tool=%s", action.id, action.tool_name)
+        action.status = "failed"
+        action.error_code = "external_tool_execution_failed"
+        action.error_detail = str(exc)[:2000]
+    db.commit()
+    db.refresh(action)
+    return action

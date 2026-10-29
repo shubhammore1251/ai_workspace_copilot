@@ -16,7 +16,6 @@ AgentRoute = Literal[
 class AgentState(TypedDict, total=False):
     user_id: uuid.UUID
     conversation_id: uuid.UUID
-    task_id: uuid.UUID | None
     answer_general: bool
     query: str
     recent_conversation_context: str

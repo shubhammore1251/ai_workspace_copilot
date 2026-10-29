@@ -1,3 +1,4 @@
+
 import pytest
 
 
@@ -37,7 +38,10 @@ def test_composio_tool_name_policy_only_allows_known_reads_and_writes():
 def test_support_triage_classifies_billing_and_marks_duplicate_charge_urgent():
     from app.services.ticket_ingestion import classify_ticket
 
-    result = classify_ticket("Subscription payment", "I was charged twice this month.")
+    result = classify_ticket(
+        "Subscription payment",
+        "I was charged twice this month.",
+    )
     assert result["category"] == "billing"
     assert result["priority"] == "urgent"
     assert result["recommended_action"] == "escalate"
@@ -51,119 +55,314 @@ def test_url_reader_rejects_localhost_without_network_access():
         _validate_public_url("http://localhost/admin")
 
 
-def test_write_tool_call_is_persisted_for_approval_without_execution(monkeypatch):
+def test_tools_agent_never_discovers_or_executes_write_tools(monkeypatch):
     import uuid
     from types import SimpleNamespace
 
     from app.agents.tools_agent import agent as action_agent
-    from app.models import Task, TaskEvent
 
     class FakeTool:
-        name = "GMAIL_SEND_EMAIL"
-        description = "Send email"
+        name = "GMAIL_FETCH_EMAILS"
+        description = "Fetch email"
         args_schema = None
         invoked = False
 
         def invoke(self, arguments):
             self.invoked = True
-            raise AssertionError("write tool must not run before approval")
+            return {"messages": []}
 
-    class FakeDB:
-        def __init__(self):
-            self.added = []
-        def add(self, item):
-            self.added.append(item)
-        def flush(self):
-            for item in self.added:
-                if isinstance(item, Task) and item.id is None:
-                    item.id = uuid.uuid4()
-        def commit(self):
-            pass
-        def refresh(self, item):
-            pass
-        def get(self, model, record_id):
-            return next((item for item in self.added if isinstance(item, model) and item.id == record_id), None)
+    read_tool = FakeTool()
+    discovery_calls = []
 
-    fake_tool = FakeTool()
-    monkeypatch.setattr(action_agent, "discover_composio_tools", lambda *args, **kwargs: [fake_tool])
+    def fake_discover(db, user_id, *, providers=None, include_writes=False):
+        discovery_calls.append((db, user_id, include_writes))
+        return [read_tool]
+
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        fake_discover,
+    )
+    monkeypatch.setattr(
+        action_agent.settings,
+        "openai_api_key",
+        "test-key",
+    )
 
     class FakeBoundLLM:
         def invoke(self, messages):
-            return SimpleNamespace(tool_calls=[{
-                "name": "GMAIL_SEND_EMAIL",
-                "args": {"recipient": "client@example.com", "subject": "Update", "body": "Hello"},
-                "id": "call_1",
-            }])
+            return SimpleNamespace(
+                content="I cannot send emails because write actions are disabled.",
+                tool_calls=[],
+            )
+
     class FakeChatOpenAI:
         def __init__(self, **kwargs):
             pass
+
         def bind_tools(self, tools, **kwargs):
-            assert tools == [fake_tool]
+            assert tools == [read_tool]
+            return FakeBoundLLM()
+
+    monkeypatch.setattr(
+        action_agent,
+        "ChatOpenAI",
+        FakeChatOpenAI,
+    )
+
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Send an email to the client",
+    )
+
+    assert result["status"] == "completed"
+    assert len(discovery_calls) == 1
+    assert read_tool.invoked is False
+
+    assert discovery_calls[0][0] is not None
+    assert discovery_calls[0][1] is not None
+    assert discovery_calls[0][2] is True
+
+
+def test_tools_agent_reports_model_initialization_errors(monkeypatch):
+    import uuid
+
+    from app.agents.tools_agent import agent as action_agent
+
+    class FakeTool:
+        name = "GMAIL_FETCH_EMAILS"
+
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        lambda *args, **kwargs: [FakeTool()],
+    )
+    monkeypatch.setattr(
+        action_agent.settings,
+        "openai_api_key",
+        "test-key",
+    )
+
+    class BrokenChatOpenAI:
+        def __init__(self, **kwargs):
+            raise TypeError("simulated model initialization failure")
+
+    monkeypatch.setattr(
+        action_agent,
+        "ChatOpenAI",
+        BrokenChatOpenAI,
+    )
+
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Search my Gmail",
+    )
+
+    assert result["status"] == "failed"
+    assert result["error"] == "tools_agent_initialization_failed"
+    assert (
+        "simulated model initialization failure"
+        in result["data"]["reason"]
+    )
+
+
+def test_gmail_fetch_emails_null_query_is_normalized_to_empty_string():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": None, "max_results": 3},
+    ) == {
+        "query": "",
+        "max_results": 3,
+    }
+
+
+def test_tool_argument_normalization_does_not_change_other_tools_or_fields():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    arguments = {"query": None, "other": None}
+
+    assert _normalize_tool_arguments(
+        "SLACK_SEARCH_MESSAGES",
+        arguments,
+    ) == arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": "in:inbox"},
+    ) == {"query": "in:inbox"}
+
+
+def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypatch):
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from app.agents.tools_agent import agent as action_agent
+
+    class FakeTool:
+        name = "GMAIL_SEND_EMAIL"
+        description = "Send an email"
+        args_schema = {"type": "object", "properties": {}}
+        metadata = {
+            "connector_connection_id": str(uuid.uuid4()),
+            "provider": "gmail",
+            "connected_account_id": "gmail-account-1",
+        }
+        invoked = False
+
+        def invoke(self, arguments):
+            self.invoked = True
+            raise AssertionError("A write tool must not execute before approval.")
+
+    write_tool = FakeTool()
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        lambda *args, **kwargs: [write_tool],
+    )
+    monkeypatch.setattr(action_agent.settings, "openai_api_key", "test-key")
+
+    class FakeBoundLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(
+                content="",
+                tool_calls=[{
+                    "name": "GMAIL_SEND_EMAIL",
+                    "args": {
+                        "to": "alice@example.com",
+                        "subject": "Test",
+                        "body": "Hello",
+                    },
+                    "id": "call-1",
+                }],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def bind_tools(self, tools, **kwargs):
+            assert tools == [write_tool]
             return FakeBoundLLM()
 
     monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
-    monkeypatch.setattr(action_agent, "resolve_unique_connection_id", lambda *args, **kwargs: "account-123")
-    db = FakeDB()
-    result = action_agent.run_tools_actions_agent(db, uuid.uuid4(), "Send an email to the client")
 
-    task = next(item for item in db.added if isinstance(item, Task))
-    assert result["status"] == "needs_approval"
-    assert task.status == "waiting_for_approval"
-    assert task.result["action_plan"]["tool_name"] == "GMAIL_SEND_EMAIL"
-    assert task.result["action_plan"]["connected_account_id"] == "account-123"
-    assert fake_tool.invoked is False
-    assert any(isinstance(item, TaskEvent) and item.event_type == "approval_requested" for item in db.added)
+    created = {}
+    action_id = uuid.uuid4()
+    conversation_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
 
+    def fake_create_pending_action(db, **kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(
+            id=action_id,
+            conversation_id=kwargs["conversation_id"],
+            provider=kwargs["provider"],
+            tool_name=kwargs["tool_name"],
+            operation_type=kwargs["operation_type"],
+            summary="gmail · GMAIL_SEND_EMAIL — to: alice@example.com; subject: Test",
+            arguments=kwargs["arguments"],
+            status="pending_approval",
+            requested_at=now,
+            expires_at=now + timedelta(minutes=15),
+        )
 
-def test_approved_action_executes_only_after_approval(monkeypatch):
-    import uuid
-    from app.models import Task
-    from app.services import composio_tool_service, task_service
-
-    user_id = uuid.uuid4()
-    task_id = uuid.uuid4()
-    task = Task(
-        id=task_id,
-        user_id=user_id,
-        title="Approved email",
-        input_text="Send the approved email",
-        status="queued",
-        progress=50,
-        result={
-            "approval_required": True,
-            "action_plan": {
-                "tool_name": "GMAIL_SEND_EMAIL",
-                "provider": "gmail",
-                "connected_account_id": "account-123",
-                "arguments": {"recipient": "client@example.com", "subject": "Update", "body": "Approved"},
-                "requires_approval": True,
-            },
-        },
-    )
-
-    class FakeDB:
-        def __init__(self):
-            self.events = []
-        def scalar(self, statement):
-            return task
-        def add(self, item):
-            self.events.append(item)
-        def commit(self):
-            pass
-        def refresh(self, item):
-            pass
-        def rollback(self):
-            pass
-
-    calls = []
     monkeypatch.setattr(
-        composio_tool_service,
-        "invoke_composio_tool",
-        lambda **kwargs: calls.append(kwargs) or {"message_id": "sent-1"},
+        action_agent,
+        "create_pending_action",
+        fake_create_pending_action,
     )
-    result = task_service.execute_approved_action(FakeDB(), user_id, task_id)
 
-    assert result.status == "completed"
-    assert result.result["execution_status"] == "completed"
-    assert result.result["action_result"] == {"message_id": "sent-1"}
-    assert len(calls) == 1
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Send an email to alice@example.com with subject Test",
+        conversation_id=conversation_id,
+    )
+
+    assert result["status"] == "completed"
+    assert result["data"]["executed"] is False
+    assert result["data"]["reason"] == "approval_required"
+    assert result["data"]["pending_action"]["id"] == str(action_id)
+    assert created["conversation_id"] == conversation_id
+    assert created["operation_type"] == "write"
+    assert created["arguments"]["to"] == "alice@example.com"
+    assert write_tool.invoked is False
+
+def test_gmail_list_messages_null_query_is_omitted():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"user_id": "me", "q": None, "page_token": None, "max_results": 3},
+    ) == {
+        "user_id": "me",
+        "page_token": None,
+        "max_results": 3,
+    }
+
+
+def test_gmail_list_messages_preserves_non_null_query():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"user_id": "me", "q": "newer_than:7d", "max_results": 3},
+    ) == {
+        "user_id": "me",
+        "q": "newer_than:7d",
+        "max_results": 3,
+    }
+
+
+def test_gmail_read_request_limits_discovery_to_gmail(monkeypatch):
+    import uuid
+    from types import SimpleNamespace
+
+    from app.agents.tools_agent import agent as action_agent
+
+    discovery_calls = []
+    read_tool = SimpleNamespace(name="GMAIL_FETCH_EMAILS", description="Fetch emails", args_schema=None)
+
+    def fake_discover(db, user_id, *, providers=None, include_writes=False):
+        discovery_calls.append((providers, include_writes))
+        return [read_tool]
+
+    monkeypatch.setattr(action_agent, "discover_composio_tools", fake_discover)
+    monkeypatch.setattr(action_agent.settings, "openai_api_key", "test-key")
+
+    class FakeBoundLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(content="No results", tool_calls=[])
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def bind_tools(self, tools, **kwargs):
+            return FakeBoundLLM()
+
+    monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    action_agent.run_tools_actions_agent(
+        object(), uuid.uuid4(),
+        "Fetch the 3 most recent emails from my connected Gmail account",
+    )
+
+    assert discovery_calls == [(["gmail"], False)]
+
+
+def test_gmail_requested_count_clamps_model_page_size():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    result = _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"max_results": 10, "q": None},
+        user_query="Fetch the 3 most recent emails from my connected Gmail account",
+    )
+
+    assert result == {"max_results": 3}

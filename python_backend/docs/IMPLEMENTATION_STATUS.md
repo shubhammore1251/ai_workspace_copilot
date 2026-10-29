@@ -6,9 +6,9 @@
 - [x] Owner-scoped file metadata, object-storage integration, extraction, ingestion status, and deletion flow
 - [x] Chroma vector retrieval and BM25 lexical retrieval
 - [x] Hybrid fusion, lightweight reranking, and bounded context assembly
-- [x] Supervisor graph for chat/task routing
+- [x] Supervisor graph for conversation routing
 - [x] Knowledge Agent with optional configured web search and public-URL reader
-- [x] Tools & Actions with user-scoped discovery and persisted approval for external writes
+- [x] Tools & Actions with user-scoped, read-only integration discovery; external writes disabled
 - [x] Support-ticket creation, deterministic triage, duplicate detection, and customer-history context
 - [x] Supervisor-routed support-resolution graph with workspace retrieval, draft generation/fallback, evidence metadata, and human-review gate
 - [x] External ticket webhook authenticated with client ID/client secret and idempotent external event handling

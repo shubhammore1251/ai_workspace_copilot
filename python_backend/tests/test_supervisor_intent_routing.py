@@ -78,3 +78,44 @@ def test_general_coding_question_can_still_use_general_route(monkeypatch):
     _patch_router(monkeypatch, "general")
     result = nodes.route_request({"query": "Explain Python decorators"})
     assert result["route"] == "general"
+
+
+def test_fetch_recent_emails_from_connected_gmail_routes_to_tools(monkeypatch):
+    def fail_if_called(**kwargs):
+        raise AssertionError("Explicit connected-account reads must not use LLM routing")
+
+    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
+    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
+    result = nodes.route_request({
+        "query": (
+            "Fetch the 3 most recent emails from my connected Gmail account. "
+            "For each email, show the sender, subject, received date, and a brief summary."
+        )
+    })
+
+    assert result["route"] == "tools_actions"
+    assert result["execution_trace"][0]["reason"] == "explicit_tool_action"
+    assert result["execution_trace"][0]["selected_route"] == "tools_actions"
+
+
+def test_recent_gmail_search_routes_to_tools_before_current_information(monkeypatch):
+    def fail_if_called(**kwargs):
+        raise AssertionError("Gmail reads must not use the knowledge/web route")
+
+    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
+    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
+    result = nodes.route_request({"query": "Search my Gmail for emails received in the last 7 days"})
+
+    assert result["route"] == "tools_actions"
+
+
+def test_public_current_information_still_routes_to_knowledge(monkeypatch):
+    def fail_if_called(**kwargs):
+        raise AssertionError("Current public information must use knowledge routing")
+
+    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
+    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
+    result = nodes.route_request({"query": "What is the latest weather forecast for Mumbai?"})
+
+    assert result["route"] == "knowledge"
+    assert result["execution_trace"][0]["reason"] == "evidence_first_rule"

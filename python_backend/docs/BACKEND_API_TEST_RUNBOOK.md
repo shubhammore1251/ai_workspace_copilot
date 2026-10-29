@@ -190,41 +190,9 @@ Repeat 3.1–3.4 with a separate upload and record the file ID for each:
 - [ ] Verify ticket list filters and `GET /api/v1/dashboard/summary` return only the authenticated user's data.
 - Result: [ ] PASS [ ] FAIL
 
-## 5. Task API and agent workflow
+## 5. Read-only integration agent
 
-### 5.1 Create task
-`POST /api/v1/tasks`
-```json
-{
-  "title": "Knowledge workflow acceptance test",
-  "input_text": "Find the exact TEST FACT in my uploaded test document and cite the source. If the document is not available, report that clearly."
-}
-```
-- Include `X-CSRF-Token`.
-- Expected: `201`, status `queued`; collection saves `taskId`.
-- Result: [ ] PASS [ ] FAIL
-
-### 5.2 Run task
-`POST /api/v1/tasks/{{taskId}}/run`
-- Include `X-CSRF-Token`.
-- Expected: task transitions through running and finishes `completed` or reports a structured `failed` result. A `200` alone is not a pass if the result is incorrect.
-- Result: [ ] PASS [ ] FAIL
-
-### 5.3 Inspect result and events
-- `GET /api/v1/tasks/{{taskId}}`: inspect status, result, errors and timestamps.
-- `GET /api/v1/tasks/{{taskId}}/events`: expect created/started and terminal events.
-- `GET /api/v1/tasks`: task appears in the current user's list.
-- Result: [ ] PASS [ ] FAIL
-
-### 5.4 Tools/action approval safety
-Use only a dedicated test account and non-destructive test data.
-- [ ] Request a supported write action; verify it creates a `waiting_for_approval` task and does not execute the external action before approval.
-- [ ] Reject it via `POST /api/v1/tasks/{{taskId}}/reject`; expect `cancelled`; verify provider state did not change.
-- [ ] For a safe, reversible test write only, create a fresh request, inspect its persisted action plan, approve with `POST /api/v1/tasks/{{taskId}}/approve`, then independently verify the provider result.
-- [ ] Verify approval cannot execute a different or modified action than the one the user reviewed.
-- [ ] Verify unsupported action/tool names fail closed.
-- **Do not mark this section PASS without independently checking the connected provider.**
-- Result: [ ] PASS [ ] FAIL
+The Tools Agent runs through the conversation supervisor flow. It only discovers and executes allowlisted read-only integration tools. External write actions are disabled until a dedicated approval mechanism is implemented. The retired `/tasks` API is not available.
 
 ## 6. Composio OAuth and tool availability
 
@@ -256,18 +224,17 @@ Use only a dedicated test account and non-destructive test data.
 
 ## 7. Ownership and security smoke tests
 
-Use two separate test users and files/conversations/tasks/connections created by each. Do not use production data.
+Use two separate test users and files/conversations/connections created by each. Do not use production data.
 
-- [ ] User A cannot read User B's file metadata, download, extraction, conversation, task, task events or connector connection by substituting the ID. Expect `404` or another intentional non-disclosing denial.
+- [ ] User A cannot read User B's file metadata, download, extraction, conversation or connector connection by substituting the ID. Expect `404` or another intentional non-disclosing denial.
 - [ ] User A cannot delete or ingest User B's file.
-- [ ] User A cannot approve/reject/run User B's task.
 - [ ] Requests with no session are denied for protected endpoints (`401`).
 - [ ] Mutating endpoints reject missing/invalid CSRF (`403`).
 - [ ] Mutating endpoints reject missing/disallowed Origin (`403`).
 - [ ] Filenames with path traversal are sanitized; uploaded bytes cannot select the B2 object key.
 - [ ] Unsupported extension / malformed content / oversized file is rejected.
 - [ ] Web scraper rejects localhost/private/reserved IP destinations, disallowed schemes and unsafe redirect behavior.
-- [ ] External write is not executed before approval.
+- [ ] External write tools are not exposed or executed.
 - [ ] Secrets, session tokens and provider credentials are not present in API responses/logs.
 - Result: [ ] PASS [ ] FAIL
 
@@ -279,10 +246,10 @@ This is a smoke checklist, not a penetration test. Add automated security tests 
 - [ ] B2 unavailable: upload returns a controlled error and does not leave a misleading database record.
 - [ ] Vision/transcription failure: file extraction status records failure and exposes a bounded, useful error.
 - [ ] Embedding/Chroma/BM25 failure: ingestion is not marked completed if indexing did not complete.
-- [ ] Composio timeout/provider failure: connection/action status is clear; no duplicate write on retry.
-- [ ] Long-running task: response time is measured and task state/events are inspectable.
+- [ ] Composio timeout/provider failure: the read operation returns a controlled error and does not claim success.
+- [ ] Long-running requests return bounded, useful status and error information.
 - [ ] Rate limit: repeated login/register attempts eventually return rate-limit response (test cautiously).
-- [ ] Database restart / API restart: persisted records remain; in-memory state is not required for task/file ownership.
+- [ ] Database restart / API restart: persisted records remain and file ownership is enforced.
 - Record actual response times and backend logs. Define acceptable latency thresholds before marking a performance test PASS.
 
 ## 9. Final acceptance gate
@@ -291,10 +258,11 @@ Mark backend API readiness only when:
 - [ ] Unit tests pass in the configured environment.
 - [ ] All core Postman flows above pass or documented blockers are explicitly accepted.
 - [ ] At least one real sample of each required file type passes extraction → indexing → retrieval.
-- [ ] Task status and event persistence are correct.
+- [ ] Verify read-only integration actions complete through the conversation supervisor.
+- [ ] Verify write actions are not exposed or executed.
 - [ ] Composio OAuth/read actions work with a test account.
-- [ ] Approval and rejection are verified against provider state.
+- [ ] Write actions remain disabled until a separate approval mechanism is implemented.
 - [ ] Cross-user ownership and CSRF/Origin negative tests pass.
 - [ ] Known limitations are recorded in `docs/IMPLEMENTATION_STATUS.md`.
 
-**Do not mark the entire backend “complete” solely because the happy path works.** Mark each capability separately: Auth, Chat, RAG, PDF/DOCX, CSV/XLSX, image, audio, tasks, Composio OAuth, Composio reads, approval-gated writes, ownership/CSRF, and failure handling.
+**Do not mark the entire backend “complete” solely because the happy path works.** Mark each capability separately: Auth, Chat, RAG, PDF/DOCX, CSV/XLSX, image, audio, Composio OAuth, Composio reads, disabled writes, ownership/CSRF, and failure handling.

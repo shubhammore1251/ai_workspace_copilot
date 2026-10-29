@@ -8,17 +8,17 @@ AI Workspace Copilot helps support teams process customer tickets by combining e
 
 - FastAPI, Pydantic, SQLAlchemy 2.x and PostgreSQL provide API and system-of-record responsibilities.
 - Authentication uses Argon2id and opaque server-side sessions, with CSRF and Origin checks; no JWT.
-- Original uploaded files use configured Backblaze B2 storage. PostgreSQL stores metadata, extractions, conversations, tasks, integration events, and tickets.
+- Original uploaded files use configured Backblaze B2 storage. PostgreSQL stores metadata, extractions, conversations, integration events, and tickets.
 - Chroma stores dense vectors; the BM25 service provides lexical retrieval. The shared pipeline performs vector search, BM25, reciprocal-rank fusion, lightweight reranking, and bounded context assembly.
 - LangGraph provides a Supervisor graph and dedicated support-resolution graph.
 
 ## Agent/workflow responsibilities
 
-- **Supervisor:** routes chat/task requests and ticket resolution.
+- **Supervisor:** routes chat requests and ticket resolution.
 - **Knowledge Agent:** searches workspace knowledge and can use configured web search or public-URL reading.
 - **Triage Agent:** deterministic classification, priority, signals, missing information and recommended action.
 - **Support Resolution:** customer context, duplicate detection, knowledge retrieval, optional explicitly requested tools, response drafting and human-review gate.
-- **Tools & Actions:** user-scoped connected tools; external writes require explicit persisted approval.
+- **Tools & Actions:** user-scoped read-only connected tools; external writes are disabled.
 
 The Data Analyst and GitHub/repository agent workflows are retired and are not current features.
 

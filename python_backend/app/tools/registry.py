@@ -2,8 +2,9 @@
 
 Provider toolkits are discovered dynamically, but actions are classified by
 known toolkit prefixes and conservative verb rules. Reads can run immediately.
-Writes are staged as persisted approval tasks. Destructive and access-control
-operations fail closed and are never exposed by this registry.
+Non-destructive writes can be proposed for approval, but must not execute until
+an explicit persisted approval is granted.
+Destructive and access-control operations fail closed.
 """
 from __future__ import annotations
 
@@ -90,9 +91,9 @@ def provider_for_tool_name(name: str) -> str | None:
 def classify_tool_name(name: str, provider: str | None = None) -> str | None:
     """Classify an action as read/write, rejecting unknown or high-risk actions.
 
-    Writes are only surfaced to the agent as approval plans. This function does
-    not execute anything. Delete/trash/removal and access-control actions remain
-    denied even when a caller would otherwise require approval.
+    The Tools Agent exposes only read actions. Write classification remains useful
+    for policy checks, but no write tool is currently surfaced or executed.
+    Delete/trash/removal and access-control actions always fail closed.
     """
     slug = _normalise_tool_name(name)
     if not slug:

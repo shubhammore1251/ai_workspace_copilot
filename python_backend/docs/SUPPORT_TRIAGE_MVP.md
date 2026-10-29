@@ -33,7 +33,7 @@ The tools step runs only when an operator explicitly supplies `tool_query`; tick
 - Customer history does not lower priority.
 - Ticket, customer, triage, and draft records remain operational PostgreSQL data by default; they are not automatically indexed for RAG.
 - Retrieval uses user-owned active, completed documents and source metadata.
-- External actions must follow the existing persisted approval workflow.
+- External write actions are disabled until a dedicated approval mechanism is implemented.
 
 ## Evaluation
 

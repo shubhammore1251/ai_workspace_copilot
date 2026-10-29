@@ -6,11 +6,11 @@ The product's primary workflow helps support staff classify incoming requests, f
 
 ## Components and responsibilities
 
-1. **Supervisor:** routes normal chat/task requests and directs support-ticket resolution into the dedicated support-resolution graph.
+1. **Supervisor:** routes normal chat requests and directs support-ticket resolution into the dedicated support-resolution graph.
 2. **Triage Agent:** deterministic, explainable classification, priority, urgency signals, missing-information checks, and recommended action.
 3. **Customer context:** database-backed customer history and duplicate detection. Repeat contact is continuity context and must not be used to deprioritize a customer.
 4. **Knowledge retrieval:** searches only active, completed documents owned by the authenticated user. It searches eligible conversations and reranks the combined candidate set before assembling bounded evidence.
-5. **Tools & Actions:** skipped unless the operator explicitly supplies `tool_query`. Ticket body text alone never triggers a tool operation. External write actions use the existing persisted approval workflow.
+5. **Tools & Actions:** skipped unless the operator explicitly supplies `tool_query`. Ticket body text alone never triggers a tool operation. External write actions are disabled; only read-only integration tools are exposed.
 6. **Resolution Agent:** drafts using ticket context, triage, customer history, and retrieved evidence. It uses a deterministic safe fallback when escalation is required, the model is unavailable, or generation fails.
 7. **Human review gate:** persists the draft, evidence metadata, execution trace, and pending-review state. This graph does not send email.
 

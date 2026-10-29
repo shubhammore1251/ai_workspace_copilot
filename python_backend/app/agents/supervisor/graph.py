@@ -69,7 +69,7 @@ def _record(
             event["diagnostics"] = diagnostics
 
     if result.get("status") == "failed":
-        event["error_code"] = result.get("error_code", "unknown_error")
+        event["error_code"] = result.get("error_code") or result.get("error") or "unknown_error"
 
     log_execution_event(
         "agent_completed",
@@ -187,23 +187,6 @@ def _merge_final_state(state: AgentState) -> dict:
     #     results.append(result)
     results = list(state.get("agent_results", []))
 
-    # if not results:
-    #     final_result = state.get("agent_result", {
-    #         "status": "failed", "summary": "No specialist result was produced.",
-    #         "data": {}, "citations": [], "artifacts": [], "error": "empty_workflow",
-    #     })
-    # elif len(results) == 1:
-    #     final_result = results[0]
-    # else:
-    #     statuses = [result.get("status") for result in results]
-    #     final_result = {
-    #         "status": "needs_approval" if "needs_approval" in statuses else ("failed" if all(s == "failed" for s in statuses) else "completed"),
-    #         "summary": "Supervisor coordinated multiple specialists.",
-    #         "data": {"specialist_results": results},
-    #         "citations": [citation for result in results for citation in result.get("citations", [])],
-    #         "artifacts": [artifact for result in results for artifact in result.get("artifacts", [])],
-    #         "error": "; ".join(str(result.get("error")) for result in results if result.get("error")) or None,
-    #     }
     if not results:
         final_result = state.get("agent_result", {
             "status": "failed",
@@ -229,13 +212,7 @@ def _merge_final_state(state: AgentState) -> dict:
 
         final_result = {
             "status": (
-                "needs_approval"
-                if "needs_approval" in statuses
-                else (
-                    "failed"
-                    if all(status == "failed" for status in statuses)
-                    else "completed"
-                )
+                "failed" if all(status == "failed" for status in statuses) else "completed"
             ),
             "summary": "Supervisor coordinated multiple specialists.",
             "data": {"specialist_results": clean_results},
@@ -444,7 +421,7 @@ def build_agent_graph():
 agent_graph = build_agent_graph()
 
 
-def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, query: str, task_id: uuid.UUID | None = None, answer_general: bool = False) -> dict[str, Any]:
+def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UUID, query: str, answer_general: bool = False) -> dict[str, Any]:
     # Include recent user turns so short follow-ups such as "can you try again now"
     # retain the intent of an earlier attachment-inspection request.
     workflow_started = perf_counter()
@@ -466,7 +443,7 @@ def run_agent_workflow(db: Session, user_id: uuid.UUID, conversation_id: uuid.UU
             result = agent_graph.invoke({
                 "db": db, "user_id": user_id, "conversation_id": conversation_id, "query": query,
                 "recent_conversation_context": recent_context,
-                "task_id": task_id, "answer_general": answer_general,
+                "answer_general": answer_general,
                 "visited_agents": [], "handoff_count": 0,
                 "agent_results": [], "retrievals": [],
                 "execution_trace": [],

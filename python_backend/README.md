@@ -8,11 +8,11 @@ FastAPI backend for a support-focused AI workspace. The primary workflow is to i
 
 Current components:
 
-- **Supervisor (LangGraph):** routes normal chat/task requests and enters the dedicated support-resolution graph for ticket resolution.
+- **Supervisor (LangGraph):** routes normal chat requests and enters the dedicated support-resolution graph for ticket resolution.
 - **Knowledge Agent:** searches owner-scoped indexed workspace content and can use configured web search or read a supplied public URL.
 - **Triage Agent:** deterministic, explainable ticket classification and priority/action recommendations.
 - **Support Resolution workflow:** loads customer history, checks likely duplicates, retrieves relevant knowledge, optionally invokes tools only when the operator explicitly supplies a tool query, drafts a response, and stops at human review.
-- **Tools & Actions:** uses connected services through the existing allowlisted integration path. External writes are persisted as approval tasks before execution.
+- **Tools & Actions:** uses connected services through the existing allowlisted integration path. External write actions are disabled; the Tools Agent is read-only.
 - **Human review:** supports approve, edit, reject, escalate, and resolve decisions. Approving a ticket marks it approved for manual send; this endpoint does not send email.
 
 The retired Data Analyst and GitHub/repository agent workflows are not part of the current product scope. CSV/XLSX files may be ingested as supported knowledge sources, but a dedicated Data Analyst agent is not implemented.
@@ -20,7 +20,7 @@ The retired Data Analyst and GitHub/repository agent workflows are not part of t
 ## Stack
 
 - Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x
-- PostgreSQL for users, sessions, conversations, files, tasks, integration events, and support tickets
+- PostgreSQL for users, sessions, conversations, files, integration events, and support tickets
 - Backblaze B2 for original uploaded files when configured
 - Chroma for dense vectors and SQLite FTS5/BM25 for lexical retrieval
 - LangGraph for bounded orchestration
@@ -86,7 +86,6 @@ uvicorn app.main:app --reload
 | Ticket webhook | `POST /api/v1/integrations/webhooks/tickets` |
 | Files / ingestion | `/api/v1/files/*` |
 | Conversations / chat | `/api/v1/conversations/*` |
-| Tasks / approval-gated tool actions | `/api/v1/tasks/*` |
 
 Ticket listing supports `limit`, `offset`, `status`, `priority`, `category`, `source`, and `search` query parameters. All ticket queries are scoped to the authenticated user.
 

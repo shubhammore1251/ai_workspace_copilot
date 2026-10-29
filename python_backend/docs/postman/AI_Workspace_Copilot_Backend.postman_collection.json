@@ -1,7 +1,7 @@
 {
   "info": {
     "_postman_id": "d73dbe34-39f7-4eaa-9e92-4e5fd3b4af13",
-    "name": "AI Workspace Copilot \u2014 Backend API Acceptance",
+    "name": "AI Workspace Copilot — Backend API Acceptance",
     "description": "Ordered happy-path API suite. It includes live-provider calls and requires manual review for semantic correctness, OAuth, media extraction, RAG citations, and approval-gated writes. Read BACKEND_API_TEST_RUNBOOK.md before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -32,10 +32,6 @@
     },
     {
       "key": "fileId",
-      "value": ""
-    },
-    {
-      "key": "taskId",
       "value": ""
     },
     {
@@ -497,142 +493,6 @@
             "exec": [
               "pm.test(\"RAG answer - HTTP 201\", function () { pm.response.to.have.status(201); });",
               "pm.test(\"chat response has citations field\", function () { pm.expect(pm.response.json()).to.have.property(\"citations\"); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "15 - Create task",
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Origin",
-            "value": "{{origin}}"
-          },
-          {
-            "key": "X-CSRF-Token",
-            "value": "{{csrfToken}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": "{{baseUrl}}/api/v1/tasks",
-        "description": "",
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"title\": \"Postman workflow test\",\n  \"input_text\": \"Find the exact TEST FACT in my uploaded test document and cite the source. If it is not available, say so.\"\n}",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"Create task - HTTP 201\", function () { pm.response.to.have.status(201); });",
-              "const j = pm.response.json(); if (j.id) pm.collectionVariables.set(\"taskId\", j.id); pm.test(\"task queued\", function () { pm.expect(j.status).to.eql(\"queued\"); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "16 - Run task",
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Origin",
-            "value": "{{origin}}"
-          },
-          {
-            "key": "X-CSRF-Token",
-            "value": "{{csrfToken}}"
-          }
-        ],
-        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}/run",
-        "description": "Inspect result/status; a 200 response is not enough if the task result is incorrect."
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"Run task - HTTP 200\", function () { pm.response.to.have.status(200); });",
-              "const j = pm.response.json(); pm.test(\"task has terminal or approval status\", function () { pm.expect([\"completed\",\"failed\",\"waiting_for_approval\",\"cancelled\",\"running\"]).to.include(j.status); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "17 - Get task",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}",
-        "description": ""
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"Get task - HTTP 200\", function () { pm.response.to.have.status(200); });",
-              "pm.test(\"task id matches\", function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get(\"taskId\")); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "18 - Get task events",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": "{{baseUrl}}/api/v1/tasks/{{taskId}}/events",
-        "description": ""
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"Task events - HTTP 200\", function () { pm.response.to.have.status(200); });",
-              "pm.test(\"events array\", function () { pm.expect(pm.response.json()).to.be.an(\"array\"); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "19 - List tasks",
-      "request": {
-        "method": "GET",
-        "header": [],
-        "url": "{{baseUrl}}/api/v1/tasks",
-        "description": ""
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"List tasks - HTTP 200\", function () { pm.response.to.have.status(200); });",
-              "pm.test(\"task list schema\", function () { pm.expect(pm.response.json()).to.have.property(\"items\"); pm.expect(pm.response.json()).to.have.property(\"total\"); });"
             ]
           }
         }

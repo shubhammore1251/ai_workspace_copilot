@@ -304,7 +304,6 @@ def _run_tools_agent(state: ResolutionState) -> dict[str, Any]:
                 _trace(
                     "tools_agent",
                     status=result.get("status", "unknown"),
-                    approval_required=result.get("status") == "needs_approval",
                 )
             ],
         }
@@ -312,7 +311,7 @@ def _run_tools_agent(state: ResolutionState) -> dict[str, Any]:
         logger.exception("Support workflow tools agent failed")
         result = {
             "status": "failed",
-            "summary": "The requested tool operation could not be prepared.",
+            "summary": "The requested read-only tool operation could not be completed.",
             "error": type(exc).__name__,
             "data": {},
         }

@@ -22,7 +22,7 @@
 | Triage and resolution | `app/agents/triage/`, `app/agents/support_resolution/graph.py` |
 | File ingestion/storage | `app/api/files.py`, `app/services/document_ingestion.py`, `app/services/b2_storage.py` |
 | Retrieval methods | `app/services/retrieval/`, `app/services/retrieval_service.py` |
-| Tasks and tool approvals | `app/api/tasks.py`, `app/services/task_service.py`, `app/agents/tools_agent/` |
+| Connected integration reads | `app/agents/tools_agent/`, `app/services/composio_tool_service.py` |
 | Models and schema tools | `app/models/`, `alembic/`, `app/db/schema_sync.py`, `scripts/sync_dev_schema.py`, `scripts/reset_dev_schema.py` |
 
 ## Verification gate

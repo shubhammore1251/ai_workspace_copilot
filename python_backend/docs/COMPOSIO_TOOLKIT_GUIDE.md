@@ -11,8 +11,8 @@ This guide documents the twelve supported integrations: Gmail, Google Sheets, Go
 5. **OAuth completion:** the client sends the user to the redirect URL, then polls `GET /api/v1/connectors/connections/{connection_id}/status`. The backend checks Composio, persists connected/failed status and the connected-account ID, and exposes only the current user's connections through `GET /api/v1/connectors/connections`.
 6. **Tool discovery:** `app/services/composio_tool_service.py` discovers tools only for providers that have a connected record for the authenticated user. It filters discovered actions through `app/tools/registry.py`.
 7. **Agent access:** `app/agents/tools_agent/agent.py` dynamically discovers eligible actions for the authenticated user and binds them to the LLM. Configuring OAuth alone does not make actions available; the account must be connected and the action must pass the registry policy.
-8. **Read/write policy:** read actions may be invoked by the agent. A permitted write is converted into a persisted approval task and must not run before explicit approval. The approval endpoint re-discovers and revalidates the tool before attempting execution.
-9. **Tests:** mock the Composio SDK for unit tests; also verify OAuth completion, actual read calls, approval/rejection, and a safe write against a test account.
+8. **Read/write policy:** only allowlisted read actions are exposed to the Tools Agent. External write actions are disabled because the task-based approval subsystem has been removed.
+9. **Tests:** mock the Composio SDK for unit tests; also verify OAuth completion and actual read calls against a test account; write actions must remain unavailable.
 
 ## Example: adding Google Docs
 
@@ -51,14 +51,14 @@ In `app/tools/registry.py`:
 
 - Add the exact provider key to `PROVIDERS` and `PROVIDER_ACTION_PREFIXES`.
 - Add explicit `ToolCapability` entries when natural-language capability classification is needed.
-- Confirm action names in the live toolkit catalog. The runtime classifier recognizes supported read/write verb prefixes; all writes remain approval-gated.
+- Confirm action names in the live toolkit catalog. The runtime classifier recognizes supported read/write verb prefixes; writes remain unavailable.
 - Extend `classify_action_request()` only if natural-language request classification is still used for that action.
 
-**Fail closed.** Delete/trash/removal/archive and access-control actions are denied. Never execute a write from the initial model tool call; it must be persisted as an approval task and revalidated on approval.
+**Fail closed.** Delete/trash/removal/archive and access-control actions are denied. Never expose or execute write tools. A separate approval mechanism must be implemented before write support is restored.
 
 ### 5. Add a toolkit adapter
 
-Create `tools/google_docs_tools.py` (or another consistent module name) with a small adapter that calls `discover_composio_tools(..., providers=["<verified-provider-key>"])`. Support `include_writes=False` by default; only request write tools in the action path where the approval interception is implemented.
+Create `tools/google_docs_tools.py` (or another consistent module name) with a small adapter that calls `discover_composio_tools(..., providers=["<verified-provider-key>"])`. Support `include_writes=False` by default; do not request write tools until a separate approval mechanism exists.
 
 Follow the existing patterns in `tools/gmail_tools.py` and `tools/drive_tools.py`. Keep provider discovery in `app/services/composio_tool_service.py`; avoid duplicating OAuth or SDK logic in the adapter.
 
@@ -70,7 +70,7 @@ In `app/agents/tools_agent/agent.py`:
 - Include its discovered tools in the `tools` list passed to `ChatOpenAI.bind_tools(...)`.
 - Update the system prompt only as needed to explain the available capability and its restrictions.
 - Verify that tool-call names are matched exactly and provider classification is correct.
-- Ensure a write call is saved as an approval plan with its exact tool name and arguments, and that approval revalidates the action before execution.
+- Ensure write tools are not discovered, bound, or executed.
 
 If the toolkit needs a different specialist, register it there instead of exposing every tool to every agent. Keep the supervisor's routing policy aligned with that choice.
 
@@ -85,9 +85,9 @@ At minimum, add tests for:
 - discovery returns only the connected user's allowed toolkit actions;
 - unrelated, unknown, and delete actions are rejected;
 - read action invokes successfully with a mocked provider result;
-- write action creates `waiting_for_approval` and does not execute immediately;
+- write action is unavailable and is not executed;
 - rejection never invokes the write;
-- approval revalidates and invokes only the persisted allowlisted tool;
+- read-only calls revalidate the allowlisted tool before invocation;
 - provider failures are persisted and surfaced without falsely reporting success.
 
 Then run `python -m compileall -q app tools` and `pytest -q`. Finally test the real OAuth flow and provider actions with a dedicated test account. Unit tests with mocks do not prove that OAuth scopes or live provider execution work.
@@ -102,7 +102,7 @@ Then run `python -m compileall -q app tools` and `pytest -q`. Finally test the r
 | `app/api/connectors.py` | Register display name, toolkit slug and setting; powers OAuth connect/list/status/disconnect. |
 | `app/tools/registry.py` | Add provider and narrow action capabilities/policy. |
 | `tools/<provider>_tools.py` | Add a thin adapter to user-scoped discovery. |
-| `app/agents/tools_agent/agent.py` | Bind the adapter's tools to the LLM; keep writes approval-gated. |
+| `app/agents/tools_agent/agent.py` | Bind only allowlisted read-only tools to the LLM. |
 | `tests/` | Add unit, API, authorization and approval tests. |
 | `docs/PROJECT_SPEC.md`, `docs/IMPLEMENTATION_STATUS.md` | Update architecture and accurately report what has and has not been verified. |
 | Alembic migration (only if needed) | Update provider constraints or schema if the existing database model restricts new values. |
@@ -111,6 +111,6 @@ Then run `python -m compileall -q app tools` and `pytest -q`. Finally test the r
 
 - Keep `.env`, OAuth client secrets, access tokens, and account credentials out of Git and ZIPs shared externally.
 - The connected-account record is user-scoped; never select an account solely by a client-supplied account ID.
-- Do not execute writes directly from the initial LLM tool call. Persist the exact action plan, require explicit approval, and revalidate it on approval.
+- Do not discover or execute write tools. Implement a separate approval mechanism before restoring write support.
 - Provider actions and PostgreSQL commits are not one atomic transaction. Record attempts and provider errors, and avoid blind retries for non-idempotent actions.
 - Composio action names/schemas can change. Inspect the current catalog and add tests rather than relying on assumed names.

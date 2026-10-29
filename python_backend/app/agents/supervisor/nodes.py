@@ -1,4 +1,5 @@
 import logging
+import re
 from time import perf_counter
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -26,11 +27,10 @@ news, live status and current prices), or reading a user-supplied public URL.
 Knowledge retrieval checks workspace evidence first, then searches public web
 only when needed. If web search is not configured or fails, do not claim it ran.
 
-Choose tools_actions when the user asks to use connected Gmail, Drive, or Sheets
-capabilities, including searching/reading messages or files and creating,
-updating, or sending external content. Read calls may execute without approval;
-writes must be persisted and approved before execution. A question about how to
-do something is not a request to execute it.
+Choose tools_actions when the user asks to use a connected integration for a
+read-only operation such as searching or reading messages, files, or records.
+External write actions are currently disabled. A question about how to do
+something is not a request to execute it.
 
 Choose general for ordinary conversation, explanations, coding questions, and
 stable general knowledge that does not need workspace or current external data.
@@ -104,6 +104,46 @@ _ACTION_TERMS = (
     "send this",
 )
 
+_CONNECTED_READ_VERBS = (
+    "fetch", "get", "list", "retrieve", "read", "search", "find",
+    "show", "check", "pull", "look up", "look for",
+)
+_CONNECTED_READ_RESOURCES = (
+    "email", "emails", "message", "messages", "inbox", "gmail",
+)
+
+
+def _is_connected_read_request(query: str) -> bool:
+    """Recognize explicit requests to read data from a user's connected account.
+
+    This check must run before generic current/recent-information routing: words
+    such as "latest" and "recent" describe the requested emails, not a request
+    to search the public web.
+    """
+    lowered = " ".join(query.casefold().split())
+    has_read_verb = any(
+        re.search(r"\b" + re.escape(verb) + r"\b", lowered)
+        for verb in _CONNECTED_READ_VERBS
+    )
+    has_resource = any(
+        re.search(r"\b" + re.escape(resource) + r"\b", lowered)
+        for resource in _CONNECTED_READ_RESOURCES
+    )
+    if not (has_read_verb and has_resource):
+        return False
+
+    account_context = (
+        "gmail" in lowered
+        or "my email" in lowered
+        or "my emails" in lowered
+        or "my inbox" in lowered
+        or "connected account" in lowered
+        or "connected gmail" in lowered
+        or "connected email" in lowered
+        or "mailbox" in lowered
+    )
+    return account_context
+
 _ATTACHMENT_TERMS = (
     "attached file",
     "attached document",
@@ -126,7 +166,9 @@ def _deterministic_route(query: str) -> str | None:
     lowered = " ".join(query.lower().split())
 
     # Explicit connected-tool actions must be handled before other routing.
-    if any(term in lowered for term in _ACTION_TERMS):
+    # In particular, "fetch the latest/recent emails from my connected Gmail"
+    # contains current-information words but is a private-account tool request.
+    if any(term in lowered for term in _ACTION_TERMS) or _is_connected_read_request(lowered):
         return "tools_actions"
 
     # Workspace-specific operational questions need evidence, not generic guesses.

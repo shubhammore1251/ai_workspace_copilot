@@ -59,11 +59,12 @@ class FakeDiscoveredTool:
 
 class FakeStructuredTool:
     @classmethod
-    def from_function(cls, *, func, name, description, args_schema):
+    def from_function(cls, *, func, name, description, args_schema, metadata=None):
         instance = cls()
         instance.name = name
         instance.description = description
         instance.args_schema = args_schema
+        instance.metadata = metadata or {}
         instance._func = func
         return instance
 
@@ -72,9 +73,10 @@ class FakeStructuredTool:
 
 
 class FakeToolsAPI:
-    def __init__(self):
+    def __init__(self, discovered_tools=None):
         self.discovery_calls = []
         self.execution_calls = []
+        self.discovered_tools = discovered_tools or [FakeDiscoveredTool()]
 
     def get(self, user_id, *, toolkits, limit):
         self.discovery_calls.append(
@@ -84,7 +86,7 @@ class FakeToolsAPI:
                 "limit": limit,
             }
         )
-        return [FakeDiscoveredTool()]
+        return self.discovered_tools
 
     def execute(self, tool_name, **kwargs):
         self.execution_calls.append(
@@ -141,6 +143,9 @@ def test_discovery_uses_supported_get_signature_and_pins_execution_account(
 
     assert len(tools) == 1
     assert tools[0].name == "GMAIL_FETCH_EMAILS"
+    assert tools[0].metadata["connector_connection_id"] == str(connection.id)
+    assert tools[0].metadata["provider"] == "gmail"
+    assert tools[0].metadata["connected_account_id"] == "gmail-account-1"
 
     assert client.tools.discovery_calls == [
         {
@@ -162,7 +167,7 @@ def test_discovery_uses_supported_get_signature_and_pins_execution_account(
             "arguments": {"query": "newer_than:7d"},
             "user_id": "app-user-1",
             "connected_account_id": "gmail-account-1",
-            "version": "20260101_00",
+            "dangerously_skip_version_check": True,
         }
     ]
 
@@ -193,3 +198,36 @@ def test_discovery_does_not_expose_duplicate_tool_names_for_multiple_accounts(
     )
 
     assert tools == []
+
+
+def test_discovered_write_tool_cannot_execute_without_approval(monkeypatch):
+    class FakeSendEmailTool(FakeDiscoveredTool):
+        name = "GMAIL_SEND_EMAIL"
+        description = "Send an email"
+
+    user_id = uuid.uuid4()
+    connection = FakeConnection()
+    db = FakeDB([connection])
+    client = FakeComposioClient()
+    client.tools.discovered_tools = [FakeSendEmailTool()]
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(service, "get_composio_client", lambda: client)
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        user_id,
+        providers=["gmail"],
+        include_writes=True,
+    )
+
+    assert len(tools) == 1
+    assert tools[0].name == "GMAIL_SEND_EMAIL"
+
+    import pytest
+
+    with pytest.raises(PermissionError, match="persisted approval workflow"):
+        tools[0].invoke({"to": "person@example.com", "subject": "Hello"})
+
+    assert client.tools.execution_calls == []

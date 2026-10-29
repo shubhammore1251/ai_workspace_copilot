@@ -12,19 +12,17 @@
   - Added `resolve_unique_connection_id()` for role-aware, fail-closed account resolution.
   - Requires the persisted connected-account ID when executing a write action and verifies it still matches the eligible connection.
 - `app/agents/tools_agent/agent.py`
-  - Persists `connected_account_id` with write approval plans.
-  - Returns a structured account-selection-required result instead of silently choosing when there are zero or multiple eligible write accounts.
-- `app/services/task_service.py`
-  - Refuses approved actions without a persisted connected-account ID and passes that ID to the execution service.
+  - Exposes only allowlisted read-only tools and no longer depends on task records.
+- The task-based approval subsystem described in the original patch has since been removed. External write actions are disabled.
 - `tests/test_schema_sync_safety.py`
   - Tests missing confirmation and non-development environment rejection.
 - `tests/test_agent_capabilities.py`
-  - Updated write-approval tests to assert account identity is persisted.
+  - Covers read-only tool exposure and model initialization failure reporting.
 
 ## Safety behavior
 
-- Write tools are still not executed when first proposed; they are persisted for approval.
-- Tool discovery now fails closed on duplicate action names across accounts. An account-selection UI/API is still required to let a user explicitly choose among multiple accounts.
+- Write tools are not discovered, bound, or executed.
+- Tool discovery fails closed on duplicate action names across accounts.
 - `reset_dev_schema.py --confirm` is allowed only when `ENVIRONMENT` is one of `development`, `dev`, `local`, or `test`. It is destructive; use only on a disposable database.
 
 ## Validation
