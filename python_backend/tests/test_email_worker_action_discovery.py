@@ -69,7 +69,7 @@ def test_fetch_builds_only_supported_arguments(monkeypatch):
     assert next_token == "next"
     assert read_action.calls == [{
         "user_id": "me",
-        "query": "in:inbox",
+        "query": "in:inbox is:unread newer_than:30d",
         "max_results": 50,
         "page_token": "previous",
     }]
@@ -142,7 +142,9 @@ def test_malformed_message_does_not_block_email_pagination_checkpoint(monkeypatc
     )
 
     totals = worker.poll_support_mailboxes(
-        db, batch_size=1, max_batches_per_connection=1
+        db,
+        batch_size=10,
+        max_batches_per_connection=1,
     )
 
     assert totals["fetched"] == 1

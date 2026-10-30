@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     chroma_persist_directory: str = ".chroma"
     openai_embedding_model: str = "text-embedding-3-small"
 
+    redis_url: str = "redis://redis:6379/0"
+    celery_task_default_queue: str = "awc-default"
+    celery_task_max_retries: int = 3
+    support_email_poll_interval_seconds: int = 300
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

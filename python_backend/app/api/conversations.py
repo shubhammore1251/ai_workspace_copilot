@@ -1,13 +1,14 @@
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
-from app.models import User
+from app.models import AgentExecution, Conversation, Message, User
 from app.schemas.conversations import (
     ConversationCreate,
     ConversationDetailResponse,
@@ -16,9 +17,11 @@ from app.schemas.conversations import (
     MessageCreate,
     MessageListResponse,
     MessageResponse,
+    ChatExecutionAcceptedResponse,
+    ChatExecutionStatusResponse,
+    ChatExecutionListResponse,
 )
 from app.services.conversation_service import (
-    add_user_message,
     create_conversation,
     delete_conversation,
     get_conversation,
@@ -26,8 +29,7 @@ from app.services.conversation_service import (
     list_messages,
 )
 
-from app.services.chat_service import process_chat_message
-from app.schemas.conversations import ChatTurnResponse
+from app.workers.tasks import process_chat_execution
 from app.schemas.files import FileMetadataResponse
 from app.models.file_record import FileRecord
 
@@ -162,8 +164,8 @@ def list_messages_endpoint(
 
 @router.post(
     "/{conversation_id}/messages",
-    response_model=ChatTurnResponse,
-    status_code=201,
+    response_model=ChatExecutionAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_csrf)],
 )
 def add_message_endpoint(
@@ -172,18 +174,195 @@ def add_message_endpoint(
     db: DbSession,
     current_user: CurrentUser,
 ):
-    user_message, assistant_message, citations, execution = process_chat_message(
-        db=db,
-        user_id=current_user.id,
+    # Serialize submissions per conversation so concurrent messages cannot
+    # start competing agent runs against the same conversation history.
+    conversation = db.scalar(
+        select(Conversation)
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == current_user.id,
+        )
+        .with_for_update()
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    active_execution = db.scalar(
+        select(AgentExecution.id).where(
+            AgentExecution.conversation_id == conversation_id,
+            AgentExecution.status.in_(["queued", "running"]),
+        ).limit(1)
+    )
+    if active_execution is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A response is already being generated for this conversation.",
+        )
+
+    user_message = Message(
         conversation_id=conversation_id,
+        role="user",
         content=payload.content,
     )
+    conversation.updated_at = datetime.now(timezone.utc)
+    if conversation.title == "New conversation":
+        conversation.title = (
+            payload.content[:197] + "..."
+            if len(payload.content) > 200 else payload.content
+        )
+
+    db.add(user_message)
+    db.flush()
+
+    execution = AgentExecution(
+        user_id=current_user.id,
+        conversation_id=conversation_id,
+        user_message_id=user_message.id,
+        status="queued",
+    )
+    execution.celery_task_id = str(execution.id)
+    db.add(execution)
+    db.commit()
+    db.refresh(user_message)
+    db.refresh(execution)
+
+    try:
+        process_chat_execution.apply_async(
+            args=[str(execution.id)],
+            task_id=str(execution.id),
+        )
+    except Exception as exc:
+        db.rollback()
+        failed = db.get(AgentExecution, execution.id)
+        if failed is not None:
+            failed.status = "failed"
+            failed.error_message = "The background worker could not be reached. Please retry."
+            failed.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(failed)
+            execution = failed
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="Could not queue the chat request. Please retry.",
+            ) from exc
 
     return {
-        "user_message": _message_payloads(db, [user_message], current_user.id, conversation_id)[0],
-        "assistant_message": _message_payloads(db, [assistant_message], current_user.id, conversation_id)[0],
-        "citations": citations,
-        "execution": execution,
+        "execution_id": execution.id,
+        "conversation_id": conversation.id,
+        "status": execution.status,
+        "user_message": _message_payloads(
+            db, [user_message], current_user.id, conversation_id
+        )[0],
+        "created_at": execution.created_at,
+    }
+
+
+@router.get(
+    "/{conversation_id}/executions",
+    response_model=ChatExecutionListResponse,
+)
+def list_chat_executions_endpoint(
+    conversation_id: uuid.UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    get_conversation(db, current_user.id, conversation_id)
+    statement = select(AgentExecution).where(
+        AgentExecution.user_id == current_user.id,
+        AgentExecution.conversation_id == conversation_id,
+    )
+    total = db.scalar(
+        select(func.count()).select_from(AgentExecution).where(
+            AgentExecution.user_id == current_user.id,
+            AgentExecution.conversation_id == conversation_id,
+        )
+    ) or 0
+    executions = list(
+        db.scalars(
+            statement.order_by(
+                AgentExecution.created_at.desc(),
+                AgentExecution.id.desc(),
+            ).limit(limit).offset(offset)
+        ).all()
+    )
+
+    items = []
+    for item in executions:
+        user_message = db.get(Message, item.user_message_id)
+        assistant_message = (
+            db.get(Message, item.assistant_message_id)
+            if item.assistant_message_id else None
+        )
+        items.append({
+            "execution_id": item.id,
+            "conversation_id": item.conversation_id,
+            "status": item.status,
+            "user_message": _message_payloads(
+                db, [user_message], current_user.id, conversation_id
+            )[0],
+            "assistant_message": (
+                _message_payloads(
+                    db, [assistant_message], current_user.id, conversation_id
+                )[0] if assistant_message else None
+            ),
+            "citations": item.citations or [],
+            "execution": item.execution_metadata,
+            "error": item.error_message,
+            "created_at": item.created_at,
+            "started_at": item.started_at,
+            "completed_at": item.completed_at,
+        })
+
+    return {"items": items, "total": total}
+
+
+@router.get(
+    "/{conversation_id}/executions/{execution_id}",
+    response_model=ChatExecutionStatusResponse,
+)
+def get_chat_execution_endpoint(
+    conversation_id: uuid.UUID,
+    execution_id: uuid.UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    get_conversation(db, current_user.id, conversation_id)
+    execution = db.scalar(
+        select(AgentExecution).where(
+            AgentExecution.id == execution_id,
+            AgentExecution.user_id == current_user.id,
+            AgentExecution.conversation_id == conversation_id,
+        )
+    )
+    if execution is None:
+        raise HTTPException(status_code=404, detail="Execution not found")
+
+    user_message = db.get(Message, execution.user_message_id)
+    assistant_message = (
+        db.get(Message, execution.assistant_message_id)
+        if execution.assistant_message_id else None
+    )
+    return {
+        "execution_id": execution.id,
+        "conversation_id": execution.conversation_id,
+        "status": execution.status,
+        "user_message": _message_payloads(
+            db, [user_message], current_user.id, conversation_id
+        )[0],
+        "assistant_message": (
+            _message_payloads(
+                db, [assistant_message], current_user.id, conversation_id
+            )[0] if assistant_message else None
+        ),
+        "citations": execution.citations or [],
+        "execution": execution.execution_metadata,
+        "error": execution.error_message,
+        "created_at": execution.created_at,
+        "started_at": execution.started_at,
+        "completed_at": execution.completed_at,
     }
 
 

@@ -88,3 +88,53 @@ def scrape_public_page(url: str) -> dict[str, str]:
     if not body:
         raise ValueError("No readable page text was found.")
     return {"url": safe_url, "title": title[:300] or safe_url, "content": body}
+
+
+def fetch_public_document(url: str) -> dict[str, str | bytes]:
+    """Fetch a supported public document URL without following redirects."""
+    from urllib.parse import unquote, urlsplit
+
+    safe_url = _validate_public_url(url)
+    chunks: list[bytes] = []
+    total = 0
+    with httpx.Client(
+        timeout=20.0,
+        follow_redirects=False,
+        trust_env=False,
+        headers={"User-Agent": "AIWorkspaceCopilot/1.0 (document ingestion)"},
+    ) as client:
+        with client.stream("GET", safe_url) as response:
+            if response.status_code in {301, 302, 303, 307, 308}:
+                raise ValueError("Redirects are not followed for security reasons.")
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            extension_by_type = {
+                "application/pdf": ".pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+                "text/csv": ".csv",
+                "text/plain": ".txt",
+            }
+            extension = extension_by_type.get(content_type)
+            if extension is None:
+                raise ValueError("URL is not a supported document. Use a PDF, DOCX, XLSX, CSV, or plain-text URL.")
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > 20 * 1024 * 1024:
+                    raise ValueError("The document exceeds the 20 MB URL-ingestion limit.")
+                chunks.append(chunk)
+            disposition = response.headers.get("content-disposition", "")
+            filename = ""
+            if "filename=" in disposition:
+                filename = disposition.split("filename=", 1)[1].strip().strip('"; ')
+            if not filename:
+                filename = unquote(urlsplit(safe_url).path.rsplit("/", 1)[-1])
+            if not filename or not filename.lower().endswith(extension):
+                filename = f"downloaded-document{extension}"
+    return {
+        "url": safe_url,
+        "filename": filename[:255],
+        "extension": extension,
+        "content_type": content_type,
+        "content": b"".join(chunks),
+    }

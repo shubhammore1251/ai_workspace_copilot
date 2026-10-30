@@ -129,6 +129,5 @@ Run these in the project's Python 3.11 virtual environment after installing `.[d
 The code implements hybrid retrieval and a support-review workflow, but no benchmark results are asserted here. Evaluate vector-only, BM25-only, hybrid RRF, and hybrid plus reranking against a fixed set of questions with known relevant passages. Measure Recall@k/MRR or nDCG, p50/p95 retrieval latency, tokens/model calls, and support handling time against a measured manual baseline before claiming improvements.
 
 
-To do:
 
-add background task for tasks like indexing and agent heavy execution
+celery -A app.workers.celery_app:celery_app worker --loglevel=info

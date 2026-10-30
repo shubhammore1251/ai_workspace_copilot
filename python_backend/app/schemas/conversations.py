@@ -109,3 +109,31 @@ class ChatTurnResponse(BaseModel):
     execution: ExecutionMetadata = Field(
         default_factory=ExecutionMetadata
     )
+
+
+class ChatExecutionAcceptedResponse(BaseModel):
+    execution_id: uuid.UUID
+    conversation_id: uuid.UUID
+    status: str
+    user_message: MessageResponse
+    created_at: datetime
+
+
+class ChatExecutionStatusResponse(BaseModel):
+    execution_id: uuid.UUID
+    conversation_id: uuid.UUID
+    status: str
+    user_message: MessageResponse
+    assistant_message: MessageResponse | None = None
+    citations: list[SourceCitation] = Field(default_factory=list)
+    execution: ExecutionMetadata | None = None
+    error: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+
+class ChatExecutionListResponse(BaseModel):
+    items: list[ChatExecutionStatusResponse] = Field(default_factory=list)
+    total: int

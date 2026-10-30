@@ -459,6 +459,7 @@ def process_chat_message(
     user_id: uuid.UUID,
     conversation_id: uuid.UUID,
     content: str,
+    existing_user_message_id: uuid.UUID | None = None,
 ) -> tuple[Message, Message, list[dict], dict]:
     request_started = perf_counter()
     logger.info("chat_timing stage=request_start conversation_id=%s", conversation_id)
@@ -473,22 +474,37 @@ def process_chat_message(
 
     workflow_query = content
 
-    previous_user_message = db.scalar(
-        select(Message)
-        .where(
-            Message.conversation_id == conversation_id,
-            Message.role == "user",
+    previous_user_statement = select(Message).where(
+        Message.conversation_id == conversation_id,
+        Message.role == "user",
+    )
+    if existing_user_message_id is not None:
+        previous_user_statement = previous_user_statement.where(
+            Message.id != existing_user_message_id
         )
+    previous_user_message = db.scalar(
+        previous_user_statement
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(1)
     )
 
-    user_message = add_user_message(
-        db=db,
-        user_id=user_id,
-        conversation_id=conversation_id,
-        content=content,
-    )
+    if existing_user_message_id is None:
+        user_message = add_user_message(
+            db=db,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            content=content,
+        )
+    else:
+        user_message = db.scalar(
+            select(Message).where(
+                Message.id == existing_user_message_id,
+                Message.conversation_id == conversation_id,
+                Message.role == "user",
+            )
+        )
+        if user_message is None:
+            raise HTTPException(status_code=404, detail="User message not found")
 
     _associate_pending_uploads(
         db,

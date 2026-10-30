@@ -9,8 +9,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Poll connected support inboxes in bounded batches")
-    parser.add_argument("--batch-size", type=int, default=25, help="Messages per Composio fetch (1-100)")
-    parser.add_argument("--max-batches-per-connection", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=15, help="Messages per Composio fetch (10-20)")
+    parser.add_argument("--max-batches-per-connection", type=int, default=1)
     args = parser.parse_args()
     db = SessionLocal()
     try:

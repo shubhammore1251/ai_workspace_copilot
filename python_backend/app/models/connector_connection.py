@@ -75,6 +75,13 @@ class ConnectorConnection(Base):
         nullable=True,
     )
 
+    support_mailbox_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("support_mailboxes.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     status: Mapped[str] = mapped_column(
         String(30),
         default="pending",
@@ -105,3 +112,4 @@ class ConnectorConnection(Base):
         "User",
         back_populates="connector_connections",
     )
+    support_mailbox = relationship("SupportMailbox", foreign_keys=[support_mailbox_id])

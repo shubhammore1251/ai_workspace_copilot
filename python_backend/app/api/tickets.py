@@ -14,7 +14,7 @@ from app.services.ticket_ingestion import (
     customer_history,
 )
 from app.services.resolution_service import build_resolution_context
-from app.agents.supervisor.graph import run_support_ticket_workflow
+from app.workers.tasks import resolve_support_ticket
 
 router = APIRouter(prefix="/tickets", tags=["Support Tickets"])
 DbSession = Annotated[Session, Depends(get_db)]
@@ -119,6 +119,7 @@ def get_ticket(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
 @router.post(
     "/{ticket_id}/resolve",
     response_model=TicketResponse,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_csrf)],
 )
 def generate_ticket_resolution(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser, tool_query: str | None = Query(None, max_length=2000)):
@@ -131,26 +132,35 @@ def generate_ticket_resolution(ticket_id: uuid.UUID, db: DbSession, user: Curren
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
+    if ticket.status in {"possible_duplicate", "escalated", "resolved"}:
+        raise HTTPException(409, "This ticket is not eligible for automatic draft generation")
+    ticket.resolution = {
+        **(ticket.resolution or {}),
+        "execution_status": "queued",
+        "execution_error": None,
+        "safety_note": "Draft generation runs in the background. No customer-facing message is sent.",
+    }
+    db.commit()
+    db.refresh(ticket)
     try:
-        # All ticket resolution requests enter through the main Supervisor graph.
-        # The Supervisor routes this workflow to the dedicated support-resolution graph.
-        ticket.resolution = run_support_ticket_workflow(
-            db=db,
-            user_id=user.id,
-            ticket=ticket,
-            tool_query=tool_query,
+        resolve_support_ticket.apply_async(
+            args=[str(ticket.id), str(user.id), tool_query],
+            task_id=f"ticket-{ticket.id}",
         )
-        if ticket.status not in {"possible_duplicate", "escalated", "resolved"}:
-            ticket.status = "awaiting_review"
-        db.commit()
-        db.refresh(ticket)
-        return ticket
     except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=502,
-            detail="Could not generate a support resolution draft. The ticket was not sent or externally changed.",
-        ) from exc
+        ticket = db.scalar(select(SupportTicket).where(
+            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+        ))
+        if ticket is not None:
+            ticket.resolution = {
+                **(ticket.resolution or {}),
+                "execution_status": "failed",
+                "execution_error": "Background worker is unavailable. Please retry.",
+            }
+            db.commit()
+        raise HTTPException(503, "Background worker is unavailable") from exc
+    return ticket
 
 
 @router.post(

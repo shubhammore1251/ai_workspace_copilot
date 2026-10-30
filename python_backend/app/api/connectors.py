@@ -12,6 +12,7 @@ from app.api.dependencies import get_current_user, require_csrf
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.connector_connection import ConnectorConnection
+from app.models.support_mailbox import SupportMailbox
 from app.models.user import User
 from app.schemas.connectors import (
     ConnectResponse,
@@ -21,6 +22,9 @@ from app.schemas.connectors import (
     ConnectorInfo,
     ConnectorMessageResponse,
     Provider,
+    SupportMailboxCreate,
+    SupportMailboxUpdate,
+    SupportMailboxResponse,
 )
 from app.services.composio_client import get_composio_client
 
@@ -31,6 +35,93 @@ router = APIRouter(prefix="/connectors", tags=["Connectors"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+@router.post(
+    "/support-mailboxes",
+    response_model=SupportMailboxResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+def create_support_mailbox(payload: SupportMailboxCreate, user: CurrentUser, db: DbSession):
+    email = payload.support_email.strip().lower()
+    keywords = list(dict.fromkeys(item.strip() for item in payload.subject_keywords if item.strip()))
+    if any(len(item) > 80 for item in keywords):
+        raise HTTPException(422, "Subject keywords must be 80 characters or fewer")
+    mailbox = SupportMailbox(
+        user_id=user.id,
+        support_email=email,
+        subject_keywords=keywords,
+        batch_size=payload.batch_size,
+    )
+    db.add(mailbox)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This support email is already configured")
+    db.refresh(mailbox)
+    return mailbox
+
+
+@router.get("/support-mailboxes", response_model=list[SupportMailboxResponse])
+def list_support_mailboxes(user: CurrentUser, db: DbSession):
+    return db.scalars(
+        select(SupportMailbox).where(SupportMailbox.user_id == user.id)
+        .order_by(SupportMailbox.created_at.desc())
+    ).all()
+
+
+@router.patch(
+    "/support-mailboxes/{mailbox_id}",
+    response_model=SupportMailboxResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def update_support_mailbox(mailbox_id: uuid.UUID, payload: SupportMailboxUpdate, user: CurrentUser, db: DbSession):
+    mailbox = db.scalar(select(SupportMailbox).where(
+        SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
+    ))
+    if mailbox is None:
+        raise HTTPException(404, "Support mailbox not found")
+    values = payload.model_dump(exclude_unset=True)
+    if "support_email" in values and values["support_email"] is not None:
+        values["support_email"] = values["support_email"].strip().lower()
+    if "subject_keywords" in values and values["subject_keywords"] is not None:
+        values["subject_keywords"] = list(dict.fromkeys(
+            item.strip() for item in values["subject_keywords"] if item.strip()
+        ))
+        if any(len(item) > 80 for item in values["subject_keywords"]):
+            raise HTTPException(422, "Subject keywords must be 80 characters or fewer")
+    for key, value in values.items():
+        setattr(mailbox, key, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This support email is already configured")
+    db.refresh(mailbox)
+    return mailbox
+
+
+@router.delete(
+    "/support-mailboxes/{mailbox_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_csrf)],
+)
+def delete_support_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    mailbox = db.scalar(select(SupportMailbox).where(
+        SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
+    ))
+    if mailbox is None:
+        raise HTTPException(404, "Support mailbox not found")
+    if db.scalar(select(ConnectorConnection.id).where(
+        ConnectorConnection.support_mailbox_id == mailbox.id,
+        ConnectorConnection.status.in_(["pending", "connected"]),
+    )):
+        raise HTTPException(409, "Disconnect the linked email account before deleting this configuration")
+    db.delete(mailbox)
+    db.commit()
+    return None
 
 
 CONNECTORS = {
@@ -151,6 +242,7 @@ def response_from_connection(
         status=connection.status,
         purpose=connection.purpose,
         display_name=connection.display_name,
+        support_mailbox_id=connection.support_mailbox_id,
         created_at=connection.created_at,
         updated_at=connection.updated_at,
     )
@@ -230,7 +322,23 @@ def connect_provider(
     """Create an OAuth link for the authenticated user."""
     auth_config_id = get_auth_config_id(provider)
 
-    display_name = payload.display_name.strip()
+    mailbox = None
+    if payload.purpose == "support_inbound":
+        if provider != "gmail":
+            raise HTTPException(422, "Support inbox polling currently supports Gmail")
+        if payload.support_mailbox_id is None:
+            raise HTTPException(422, "Create a support mailbox configuration before connecting the email account")
+        mailbox = db.scalar(select(SupportMailbox).where(
+            SupportMailbox.id == payload.support_mailbox_id,
+            SupportMailbox.user_id == user.id,
+            SupportMailbox.is_enabled.is_(True),
+        ))
+        if mailbox is None:
+            raise HTTPException(404, "Enabled support mailbox configuration not found")
+    elif payload.support_mailbox_id is not None:
+        raise HTTPException(422, "support_mailbox_id is only valid for support_inbound connections")
+
+    display_name = (mailbox.support_email if mailbox else payload.display_name).strip()
     existing = db.scalar(
         select(ConnectorConnection).where(
             ConnectorConnection.user_id == user.id,
@@ -283,6 +391,7 @@ def connect_provider(
         connection.connection_request_id = str(connection_request.id)
         connection.connected_account_id = None
         connection.status = "pending"
+        connection.support_mailbox_id = mailbox.id if mailbox else None
     else:
         connection = ConnectorConnection(
             user_id=user.id,
@@ -294,6 +403,7 @@ def connect_provider(
             composio_user_id=composio_user_id,
             connection_request_id=str(connection_request.id),
             status="pending",
+            support_mailbox_id=mailbox.id if mailbox else None,
         )
         db.add(connection)
 

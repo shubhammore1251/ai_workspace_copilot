@@ -8,6 +8,8 @@ from app.models.file_extraction import FileExtraction
 from app.models.support_ticket import SupportTicket
 from app.models.integration_credential import IntegrationCredential, IntegrationEvent
 from app.models.pending_action import PendingAction
+from app.models.agent_execution import AgentExecution
+from app.models.support_mailbox import SupportMailbox
 
 __all__ = [
     "User",
@@ -21,4 +23,6 @@ __all__ = [
     "IntegrationCredential",
     "IntegrationEvent",
     "PendingAction",
+    "AgentExecution",
+    "SupportMailbox",
 ]

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, EmailStr
 
 
 Provider = Literal[
@@ -36,6 +36,7 @@ class ConnectorInfo(BaseModel):
 
 
 class ConnectRequest(BaseModel):
+    support_mailbox_id: uuid.UUID | None = None
     purpose: Literal["support_inbound", "outbound_email", "general"] = "general"
     display_name: str = Field(default="Primary connection", min_length=2, max_length=120)
 
@@ -54,6 +55,7 @@ class ConnectorConnectionResponse(BaseModel):
     purpose: str
     display_name: str
     status: str
+    support_mailbox_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -64,3 +66,27 @@ class ConnectorConnectionListResponse(BaseModel):
 
 class ConnectorMessageResponse(BaseModel):
     message: str
+
+class SupportMailboxCreate(BaseModel):
+    support_email: EmailStr
+    subject_keywords: list[str] = Field(default_factory=list, max_length=20)
+    batch_size: int = Field(default=15, ge=10, le=20)
+
+
+class SupportMailboxUpdate(BaseModel):
+    support_email: EmailStr | None = None
+    subject_keywords: list[str] | None = Field(default=None, max_length=20)
+    batch_size: int | None = Field(default=None, ge=10, le=20)
+    is_enabled: bool | None = None
+
+
+class SupportMailboxResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    support_email: EmailStr
+    subject_keywords: list[str]
+    batch_size: int
+    is_enabled: bool
+    created_at: datetime
+    updated_at: datetime

@@ -101,6 +101,11 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
             if lines:
                 sections.append({"text": "\n".join(lines), "source": f"Table {table_index}"})
 
+    elif extension == ".txt":
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        if text:
+            sections.append({"text": text, "source": "Webpage content"})
+
     elif extension == ".csv":
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle, strict=True)

@@ -45,7 +45,9 @@ dependencies = [
     "boto3>=1.35,<2",
     "mutagen>=1.47,<2",
 
-    "langchain-text-splitters"
+    "langchain-text-splitters",
+    "celery[redis]>=5.4,<6",
+    "redis>=5.0,<7"
 ]
 
 [project.optional-dependencies]

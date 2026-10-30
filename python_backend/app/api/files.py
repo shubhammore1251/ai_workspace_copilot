@@ -7,6 +7,7 @@ import re
 import tempfile
 import uuid
 from pathlib import Path
+from io import BytesIO
 from urllib.parse import quote
 import secrets
 
@@ -34,9 +35,12 @@ from app.services.b2_storage import (
 )
 
 from app.schemas.files import FileIngestionResponse, FileExtractionResponse
-from app.services.document_ingestion import ingest_file, delete_file_vectors
+from app.services.document_ingestion import delete_file_vectors
+from tools.web_scraper import scrape_public_page, fetch_public_document
+from app.workers.tasks import ingest_document
 
 from fastapi import Form, Query
+from pydantic import BaseModel, Field
 from app.models.conversation import Conversation, Message
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,7 @@ MAX_AUDIO_SECONDS = 300
 
 ALLOWED_EXTENSIONS = {
     ".csv",
+    ".txt",
     ".xlsx",
     ".xls",
     ".docx",
@@ -76,6 +81,7 @@ ALLOWED_EXTENSIONS = {
 SUPPORTED_INGESTION_EXTENSIONS = {
     ".pdf",
     ".csv",
+    ".txt",
     ".xlsx",
     ".xls",
     ".docx",
@@ -91,6 +97,7 @@ SUPPORTED_INGESTION_EXTENSIONS = {
 }
 
 CONTENT_TYPES = {
+    ".txt": "text/plain; charset=utf-8",
     ".csv": "text/csv",
     ".xls": "application/vnd.ms-excel",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -570,6 +577,139 @@ def upload_user_file(
             temp_path.unlink(missing_ok=True)
 
 
+class UrlIngestionRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    scope: str = Field(default="workspace", pattern="^(workspace|conversation)$")
+    conversation_id: uuid.UUID | None = None
+
+
+@router.post(
+    "/ingest-url",
+    response_model=FileMetadataResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_csrf)],
+)
+def ingest_url_source(
+    payload: UrlIngestionRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Fetch a public webpage and save its extracted text as a normal ingestible source file."""
+    if payload.scope == "workspace":
+        if payload.conversation_id is not None:
+            raise HTTPException(422, "Workspace URL sources must not include conversation_id")
+        conversation_id = None
+        file_role = "workspace_document"
+        artifact_type = "workspace_document"
+        object_scope = "workspace"
+    else:
+        if payload.conversation_id is None:
+            raise HTTPException(422, "conversation_id is required for conversation URL sources")
+        get_owned_conversation(db, payload.conversation_id, user.id)
+        conversation_id = payload.conversation_id
+        file_role = "upload"
+        artifact_type = "source_data"
+        object_scope = str(conversation_id)
+
+    try:
+        try:
+            fetched = fetch_public_document(payload.url)
+            content = fetched["content"]
+            extension = str(fetched["extension"])
+            content_type = str(fetched["content_type"])
+            filename = clean_filename(str(fetched["filename"]))
+            source_metadata = {"source_type": "document_url", "source_url": str(fetched["url"])}
+        except ValueError as document_error:
+            # HTML/plain webpage URLs are converted to extracted text. Unsupported
+            # document MIME types do not silently become webpage content.
+            page = scrape_public_page(payload.url)
+            content = (
+                f"Title: {page['title']}\nURL: {page['url']}\n\n{page['content']}"
+            ).encode("utf-8")
+            extension = ".txt"
+            content_type = "text/plain; charset=utf-8"
+            filename = clean_filename(f"{page['title'][:180]}.txt")
+            source_metadata = {
+                "source_type": "webpage",
+                "source_url": page["url"],
+                "page_title": page["title"],
+            }
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("URL source fetch failed")
+        raise HTTPException(502, "Unable to fetch the supplied URL") from exc
+
+    if not isinstance(content, bytes):
+        raise HTTPException(502, "The fetched URL did not return a valid document payload")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "The fetched document exceeds the 20 MB ingestion limit")
+    with tempfile.NamedTemporaryFile(delete=False) as validation_file:
+        validation_path = Path(validation_file.name)
+        validation_file.write(content)
+    try:
+        content_type = validate_file(validation_path, extension, len(content))
+    finally:
+        validation_path.unlink(missing_ok=True)
+
+    digest = hashlib.sha256(content).hexdigest()
+    file_id = uuid.uuid4()
+    random_filename = f"{secrets.token_hex(16)}{extension}"
+    object_key = build_object_key(
+        str(user.id), object_scope, str(file_id), random_filename
+    )
+    uploaded = False
+    try:
+        b2_upload_file(
+            file_obj=BytesIO(content),
+            object_key=object_key,
+            content_type=content_type,
+            sha256=digest,
+        )
+        uploaded = True
+        record = FileRecord(
+            id=file_id,
+            user_id=user.id,
+            conversation_id=conversation_id,
+            file_role=file_role,
+            created_by_type="user",
+            artifact_type=artifact_type,
+            artifact_metadata=source_metadata,
+            original_filename=filename,
+            storage_key=object_key,
+            extension=extension,
+            content_type=content_type,
+            size_bytes=len(content),
+            sha256=digest,
+            ingestion_status="pending",
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        try:
+            record.ingestion_status = "processing"
+            db.commit()
+            ingest_document.apply_async(args=[str(record.id), str(user.id)], task_id=f"ingest-{record.id}")
+        except Exception as queue_exc:
+            db.rollback()
+            failed_record = db.get(FileRecord, record.id)
+            if failed_record is not None:
+                failed_record.ingestion_status = "failed"
+                db.commit()
+            raise RuntimeError("Document worker is unavailable") from queue_exc
+        db.refresh(record)
+        return serialize_file_record(record)
+    except Exception as exc:
+        db.rollback()
+        if uploaded:
+            try:
+                b2_delete_file(object_key)
+            except Exception:
+                logger.exception("Failed to clean up webpage source object")
+        logger.exception("Could not persist webpage source")
+        raise HTTPException(502, "Could not save the webpage as a document source") from exc
+
+
 @router.get("", response_model=list[FileMetadataResponse])
 def list_user_files(
     conversation_id: uuid.UUID | None = Query(None),
@@ -667,24 +807,39 @@ def ingest_user_file(
             detail="This file type is not supported for ingestion",
         )
 
+    if record.ingestion_status == "completed":
+        return FileIngestionResponse(
+            file_id=record.id,
+            ingestion_status="completed",
+            chunks_indexed=0,
+        )
+    if record.ingestion_status == "processing":
+        return FileIngestionResponse(
+            file_id=record.id,
+            ingestion_status="processing",
+            chunks_indexed=0,
+        )
+
+    record.ingestion_status = "processing"
+    db.commit()
     try:
-        chunks_indexed = ingest_file(db, record)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=str(exc),
-        ) from exc
+        ingest_document.apply_async(
+            args=[str(record.id), str(user.id)],
+            task_id=f"ingest-{record.id}",
+        )
     except Exception as exc:
-        logger.exception("File ingestion request failed")
-        raise HTTPException(
-            status_code=502,
-            detail="Document ingestion failed",
-        ) from exc
+        db.rollback()
+        current = db.get(FileRecord, record.id)
+        if current is not None:
+            current.ingestion_status = "failed"
+            db.commit()
+        logger.exception("Could not enqueue document ingestion")
+        raise HTTPException(503, "Document worker is unavailable") from exc
 
     return FileIngestionResponse(
         file_id=record.id,
-        ingestion_status=record.ingestion_status,
-        chunks_indexed=chunks_indexed,
+        ingestion_status="processing",
+        chunks_indexed=0,
     )
 
 

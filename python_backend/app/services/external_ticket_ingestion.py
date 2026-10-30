@@ -13,6 +13,7 @@ from app.services.ticket_ingestion import (
     detect_duplicate,
 )
 from app.services.resolution_service import build_resolution_context
+from app.services.email_classification_service import classify_support_email
 
 JUNK_SUBJECTS = {
     "test",
@@ -75,22 +76,42 @@ NON_SUPPORT_SIGNALS = (
 
 
 def email_qualifies_for_support(
-    subject: str, body: str, sender: str | None = None
+    subject: str,
+    body: str,
+    sender: str | None = None,
+    subject_keywords: list[str] | None = None,
 ) -> tuple[bool, str]:
     subject_clean = re.sub(r"\s+", " ", subject or "").strip().lower()
     body_clean = re.sub(r"\s+", " ", body or "").strip().lower()
+
     if not subject_clean or subject_clean in JUNK_SUBJECTS:
         return False, "empty_or_low_quality_subject"
+
     if len(body_clean) < 20:
         return False, "body_too_short"
+
+    # Apply configured keywords only when provided by a support mailbox.
+    configured_keywords = [
+        keyword.strip().lower()
+        for keyword in (subject_keywords or [])
+        if isinstance(keyword, str) and keyword.strip()
+    ]
+
+    if configured_keywords:
+        if any(keyword in subject_clean for keyword in configured_keywords):
+            return True, "configured_subject_keyword_match"
+
+    # Reject promotional and automated emails.
     if any(
         term in subject_clean or term in body_clean[:1200]
         for term in NON_SUPPORT_SIGNALS
     ):
         return False, "automated_or_promotional_email"
+
     _, parsed_sender = parseaddr(sender or "")
-    if parsed_sender and (
-        parsed_sender.startswith("no-reply@") or parsed_sender.startswith("noreply@")
+
+    if parsed_sender and parsed_sender.lower().startswith(
+        ("no-reply@", "noreply@")
     ):
         if any(
             term in subject_clean
@@ -103,8 +124,11 @@ def email_qualifies_for_support(
             )
         ):
             return False, "automated_non_support_sender"
+
     text = f"{subject_clean} {body_clean[:5000]}"
+
     has_signal = any(signal in text for signal in SUPPORT_SIGNALS)
+
     has_request_shape = "?" in text or any(
         phrase in text
         for phrase in (
@@ -117,8 +141,10 @@ def email_qualifies_for_support(
             "please fix",
         )
     )
+
     if not has_signal and not has_request_shape:
         return False, "no_support_intent_detected"
+
     return True, "support_intent_detected"
 
 
@@ -133,6 +159,8 @@ def persist_external_ticket(
     body: str,
     event_source: str | None = None,
     external_ticket_id: str | None = None,
+    subject_keywords: list[str] | None = None,
+    email_labels: list[str] | None = None,
 ) -> tuple[str, SupportTicket | None, str | None]:
     """Idempotently persist an external event and its ticket in one DB transaction."""
     existing_event = db.scalar(
@@ -142,28 +170,49 @@ def persist_external_ticket(
             IntegrationEvent.external_id == external_id,
         )
     )
-    if existing_event:
+
+    if existing_event and existing_event.outcome == "created":
         ticket = (
             db.get(SupportTicket, existing_event.ticket_id)
             if existing_event.ticket_id
             else None
         )
         return "duplicate", ticket, "event_already_processed"
+
+    # Previously skipped emails are reclassified. This allows classification
+    # policy/model improvements to recover messages without deleting audit rows.
+    email_classification_data = None
     if source == "email":
-        qualifies, reason = email_qualifies_for_support(subject, body, customer_email)
-        if not qualifies:
-            event = IntegrationEvent(
-                user_id=user_id,
-                source=source,
-                external_id=external_id,
-                outcome="skipped",
-            )
-            db.add(event)
+        classification = classify_support_email(
+            subject=subject,
+            body=body,
+            sender=customer_email,
+            subject_keywords=subject_keywords,
+            gmail_labels=email_labels,
+        )
+        email_classification_data = classification.model_dump()
+        if not classification.is_support_request:
+            if existing_event:
+                existing_event.outcome = "skipped"
+                existing_event.ticket_id = None
+            else:
+                db.add(
+                    IntegrationEvent(
+                        user_id=user_id,
+                        source=source,
+                        external_id=external_id,
+                        outcome="skipped",
+                    )
+                )
             try:
                 db.commit()
             except IntegrityError:
                 db.rollback()
-            return "skipped", None, reason
+            return (
+                "skipped",
+                None,
+                f"{classification.classification}: {classification.reason}",
+            )
     duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
     triage = classify_ticket(subject, body)
     history = customer_history(db, user_id, customer_email)
@@ -182,6 +231,11 @@ def persist_external_ticket(
             "duplicate_confidence": "high" if duplicate else None,
             "ingestion_source": event_source or source,
             "external_ticket_id": external_ticket_id,
+            **(
+                {"email_classification": email_classification_data}
+                if email_classification_data is not None
+                else {}
+            ),
         },
     )
     if duplicate:
@@ -189,15 +243,19 @@ def persist_external_ticket(
     db.add(ticket)
     db.flush()
     ticket.resolution = build_resolution_context(ticket, history, triage)
-    db.add(
-        IntegrationEvent(
-            user_id=user_id,
-            source=source,
-            external_id=external_id,
-            outcome="created",
-            ticket_id=ticket.id,
+    if existing_event:
+        existing_event.outcome = "created"
+        existing_event.ticket_id = ticket.id
+    else:
+        db.add(
+            IntegrationEvent(
+                user_id=user_id,
+                source=source,
+                external_id=external_id,
+                outcome="created",
+                ticket_id=ticket.id,
+            )
         )
-    )
     try:
         db.commit()
         db.refresh(ticket)
