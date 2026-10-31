@@ -283,7 +283,7 @@ def update_ingestion_progress(
     if record is None:
         return
 
-    metadata = dict(record.artifact_metadata or {})
+    metadata = dict(getattr(record, "artifact_metadata", None) or {})
     metadata["ingestion"] = {
         "stage": stage,
         "progress": max(0, min(100, int(progress))),
