@@ -11,11 +11,14 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { authApi } from "@/lib/api/services/auth";
+import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z
   .object({
     name: z.string().trim().min(2, "Enter your name.").max(100),
     email: z.string().trim().email("Enter a valid email address."),
+    workspaceName: z.string().trim().min(2, "Enter a workspace name.").max(100),
     password: z.string().min(8, "Use at least 8 characters.").max(128),
     confirmPassword: z.string(),
   })
@@ -32,21 +35,43 @@ export function SignupForm() {
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { name: "", email: "", password: "", confirmPassword: "" },
+    defaultValues: {
+      name: "",
+      email: "",
+      workspaceName: "",
+      password: "",
+      confirmPassword: "",
+    },
   });
+
   const onSubmit = async (values: Values) => {
-    // TODO(auth): Create the workspace owner account through FastAPI.
-    // TODO(auth): Trigger email verification and preserve the pending signup state securely.
-    toast.info(
-      "Demo sign-up interaction — account creation is not connected yet.",
-    );
-    router.push(
-      `/verify-email?email=${encodeURIComponent(values.email)}&purpose=signup`,
-    );
+    try {
+      await authApi.register({
+        full_name: values.name.trim(),
+        email: values.email.trim().toLowerCase(),
+        password: values.password,
+        workspace_name: values.workspaceName.trim(),
+      });
+      toast.success(
+        "Account created. Check your email for the verification code.",
+      );
+      router.push(
+        `/verify-email?email=${encodeURIComponent(values.email.trim().toLowerCase())}&purpose=signup`,
+      );
+    } catch (error) {
+      const message =
+        error instanceof ApiRequestError
+          ? error.message
+          : "Unable to create your account. Please try again.";
+      setError("root", { message });
+      toast.error(message);
+    }
   };
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
       <div className="space-y-2">
@@ -65,6 +90,7 @@ export function SignupForm() {
           </p>
         )}
       </div>
+
       <div className="space-y-2">
         <Label htmlFor="email">Work email</Label>
         <Input
@@ -82,6 +108,24 @@ export function SignupForm() {
           </p>
         )}
       </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="workspaceName">Workspace name</Label>
+        <Input
+          id="workspaceName"
+          autoComplete="organization"
+          placeholder="Your company or workspace"
+          className="h-11"
+          aria-invalid={!!errors.workspaceName}
+          {...register("workspaceName")}
+        />
+        {errors.workspaceName && (
+          <p role="alert" className="text-xs text-destructive">
+            {errors.workspaceName.message}
+          </p>
+        )}
+      </div>
+
       <div className="space-y-2">
         <Label htmlFor="password">Password</Label>
         <div className="relative">
@@ -113,6 +157,7 @@ export function SignupForm() {
           </p>
         )}
       </div>
+
       <div className="space-y-2">
         <Label htmlFor="confirmPassword">Confirm password</Label>
         <div className="relative">
@@ -144,6 +189,13 @@ export function SignupForm() {
           </p>
         )}
       </div>
+
+      {errors.root && (
+        <p role="alert" className="text-sm text-destructive">
+          {errors.root.message}
+        </p>
+      )}
+
       <Button
         type="submit"
         disabled={isSubmitting}
@@ -158,6 +210,7 @@ export function SignupForm() {
           "Create account"
         )}
       </Button>
+
       <p className="text-center text-xs leading-5 text-muted-foreground">
         By creating an account, you agree to our terms of service and privacy
         policy.

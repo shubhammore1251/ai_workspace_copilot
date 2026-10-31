@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
 
 import { LoginForm } from "@/components/login-form";
+import { CurrentYear } from "@/components/current-year";
 
 export default function LoginPage() {
   return (
@@ -124,7 +125,9 @@ export default function LoginPage() {
         </div>
 
         <footer className="flex items-center justify-between px-5 py-6 text-xs text-muted-foreground sm:px-8 lg:px-12">
-          <span>© {new Date().getFullYear()} Support Copilot</span>
+          <span>
+            © <CurrentYear /> Support Copilot
+          </span>
 
           <Link
             href="/"

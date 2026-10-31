@@ -16,6 +16,7 @@ class User(Base):
         default=uuid.uuid4,
     )
     
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
     email: Mapped[str] = mapped_column(
         String(320),
         unique=True,
@@ -26,6 +27,7 @@ class User(Base):
         String(255),
         nullable=False,
     )
+    is_email_verified: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
@@ -49,6 +51,8 @@ class User(Base):
         cascade="all, delete-orphan",
     )
     
+    workspaces = relationship("Workspace", back_populates="owner", cascade="all, delete-orphan")
+
     connector_connections = relationship(
         "ConnectorConnection",
         back_populates="user",

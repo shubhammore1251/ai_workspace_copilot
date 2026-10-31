@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Headset } from "lucide-react";
+import { CurrentYear } from "../current-year";
 
 export function Footer() {
   return (
@@ -37,7 +38,9 @@ export function Footer() {
       </div>
       <div className="border-t border-[#e9e7f2] dark:border-white/10">
         <div className="mx-auto flex max-w-[1440px] flex-col gap-2 px-5 py-5 text-[11px] text-[#9692a5] sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-14">
-          <p>© {new Date().getFullYear()} Support Copilot.</p>
+          <span>
+            © <CurrentYear /> Support Copilot
+          </span>
           <p>AI-assisted support. Human-approved responses.</p>
         </div>
       </div>

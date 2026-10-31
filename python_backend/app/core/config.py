@@ -65,6 +65,19 @@ class Settings(BaseSettings):
     celery_task_max_retries: int = 3
     support_email_poll_interval_seconds: int = 300
 
+
+    # SMTP email delivery for account verification and password recovery.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "AI Workspace Copilot"
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    email_otp_expiry_minutes: int = 10
+    email_otp_max_attempts: int = 5
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

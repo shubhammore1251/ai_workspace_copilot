@@ -1,0 +1,74 @@
+const id = (value: string) => encodeURIComponent(value);
+
+export const API_URLS = {
+  auth: {
+    register: "/auth/register",
+    verifyEmail: "/auth/verify-email",
+    resendVerification: "/auth/resend-verification",
+    forgotPassword: "/auth/forgot-password",
+    resetPassword: "/auth/reset-password",
+    session: "/auth/session",
+    login: "/auth/login",
+    logout: "/auth/logout",
+    me: "/auth/me",
+    csrf: "/auth/csrf",
+    sessions: "/auth/sessions",
+    revokeSession: (sessionId: string) => `/auth/sessions/${id(sessionId)}`,
+  },
+  conversations: {
+    list: "/conversations",
+    create: "/conversations",
+    detail: (conversationId: string) => `/conversations/${id(conversationId)}`,
+    files: (conversationId: string) => `/conversations/${id(conversationId)}/files`,
+    messages: (conversationId: string) => `/conversations/${id(conversationId)}/messages`,
+    executions: (conversationId: string) => `/conversations/${id(conversationId)}/executions`,
+    execution: (conversationId: string, executionId: string) =>
+      `/conversations/${id(conversationId)}/executions/${id(executionId)}`,
+  },
+  files: {
+    list: "/files",
+    upload: "/files",
+    ingestUrl: "/files/ingest-url",
+    detail: (fileId: string) => `/files/${id(fileId)}`,
+    ingest: (fileId: string) => `/files/${id(fileId)}/ingest`,
+    extraction: (fileId: string) => `/files/${id(fileId)}/extraction`,
+    download: (fileId: string) => `/files/${id(fileId)}/download`,
+  },
+  tickets: {
+    list: "/tickets",
+    create: "/tickets",
+    detail: (ticketId: string) => `/tickets/${id(ticketId)}`,
+    resolve: (ticketId: string) => `/tickets/${id(ticketId)}/resolve`,
+    review: (ticketId: string) => `/tickets/${id(ticketId)}/review`,
+  },
+  connectors: {
+    list: "/connectors",
+    connect: (provider: string) => `/connectors/${id(provider)}/connect`,
+    connections: "/connectors/connections",
+    connectionStatus: (connectionId: string) =>
+      `/connectors/connections/${id(connectionId)}/status`,
+    disconnect: (connectionId: string) =>
+      `/connectors/connections/${id(connectionId)}`,
+    supportMailboxes: "/connectors/support-mailboxes",
+    supportMailbox: (mailboxId: string) => `/connectors/support-mailboxes/${id(mailboxId)}`,
+  },
+  integrations: {
+    credentials: "/integrations/credentials",
+    rotateCredential: (credentialId: string) =>
+      `/integrations/credentials/${id(credentialId)}/rotate`,
+    revokeCredential: (credentialId: string) =>
+      `/integrations/credentials/${id(credentialId)}`,
+    inboundTicketApi: "/integrations/webhooks/tickets",
+  },
+  pendingActions: {
+    list: "/pending-actions",
+    approve: (actionId: string) => `/pending-actions/${id(actionId)}/approve`,
+    deny: (actionId: string) => `/pending-actions/${id(actionId)}/deny`,
+  },
+  automations: {
+    runs: "/automations/runs",
+    run: (runId: string) => `/automations/runs/${id(runId)}`,
+  },
+  dashboard: { summary: "/dashboard/summary" },
+  health: "/health",
+} as const;

@@ -9,6 +9,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { authApi } from "@/lib/api/services/auth";
+import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z.object({
   email: z
@@ -24,18 +26,33 @@ export function ForgotPasswordForm() {
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: { email: "" },
   });
+
   const onSubmit = async (values: Values) => {
-    // TODO(auth): Request a password-reset verification code from the FastAPI backend.
-    toast.info("Demo flow: connect the password-reset email API to continue.");
-    router.push(
-      `/verify-email?email=${encodeURIComponent(values.email)}&purpose=reset`,
-    );
+    const email = values.email.trim().toLowerCase();
+    try {
+      await authApi.forgotPassword(email);
+      toast.success(
+        "If the account exists, a password reset code has been sent.",
+      );
+      router.push(
+        `/verify-email?email=${encodeURIComponent(email)}&purpose=reset`,
+      );
+    } catch (error) {
+      const message =
+        error instanceof ApiRequestError
+          ? error.message
+          : "Unable to process your request.";
+      setError("root", { message });
+      toast.error(message);
+    }
   };
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
       <div className="space-y-2">
@@ -55,6 +72,11 @@ export function ForgotPasswordForm() {
           </p>
         )}
       </div>
+      {errors.root && (
+        <p role="alert" className="text-sm text-destructive">
+          {errors.root.message}
+        </p>
+      )}
       <Button
         type="submit"
         disabled={isSubmitting}

@@ -15,6 +15,8 @@ from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.redis import close_redis, ping_redis
 
+from fastapi.middleware.cors import CORSMiddleware
+
 
 logger = logging.getLogger("app.http_timing")
 
@@ -33,6 +35,21 @@ app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=[
+        "Content-Type",
+        "X-CSRF-Token",
+        "X-Client-ID",
+        "X-Client-Secret",
+    ],
 )
 
 app.state.limiter = limiter

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
+import { CurrentYear } from "./current-year";
 
 type AuthLayoutProps = {
   eyebrow: string;
@@ -110,7 +111,9 @@ export function AuthLayout({
           </div>
         </div>
         <footer className="flex items-center justify-between px-5 py-6 text-xs text-muted-foreground sm:px-8 lg:px-12">
-          <span>© {new Date().getFullYear()} Support Copilot</span>
+          <span>
+            © <CurrentYear /> Support Copilot
+          </span>
           <Link
             href="/"
             className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"

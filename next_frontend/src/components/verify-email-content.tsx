@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,6 +10,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { authApi } from "@/lib/api/services/auth";
+import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z.object({
   code: z
@@ -21,23 +24,62 @@ type Values = z.infer<typeof schema>;
 export function VerifyEmailForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const purpose = params.get("purpose") === "signup" ? "signup" : "reset";
-  const email = params.get("email") ?? "your email address";
+  const [resending, setResending] = useState(false);
+  const purpose = params.get("purpose") === "reset" ? "reset" : "signup";
+  const email = params.get("email")?.trim().toLowerCase() ?? "";
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: { code: "" },
   });
-  const onSubmit = async (_values: Values) => {
-    // TODO(auth): Verify the one-time code with the FastAPI backend.
-    toast.info(
-      "Demo verification only — connect the verification API before enabling this flow.",
-    );
-    router.push(purpose === "signup" ? "/login" : "/reset-password");
+
+  const onSubmit = async ({ code }: Values) => {
+    if (!email) {
+      toast.error("Email address is missing. Please restart the process.");
+      return;
+    }
+    try {
+      if (purpose === "signup") {
+        await authApi.verifyEmail({ email, code });
+        toast.success("Email verified. You can now sign in.");
+        router.replace("/login");
+      } else {
+        router.push(
+          `/reset-password?email=${encodeURIComponent(email)}&code=${encodeURIComponent(code)}`,
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof ApiRequestError
+          ? error.message
+          : "Unable to verify the code.";
+      setError("code", { message });
+      toast.error(message);
+    }
   };
+
+  const resend = async () => {
+    if (!email || resending) return;
+    setResending(true);
+    try {
+      if (purpose === "signup") await authApi.resendVerification(email);
+      else await authApi.forgotPassword(email);
+      toast.success("A new code has been requested. Check your email.");
+    } catch (error) {
+      toast.error(
+        error instanceof ApiRequestError
+          ? error.message
+          : "Unable to resend the code.",
+      );
+    } finally {
+      setResending(false);
+    }
+  };
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
       <div className="space-y-2">
@@ -66,11 +108,14 @@ export function VerifyEmailForm() {
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
         Enter the 6-digit code sent to{" "}
-        <span className="font-medium text-foreground">{email}</span>.
+        <span className="font-medium text-foreground">
+          {email || "your email address"}
+        </span>
+        .
       </p>
       <Button
         type="submit"
-        disabled={isSubmitting}
+        disabled={isSubmitting || !email}
         className="h-12 w-full gap-2"
       >
         {isSubmitting ? (
@@ -78,20 +123,19 @@ export function VerifyEmailForm() {
             <Loader2 className="size-4 animate-spin" />
             Verifying...
           </>
-        ) : (
+        ) : purpose === "signup" ? (
           "Verify email"
+        ) : (
+          "Continue"
         )}
       </Button>
       <button
         type="button"
-        onClick={() =>
-          toast.info(
-            "Demo resend interaction — email delivery is not connected yet.",
-          )
-        }
-        className="w-full text-center text-sm font-medium text-primary hover:underline"
+        disabled={resending || !email}
+        onClick={resend}
+        className="w-full text-center text-sm font-medium text-primary hover:underline disabled:opacity-50"
       >
-        Resend code
+        {resending ? "Sending..." : "Resend code"}
       </button>
     </form>
   );

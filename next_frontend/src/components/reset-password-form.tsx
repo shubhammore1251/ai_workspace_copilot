@@ -4,12 +4,14 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { authApi } from "@/lib/api/services/auth";
+import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z
   .object({
@@ -27,25 +29,57 @@ type Values = z.infer<typeof schema>;
 
 export function ResetPasswordForm() {
   const router = useRouter();
+  const params = useSearchParams();
+  const email = params.get("email")?.trim().toLowerCase() ?? "";
+  const code = params.get("code") ?? "";
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<Values>({
     resolver: zodResolver(schema),
     defaultValues: { password: "", confirmPassword: "" },
   });
-  const onSubmit = async (_values: Values) => {
-    // TODO(auth): Submit the new password with the single-use reset token to FastAPI.
-    toast.info(
-      "Demo password reset — connect the reset API before using this flow.",
-    );
-    router.push("/login");
+
+  const onSubmit = async (values: Values) => {
+    if (!email || !/^\d{6}$/.test(code)) {
+      toast.error(
+        "Your reset code is missing or invalid. Request a new password reset code.",
+      );
+      router.replace("/forgot-password");
+      return;
+    }
+    try {
+      await authApi.resetPassword({
+        email,
+        code,
+        new_password: values.password,
+      });
+      toast.success(
+        "Password reset successfully. Sign in with your new password.",
+      );
+      router.replace("/login");
+    } catch (error) {
+      const message =
+        error instanceof ApiRequestError
+          ? error.message
+          : "Unable to reset your password.";
+      setError("root", { message });
+      toast.error(message);
+    }
   };
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
+      <p className="text-sm text-muted-foreground">
+        Resetting password for{" "}
+        <span className="font-medium text-foreground">
+          {email || "your account"}
+        </span>
+      </p>
       <div className="space-y-2">
         <Label htmlFor="password">New password</Label>
         <div className="relative">
@@ -108,9 +142,14 @@ export function ResetPasswordForm() {
           </p>
         )}
       </div>
+      {errors.root && (
+        <p role="alert" className="text-sm text-destructive">
+          {errors.root.message}
+        </p>
+      )}
       <Button
         type="submit"
-        disabled={isSubmitting}
+        disabled={isSubmitting || !email || !/^\d{6}$/.test(code)}
         className="h-12 w-full gap-2"
       >
         {isSubmitting ? (
