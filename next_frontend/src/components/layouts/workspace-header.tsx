@@ -1,4 +1,3 @@
-
 "use client";
 
 import { Bell, ChevronDown, Search } from "lucide-react";
@@ -16,9 +15,36 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useEffect, useState } from "react";
+import { authApi, CurrentSessionResult } from "@/lib/api/services/auth";
+import { getInitials } from "./workspace-sidebar";
+import Link from "next/link";
 
 export function WorkspaceHeader() {
   const { handleLogout, isLoggingOut } = useLogout();
+
+  const [session, setSession] = useState<CurrentSessionResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    authApi
+      .session()
+      .then((result) => {
+        if (active) setSession(result);
+      })
+      .catch(() => {
+        if (active) setSession(null);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const userName =
+    session?.user?.full_name || session?.user?.email || "Account";
+  const userEmail = session?.user?.email || "";
 
   return (
     <header className="sticky top-0 z-20 flex h-[68px] items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur sm:px-6 lg:px-8">
@@ -95,11 +121,11 @@ export function WorkspaceHeader() {
             <Button variant="ghost" className="h-9 gap-2 rounded-full px-1.5">
               <Avatar className="size-8">
                 <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">
-                  MP
+                  {getInitials(session?.user?.full_name)}
                 </AvatarFallback>
               </Avatar>
               <span className="hidden text-sm font-medium lg:inline">
-                Maya Patel
+                {userName}
               </span>
               <ChevronDown className="hidden size-3.5 text-muted-foreground lg:inline" />
             </Button>
@@ -107,14 +133,17 @@ export function WorkspaceHeader() {
 
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuLabel>
-              <span className="block">Maya Patel</span>
+              <span className="block">{userName}</span>
               <span className="text-xs font-normal text-muted-foreground">
-                Support Lead
+                {userEmail}
               </span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem>Profile</DropdownMenuItem>
-            <DropdownMenuItem>Settings</DropdownMenuItem>
+            {/* <DropdownMenuItem>Profile</DropdownMenuItem>
+            <DropdownMenuItem>Settings</DropdownMenuItem> */}
+            <DropdownMenuItem asChild>
+              <Link href="/settings">Workspace settings</Link>
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onSelect={handleLogout}

@@ -51,7 +51,7 @@ export const authApi = {
     apiPost<MessageResult>(API_URLS.auth.register, payload),
 
   verifyEmail: (payload: OtpPayload) =>
-    apiPost<MessageResult>(API_URLS.auth.verifyEmail, payload),
+    apiPost<AuthResult>(API_URLS.auth.verifyEmail, payload),
 
   resendVerification: (email: string) =>
     apiPost<MessageResult>(API_URLS.auth.resendVerification, { email }),

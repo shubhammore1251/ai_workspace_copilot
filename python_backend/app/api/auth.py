@@ -2,6 +2,7 @@ import secrets
 import uuid
 import hmac
 import hashlib
+
 from datetime import datetime, timezone, timedelta
 from typing import Annotated
 
@@ -47,6 +48,7 @@ from app.schemas.auth import (
 )
 from app.services.smtp_email_service import send_otp_email
 
+
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 DbSession = Annotated[Session, Depends(get_db)]
 
@@ -63,6 +65,7 @@ def create_session(
 ) -> tuple[UserSession, str]:
     now = _now()
     raw_token = generate_session_token()
+
     record = UserSession(
         user_id=user.id,
         token_hash=hash_session_token(raw_token),
@@ -72,8 +75,10 @@ def create_session(
         absolute_expires_at=now + timedelta(hours=settings.session_absolute_hours),
         user_agent=request.headers.get("user-agent", "")[:512] or None,
     )
+
     db.add(record)
     db.flush()
+
     return record, raw_token
 
 
@@ -151,10 +156,16 @@ def _issue_otp(db: Session, user: User, purpose: str) -> str:
 
 def _send_otp(db: Session, user: User, purpose: str) -> None:
     code = _issue_otp(db, user, purpose)
+
     try:
-        send_otp_email(recipient=user.email, code=code, purpose=purpose)
+        send_otp_email(
+            recipient=user.email,
+            code=code,
+            purpose=purpose,
+        )
     except Exception as exc:
-        # Keep the account/token so the user can request another code; never expose SMTP details.
+        # Keep the account/token so the user can request another code;
+        # never expose SMTP details.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Email delivery is temporarily unavailable. Please try again shortly.",
@@ -163,6 +174,7 @@ def _send_otp(db: Session, user: User, purpose: str) -> None:
 
 def _consume_otp(db: Session, user: User, purpose: str, code: str) -> None:
     now = _now()
+
     record = db.scalar(
         select(EmailOtp)
         .where(
@@ -173,38 +185,55 @@ def _consume_otp(db: Session, user: User, purpose: str, code: str) -> None:
         .order_by(EmailOtp.created_at.desc())
         .with_for_update()
     )
+
     if (
         record is None
         or record.expires_at <= now
         or record.attempts >= settings.email_otp_max_attempts
     ):
         raise HTTPException(
-            status_code=400, detail="Invalid or expired verification code"
+            status_code=400,
+            detail="Invalid or expired verification code",
         )
+
     submitted_hash = hmac.new(
-        settings.csrf_secret_key.encode("utf-8"), code.encode("utf-8"), hashlib.sha256
+        settings.csrf_secret_key.encode("utf-8"),
+        code.encode("utf-8"),
+        hashlib.sha256,
     ).hexdigest()
+
     if not hmac.compare_digest(record.code_hash, submitted_hash):
         record.attempts += 1
         db.commit()
+
         raise HTTPException(
-            status_code=400, detail="Invalid or expired verification code"
+            status_code=400,
+            detail="Invalid or expired verification code",
         )
+
     record.consumed_at = now
 
 
 @router.post(
-    "/register", response_model=MessageResponse, status_code=status.HTTP_201_CREATED
+    "/register",
+    response_model=MessageResponse,
+    status_code=status.HTTP_201_CREATED,
 )
 @limiter.limit("5/minute")
 def register(
-    payload: RegisterRequest, request: Request, response: Response, db: DbSession
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
 ) -> MessageResponse:
     require_origin(request)
+
     email = str(payload.email).strip().lower()
+
     if db.scalar(select(User.id).where(User.email == email)) is not None:
         raise HTTPException(
-            status_code=409, detail="Unable to register with these details"
+            status_code=409,
+            detail="Unable to register with these details",
         )
 
     user = User(
@@ -213,53 +242,83 @@ def register(
         password_hash=hash_password(payload.password),
         is_email_verified=False,
     )
+
     db.add(user)
+
     try:
         db.flush()
-        db.add(Workspace(owner_user_id=user.id, name=payload.workspace_name.strip()))
+        db.add(
+            Workspace(
+                owner_user_id=user.id,
+                name=payload.workspace_name.strip(),
+            )
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=409, detail="Unable to register with these details"
+            status_code=409,
+            detail="Unable to register with these details",
         ) from None
 
     _send_otp(db, user, EMAIL_VERIFICATION)
+
     return MessageResponse(
         message="Account created. Verification code sent to your email."
     )
 
 
-@router.post("/verify-email", response_model=MessageResponse)
+@router.post("/verify-email", response_model=AuthResponse)
 @limiter.limit("10/minute")
 def verify_email(
-    payload: OtpRequest, request: Request, response: Response, db: DbSession
-) -> MessageResponse:
+    payload: OtpRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
+) -> AuthResponse:
     require_origin(request)
+
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
+
     if user is None or user.is_email_verified:
         raise HTTPException(
-            status_code=400, detail="Invalid or expired verification code"
+            status_code=400,
+            detail="Invalid or expired verification code",
         )
+
     _consume_otp(db, user, EMAIL_VERIFICATION, payload.code)
     user.is_email_verified = True
+
+    _, raw_token = create_session(db, user, request)
+
     db.commit()
-    return MessageResponse(message="Email verified successfully. You can now sign in.")
+    set_session_cookie(response, raw_token)
+
+    return AuthResponse(
+        user=UserResponse.model_validate(user),
+        csrf_token=generate_csrf_token(raw_token),
+    )
 
 
 @router.post("/resend-verification", response_model=MessageResponse)
 @limiter.limit("3/10 minutes")
 def resend_verification(
-    payload: EmailRequest, request: Request, response: Response, db: DbSession
+    payload: EmailRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
 ) -> MessageResponse:
     require_origin(request)
+
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
+
     if user is not None and not user.is_email_verified:
         _send_otp(db, user, EMAIL_VERIFICATION)
+
     return MessageResponse(
         message="If the account requires verification, a code has been sent."
     )
@@ -268,25 +327,38 @@ def resend_verification(
 @router.post("/login", response_model=AuthResponse)
 @limiter.limit("5/minute")
 def login(
-    payload: LoginRequest, request: Request, response: Response, db: DbSession
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
 ) -> AuthResponse:
     require_origin(request)
+
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
+
     if (
         user is None
         or not user.is_active
         or not verify_password(user.password_hash, payload.password)
     ):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password",
+        )
+
     if not user.is_email_verified:
         raise HTTPException(
-            status_code=403, detail="Please verify your email before signing in"
+            status_code=403,
+            detail="Please verify your email before signing in",
         )
+
     if password_needs_rehash(user.password_hash):
         user.password_hash = hash_password(payload.password)
+
     old_token = request.cookies.get(settings.session_cookie_name)
+
     if old_token:
         old = db.scalar(
             select(UserSession).where(
@@ -294,11 +366,15 @@ def login(
                 UserSession.revoked_at.is_(None),
             )
         )
+
         if old is not None:
             old.revoked_at = _now()
+
     _, raw_token = create_session(db, user, request)
+
     db.commit()
     set_session_cookie(response, raw_token)
+
     return AuthResponse(
         user=UserResponse.model_validate(user),
         csrf_token=generate_csrf_token(raw_token),
@@ -308,14 +384,20 @@ def login(
 @router.post("/forgot-password", response_model=MessageResponse)
 @limiter.limit("3/10 minutes")
 def forgot_password(
-    payload: EmailRequest, request: Request, response: Response, db: DbSession
+    payload: EmailRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
 ) -> MessageResponse:
     require_origin(request)
+
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
+
     if user is not None and user.is_active and user.is_email_verified:
         _send_otp(db, user, PASSWORD_RESET)
+
     return MessageResponse(
         message="If an eligible account exists, a password reset code has been sent."
     )
@@ -324,22 +406,38 @@ def forgot_password(
 @router.post("/reset-password", response_model=MessageResponse)
 @limiter.limit("5/10 minutes")
 def reset_password(
-    payload: ResetPasswordRequest, request: Request, response: Response, db: DbSession
+    payload: ResetPasswordRequest,
+    request: Request,
+    response: Response,
+    db: DbSession,
 ) -> MessageResponse:
     require_origin(request)
+
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
+
     if user is None or not user.is_active or not user.is_email_verified:
-        raise HTTPException(status_code=400, detail="Invalid or expired reset code")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset code",
+        )
+
     _consume_otp(db, user, PASSWORD_RESET, payload.code)
+
     user.password_hash = hash_password(payload.new_password)
+
     db.execute(
         update(UserSession)
-        .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+        .where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+        )
         .values(revoked_at=_now())
     )
+
     db.commit()
+
     return MessageResponse(message="Password reset successfully. Please sign in again.")
 
 
@@ -351,12 +449,16 @@ def logout(
 ) -> MessageResponse:
     session.revoked_at = _now()
     db.commit()
+
     clear_session_cookie(response)
+
     return MessageResponse(message="Logged out")
 
 
 @router.get("/me", response_model=UserResponse)
-def me(user: Annotated[User, Depends(get_current_user)]) -> UserResponse:
+def me(
+    user: Annotated[User, Depends(get_current_user)],
+) -> UserResponse:
     return UserResponse.model_validate(user)
 
 
@@ -371,6 +473,7 @@ def current_session(
         .where(Workspace.owner_user_id == user.id)
         .order_by(Workspace.created_at.asc())
     )
+
     return CurrentSessionResponse(
         user=UserResponse.model_validate(user),
         session=SessionResponse.model_validate(session),
@@ -394,6 +497,7 @@ def list_sessions(
         )
         .order_by(UserSession.created_at.desc())
     ).all()
+
     return [SessionResponse.model_validate(record) for record in records]
 
 
@@ -410,19 +514,32 @@ def revoke_session(
             UserSession.revoked_at.is_(None),
         )
     )
+
     if record is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
     record.revoked_at = _now()
     db.commit()
+
     return MessageResponse(message="Session revoked")
 
 
 @router.get("/csrf", response_model=CSRFTokenResponse)
 def get_csrf_token(
-    request: Request, session: Annotated[UserSession, Depends(get_current_session)]
+    request: Request,
+    session: Annotated[UserSession, Depends(get_current_session)],
 ) -> CSRFTokenResponse:
     require_origin(request)
+
     raw_token = request.cookies.get(settings.session_cookie_name)
+
     if not raw_token:
-        raise HTTPException(status_code=401, detail="Authentication required")
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+        )
+
     return CSRFTokenResponse(csrf_token=generate_csrf_token(raw_token))

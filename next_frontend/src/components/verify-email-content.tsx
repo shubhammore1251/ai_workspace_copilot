@@ -45,8 +45,8 @@ export function VerifyEmailForm() {
     try {
       if (purpose === "signup") {
         await authApi.verifyEmail({ email, code });
-        toast.success("Email verified. You can now sign in.");
-        router.replace("/login");
+        toast.success("Email verified. Your workspace is ready to set up.");
+        router.replace("/onboarding/knowledge");
       } else {
         router.push(
           `/reset-password?email=${encodeURIComponent(email)}&code=${encodeURIComponent(code)}`,

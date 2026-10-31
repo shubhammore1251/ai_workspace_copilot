@@ -18,7 +18,7 @@ from PIL import Image
 from pypdf import PdfReader
 from docx import Document as DocxDocument
 from mutagen import File as MutagenFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, require_csrf
@@ -50,6 +50,7 @@ router = APIRouter(prefix="/files", tags=["Files"])
 # Upload limits
 MIB = 1024 * 1024
 MAX_UPLOAD_BYTES = 20 * MIB
+MAX_WORKSPACE_SOURCES = 20
 MAX_TABULAR_BYTES = 10 * MIB
 MAX_MEDIA_BYTES = 10 * MIB
 
@@ -115,9 +116,52 @@ CONTENT_TYPES = {
 }
 
 
+def reserve_workspace_source_slot(db: Session, user_id: uuid.UUID) -> int:
+    """Lock the owner row and enforce the workspace source cap transactionally.
+
+    The lock is held until the caller commits or rolls back the source record,
+    serializing concurrent uploads/URL ingestions for the same owner.
+    """
+    locked_user_id = db.scalar(
+        select(User.id).where(User.id == user_id).with_for_update()
+    )
+    if locked_user_id is None:
+        raise HTTPException(
+            status_code=401, detail="Authenticated user no longer exists"
+        )
+
+    current_count = (
+        db.scalar(
+            select(func.count(FileRecord.id)).where(
+                FileRecord.user_id == user_id,
+                FileRecord.conversation_id.is_(None),
+                FileRecord.file_role == "workspace_document",
+                FileRecord.deletion_status == "active",
+            )
+        )
+        or 0
+    )
+
+    if current_count >= MAX_WORKSPACE_SOURCES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Workspace source limit reached. You can add up to "
+                f"{MAX_WORKSPACE_SOURCES} knowledge sources; your workspace "
+                f"already contains {current_count}. Delete a source to add another."
+            ),
+        )
+
+    return current_count
+
+
 def serialize_file_record(record: FileRecord) -> dict:
     """Serialize safe file metadata and a backend-mediated download URL."""
     payload = FileMetadataResponse.model_validate(record).model_dump(mode="python")
+    ingestion = (record.artifact_metadata or {}).get("ingestion", {})
+    payload["ingestion_progress"] = ingestion.get("progress", 0)
+    payload["ingestion_stage"] = ingestion.get("stage", "queued")
+    payload["ingestion_error"] = ingestion.get("error")
     if record.conversation_id:
         payload["download_url"] = (
             f"/api/v1/files/{record.id}/download?conversation_id={record.conversation_id}"
@@ -510,6 +554,9 @@ def upload_user_file(
             random_filename,
         )
 
+        if scope == "workspace":
+            reserve_workspace_source_slot(db, user.id)
+
         with temp_path.open("rb") as stored_file:
             b2_upload_file(
                 file_obj=stored_file,
@@ -597,14 +644,18 @@ def ingest_url_source(
     """Fetch a public webpage and save its extracted text as a normal ingestible source file."""
     if payload.scope == "workspace":
         if payload.conversation_id is not None:
-            raise HTTPException(422, "Workspace URL sources must not include conversation_id")
+            raise HTTPException(
+                422, "Workspace URL sources must not include conversation_id"
+            )
         conversation_id = None
         file_role = "workspace_document"
         artifact_type = "workspace_document"
         object_scope = "workspace"
     else:
         if payload.conversation_id is None:
-            raise HTTPException(422, "conversation_id is required for conversation URL sources")
+            raise HTTPException(
+                422, "conversation_id is required for conversation URL sources"
+            )
         get_owned_conversation(db, payload.conversation_id, user.id)
         conversation_id = payload.conversation_id
         file_role = "upload"
@@ -618,10 +669,16 @@ def ingest_url_source(
             extension = str(fetched["extension"])
             content_type = str(fetched["content_type"])
             filename = clean_filename(str(fetched["filename"]))
-            source_metadata = {"source_type": "document_url", "source_url": str(fetched["url"])}
+            source_metadata = {
+                "source_type": "document_url",
+                "source_url": str(fetched["url"]),
+            }
         except ValueError as document_error:
-            # HTML/plain webpage URLs are converted to extracted text. Unsupported
-            # document MIME types do not silently become webpage content.
+            # Only a successful fetch with an unsupported document content type
+            # should fall back to the HTML/plain-text page scraper. Security,
+            # redirect, size, and network validation failures must remain errors.
+            if not str(document_error).startswith("URL is not a supported document."):
+                raise
             page = scrape_public_page(payload.url)
             content = (
                 f"Title: {page['title']}\nURL: {page['url']}\n\n{page['content']}"
@@ -641,9 +698,13 @@ def ingest_url_source(
         raise HTTPException(502, "Unable to fetch the supplied URL") from exc
 
     if not isinstance(content, bytes):
-        raise HTTPException(502, "The fetched URL did not return a valid document payload")
+        raise HTTPException(
+            502, "The fetched URL did not return a valid document payload"
+        )
     if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "The fetched document exceeds the 20 MB ingestion limit")
+        raise HTTPException(
+            413, "The fetched document exceeds the 20 MB ingestion limit"
+        )
     with tempfile.NamedTemporaryFile(delete=False) as validation_file:
         validation_path = Path(validation_file.name)
         validation_file.write(content)
@@ -651,6 +712,9 @@ def ingest_url_source(
         content_type = validate_file(validation_path, extension, len(content))
     finally:
         validation_path.unlink(missing_ok=True)
+
+    if payload.scope == "workspace":
+        reserve_workspace_source_slot(db, user.id)
 
     digest = hashlib.sha256(content).hexdigest()
     file_id = uuid.uuid4()
@@ -674,7 +738,10 @@ def ingest_url_source(
             file_role=file_role,
             created_by_type="user",
             artifact_type=artifact_type,
-            artifact_metadata=source_metadata,
+            artifact_metadata={
+                **source_metadata,
+                "ingestion": {"stage": "queued", "progress": 0, "error": None},
+            },
             original_filename=filename,
             storage_key=object_key,
             extension=extension,
@@ -689,12 +756,21 @@ def ingest_url_source(
         try:
             record.ingestion_status = "processing"
             db.commit()
-            ingest_document.apply_async(args=[str(record.id), str(user.id)], task_id=f"ingest-{record.id}")
+            ingest_document.apply_async(
+                args=[str(record.id), str(user.id)], task_id=f"ingest-{record.id}"
+            )
         except Exception as queue_exc:
             db.rollback()
             failed_record = db.get(FileRecord, record.id)
             if failed_record is not None:
                 failed_record.ingestion_status = "failed"
+                metadata = dict(failed_record.artifact_metadata or {})
+                metadata["ingestion"] = {
+                    "stage": "failed",
+                    "progress": 0,
+                    "error": "Document worker is unavailable. Please retry.",
+                }
+                failed_record.artifact_metadata = metadata
                 db.commit()
             raise RuntimeError("Document worker is unavailable") from queue_exc
         db.refresh(record)
@@ -707,7 +783,9 @@ def ingest_url_source(
             except Exception:
                 logger.exception("Failed to clean up webpage source object")
         logger.exception("Could not persist webpage source")
-        raise HTTPException(502, "Could not save the webpage as a document source") from exc
+        raise HTTPException(
+            502, "Could not save the webpage as a document source"
+        ) from exc
 
 
 @router.get("", response_model=list[FileMetadataResponse])
@@ -821,6 +899,13 @@ def ingest_user_file(
         )
 
     record.ingestion_status = "processing"
+    metadata = dict(record.artifact_metadata or {})
+    metadata["ingestion"] = {
+        "stage": "queued",
+        "progress": 0,
+        "error": None,
+    }
+    record.artifact_metadata = metadata
     db.commit()
     try:
         ingest_document.apply_async(
@@ -832,6 +917,13 @@ def ingest_user_file(
         current = db.get(FileRecord, record.id)
         if current is not None:
             current.ingestion_status = "failed"
+            metadata = dict(current.artifact_metadata or {})
+            metadata["ingestion"] = {
+                "stage": "failed",
+                "progress": int((metadata.get("ingestion") or {}).get("progress", 0)),
+                "error": "Document worker is unavailable. Please retry.",
+            }
+            current.artifact_metadata = metadata
             db.commit()
         logger.exception("Could not enqueue document ingestion")
         raise HTTPException(503, "Document worker is unavailable") from exc

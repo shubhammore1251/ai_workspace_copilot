@@ -1,6 +1,7 @@
 
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -28,10 +29,7 @@ import {
   SidebarMenuItem,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
-
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { useLogout } from "@/hooks/use-logout";
-
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,6 +38,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  authApi,
+  type CurrentSessionResult,
+} from "@/lib/api/services/auth";
+import { useLogout } from "@/hooks/use-logout";
 
 const primaryNavigation = [
   { title: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -51,17 +54,57 @@ const primaryNavigation = [
   { title: "Connections", href: "/connections", icon: Link2 },
 ];
 
+export function getInitials(name?: string | null) {
+  if (!name?.trim()) return "U";
+
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+}
+
 export function WorkspaceSidebar() {
   const pathname = usePathname();
+  const [session, setSession] = useState<CurrentSessionResult | null>(null);
   const { handleLogout, isLoggingOut } = useLogout();
+
+  useEffect(() => {
+    let active = true;
+
+    authApi
+      .session()
+      .then((result) => {
+        if (active) setSession(result);
+      })
+      .catch(() => {
+        if (active) setSession(null);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const workspaceName = session?.workspace?.name || "Workspace";
+  const userName =
+    session?.user?.full_name || session?.user?.email || "Account";
+  const userEmail = session?.user?.email || "";
 
   return (
     <Sidebar collapsible="icon" className="border-r border-sidebar-border">
       <SidebarHeader className="gap-4 px-3 py-4">
-        <Link href="/dashboard" className="flex items-center gap-2.5 px-1">
+        <Link
+          href="/dashboard"
+          aria-label="Support Copilot"
+          className="flex min-w-0 items-center gap-2.5 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+        >
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-sm">
             <MessageSquare className="size-[18px]" />
           </span>
+
           <span className="min-w-0 group-data-[collapsible=icon]:hidden">
             <span className="block truncate text-[15px] font-semibold tracking-tight">
               Support Copilot
@@ -72,21 +115,29 @@ export function WorkspaceSidebar() {
           </span>
         </Link>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button className="flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-sidebar px-3 text-left text-sm hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-              <span className="truncate font-medium group-data-[collapsible=icon]:hidden">
-                Northwind Analytics
-              </span>
-              <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-60">
-            <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-            <DropdownMenuItem>Northwind Analytics</DropdownMenuItem>
-            <DropdownMenuItem>Northwind Sandbox</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="group-data-[collapsible=icon]:hidden">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title={workspaceName}
+                className="flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-sidebar px-3 text-left text-sm hover:bg-sidebar-accent"
+              >
+                <span className="truncate font-medium">
+                  {workspaceName}
+                </span>
+                <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+
+            <DropdownMenuContent align="start" className="w-60">
+              <DropdownMenuLabel>Workspace</DropdownMenuLabel>
+              <DropdownMenuItem disabled>
+                {workspaceName}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </SidebarHeader>
 
       <SidebarContent>
@@ -100,8 +151,7 @@ export function WorkspaceSidebar() {
               {primaryNavigation.map((item) => {
                 const active =
                   pathname === item.href ||
-                  (item.href !== "/dashboard" &&
-                    pathname.startsWith(item.href + "/"));
+                  pathname.startsWith(`${item.href}/`);
 
                 const Icon = item.icon;
 
@@ -111,11 +161,13 @@ export function WorkspaceSidebar() {
                       asChild
                       isActive={active}
                       tooltip={item.title}
-                      className="h-10 px-3 text-[13px] font-medium"
+                      className="h-10 px-3 text-[13px] font-medium data-[active=true]:bg-primary/10 data-[active=true]:font-semibold data-[active=true]:text-primary data-[active=true]:[&>svg]:text-primary"
                     >
                       <Link href={item.href}>
                         <Icon className="size-[17px]" />
+
                         <span>{item.title}</span>
+
                         {item.badge && (
                           <span className="ml-auto rounded-md bg-sidebar-accent px-1.5 py-0.5 text-[10px] text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden">
                             {item.badge}
@@ -138,9 +190,12 @@ export function WorkspaceSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
-              isActive={pathname.startsWith("/settings")}
+              isActive={
+                pathname === "/settings" ||
+                pathname.startsWith("/settings/")
+              }
               tooltip="Settings"
-              className="h-10 px-3 text-[13px] font-medium"
+              className="h-10 px-3 text-[13px] font-medium data-[active=true]:bg-primary/10 data-[active=true]:font-semibold data-[active=true]:text-primary data-[active=true]:[&>svg]:text-primary"
             >
               <Link href="/settings">
                 <Settings className="size-[17px]" />
@@ -154,20 +209,20 @@ export function WorkspaceSidebar() {
               <DropdownMenuTrigger asChild>
                 <SidebarMenuButton
                   className="mt-1 h-12 bg-sidebar-accent/70 px-2.5"
-                  tooltip="Maya Patel"
+                  tooltip={userName}
                 >
                   <Avatar className="size-8 rounded-lg">
                     <AvatarFallback className="rounded-lg bg-primary text-xs font-semibold text-primary-foreground">
-                      MP
+                      {getInitials(session?.user?.full_name)}
                     </AvatarFallback>
                   </Avatar>
 
                   <span className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
                     <span className="block truncate text-[13px] font-semibold">
-                      Maya Patel
+                      {userName}
                     </span>
                     <span className="block truncate text-[11px] text-muted-foreground">
-                      Support Lead
+                      {userEmail}
                     </span>
                   </span>
 
@@ -176,10 +231,21 @@ export function WorkspaceSidebar() {
               </DropdownMenuTrigger>
 
               <DropdownMenuContent side="top" align="start" className="w-56">
-                <DropdownMenuLabel>Maya Patel</DropdownMenuLabel>
-                <DropdownMenuItem>Account profile</DropdownMenuItem>
-                <DropdownMenuItem>Workspace preferences</DropdownMenuItem>
+                <DropdownMenuLabel>
+                  <span className="block truncate">{userName}</span>
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {userEmail}
+                  </span>
+                </DropdownMenuLabel>
+
                 <DropdownMenuSeparator />
+
+                <DropdownMenuItem asChild>
+                  <Link href="/settings">Workspace settings</Link>
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator />
+
                 <DropdownMenuItem
                   onSelect={handleLogout}
                   disabled={isLoggingOut}

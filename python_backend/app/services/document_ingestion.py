@@ -268,6 +268,31 @@ def delete_file_vectors(file_id: uuid.UUID) -> None:
     delete_file_bm25(str(file_id))
 
 
+
+def update_ingestion_progress(
+    db: Session,
+    file_id: uuid.UUID,
+    *,
+    stage: str,
+    progress: int,
+    status: str = "processing",
+    error: str | None = None,
+) -> None:
+    """Persist user-visible ingestion progress in the file metadata JSON."""
+    record = db.get(FileRecord, file_id)
+    if record is None:
+        return
+
+    metadata = dict(record.artifact_metadata or {})
+    metadata["ingestion"] = {
+        "stage": stage,
+        "progress": max(0, min(100, int(progress))),
+        "error": error,
+    }
+    record.artifact_metadata = metadata
+    record.ingestion_status = status
+    db.commit()
+
 def ingest_file(db: Session, file_record: FileRecord) -> int:
     """Index a workspace document or conversation attachment atomically."""
 
@@ -317,8 +342,9 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
     generation = str(uuid.uuid4())
 
-    file_record.ingestion_status = "processing"
-    db.commit()
+    update_ingestion_progress(
+        db, file_id, stage="extracting", progress=10
+    )
 
     store = None
     new_ids: list[str] = []
@@ -384,6 +410,10 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             else:
                 documents = build_documents(file_record, path)
 
+        update_ingestion_progress(
+            db, file_id, stage="chunking", progress=35
+        )
+
         if not documents:
             raise ValueError(
                 "No extractable text was found in this document."
@@ -406,6 +436,9 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 "The file became unavailable before indexing could complete."
             )
 
+        update_ingestion_progress(
+            db, file_id, stage="generating_embeddings", progress=60
+        )
         store = get_vector_store()
 
         # Every Chroma/BM25 document carries workspace or conversation scope.
@@ -447,6 +480,10 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 "The file was removed or changed conversation during ingestion."
             )
 
+        update_ingestion_progress(
+            db, file_id, stage="indexing", progress=85
+        )
+
         # Stage lexical chunks. stage_file_chunks stores document metadata,
         # including conversation_id, in metadata_json.
         stage_file_chunks(
@@ -465,6 +502,9 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             file_id=str(file_id),
             user_id=str(user_id),
             generation=generation,
+        )
+        update_ingestion_progress(
+            db, file_id, stage="completed", progress=100, status="completed"
         )
 
         # Remove stale vectors on a best-effort basis.
@@ -530,6 +570,13 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             current_record = db.get(FileRecord, file_id)
 
             if current_record is not None:
+                metadata = dict(current_record.artifact_metadata or {})
+                metadata["ingestion"] = {
+                    "stage": "failed",
+                    "progress": int((metadata.get("ingestion") or {}).get("progress", 0)),
+                    "error": str(exc)[:500] or type(exc).__name__,
+                }
+                current_record.artifact_metadata = metadata
                 current_record.ingestion_status = "failed"
 
             db.commit()

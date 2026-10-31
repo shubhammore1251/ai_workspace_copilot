@@ -1,7 +1,6 @@
 import { KnowledgeOnboarding } from "@/components/onboarding/knowledge-onboarding";
 import type { Metadata } from "next";
 
-
 export const metadata: Metadata = {
   title: "Add Company Knowledge | Support Copilot",
   description:

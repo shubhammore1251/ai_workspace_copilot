@@ -21,6 +21,9 @@ class FileMetadataResponse(BaseModel):
     download_url: str | None = None
     metadata: dict = Field(default_factory=dict, validation_alias="artifact_metadata")
     ingestion_status: str
+    ingestion_progress: int = 0
+    ingestion_stage: str = "queued"
+    ingestion_error: str | None = None
     created_at: datetime
     updated_at: datetime
 
