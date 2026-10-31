@@ -64,6 +64,10 @@ def create_ticket(payload: TicketCreate, db: DbSession, user: CurrentUser):
     )
     db.commit()
     db.refresh(ticket)
+    from app.services.ticket_workflow_service import start_ticket_workflow
+
+    start_ticket_workflow(db, ticket)
+    db.refresh(ticket)
     return ticket
 
 
@@ -91,7 +95,13 @@ def list_tickets(
         filters.append(SupportTicket.source == source)
     if search:
         pattern = f"%{search.strip()}%"
-        filters.append(or_(SupportTicket.subject.ilike(pattern), SupportTicket.body.ilike(pattern), SupportTicket.customer_email.ilike(pattern)))
+        filters.append(
+            or_(
+                SupportTicket.subject.ilike(pattern),
+                SupportTicket.body.ilike(pattern),
+                SupportTicket.customer_email.ilike(pattern),
+            )
+        )
 
     stmt = select(SupportTicket).where(*filters)
     count_stmt = select(func.count()).select_from(SupportTicket).where(*filters)
@@ -122,7 +132,12 @@ def get_ticket(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_csrf)],
 )
-def generate_ticket_resolution(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser, tool_query: str | None = Query(None, max_length=2000)):
+def generate_ticket_resolution(
+    ticket_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    tool_query: str | None = Query(None, max_length=2000),
+):
     """Generate a human-reviewable support response draft; never send it."""
     ticket = db.scalar(
         select(SupportTicket).where(
@@ -133,7 +148,9 @@ def generate_ticket_resolution(ticket_id: uuid.UUID, db: DbSession, user: Curren
         raise HTTPException(status_code=404, detail="Ticket not found")
 
     if ticket.status in {"possible_duplicate", "escalated", "resolved"}:
-        raise HTTPException(409, "This ticket is not eligible for automatic draft generation")
+        raise HTTPException(
+            409, "This ticket is not eligible for automatic draft generation"
+        )
     ticket.resolution = {
         **(ticket.resolution or {}),
         "execution_status": "queued",
@@ -149,9 +166,11 @@ def generate_ticket_resolution(ticket_id: uuid.UUID, db: DbSession, user: Curren
         )
     except Exception as exc:
         db.rollback()
-        ticket = db.scalar(select(SupportTicket).where(
-            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
-        ))
+        ticket = db.scalar(
+            select(SupportTicket).where(
+                SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+            )
+        )
         if ticket is not None:
             ticket.resolution = {
                 **(ticket.resolution or {}),
@@ -185,14 +204,23 @@ def review_ticket(
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
     current_resolution = ticket.resolution or {}
-    if decision == "approve" and not str(current_resolution.get("draft_response") or "").strip():
-        raise HTTPException(409, detail="Generate a resolution draft before approving it")
+    if (
+        decision == "approve"
+        and not str(current_resolution.get("draft_response") or "").strip()
+    ):
+        raise HTTPException(
+            409, detail="Generate a resolution draft before approving it"
+        )
     if decision == "edit" and not (draft_response and draft_response.strip()):
         raise HTTPException(422, detail="draft_response is required when decision=edit")
 
     ticket.resolution = {
         **current_resolution,
-        **({"draft_response": draft_response.strip(), "draft_status": "human_edited"} if decision == "edit" and draft_response else {}),
+        **(
+            {"draft_response": draft_response.strip(), "draft_status": "human_edited"}
+            if decision == "edit" and draft_response
+            else {}
+        ),
         "review_status": {
             "approve": "approved_for_manual_send",
             "edit": "needs_edit",
@@ -213,6 +241,10 @@ def review_ticket(
         ticket.status = "awaiting_review"
     elif decision == "reject":
         ticket.status = "open"
+    db.commit()
+    from app.services.ticket_workflow_service import record_review_outcome
+
+    record_review_outcome(db, ticket, decision)
     db.commit()
     db.refresh(ticket)
     return ticket

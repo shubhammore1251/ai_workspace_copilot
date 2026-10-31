@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
@@ -15,7 +15,6 @@ from app.schemas.conversations import (
     ConversationListResponse,
     ConversationResponse,
     MessageCreate,
-    MessageListResponse,
     MessageResponse,
     ChatExecutionAcceptedResponse,
     ChatExecutionStatusResponse,
@@ -26,7 +25,6 @@ from app.services.conversation_service import (
     delete_conversation,
     get_conversation,
     list_conversations,
-    list_messages,
 )
 
 from app.workers.tasks import process_chat_execution
@@ -141,25 +139,56 @@ def list_conversation_files(
     return [serialize_file_record(record) for record in records]
 
 
-@router.get(
-    "/{conversation_id}/messages",
-    response_model=MessageListResponse,
-)
+@router.get("/{conversation_id}/messages")
 def list_messages_endpoint(
     conversation_id: uuid.UUID,
     db: DbSession,
     current_user: CurrentUser,
     limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    before: uuid.UUID | None = Query(default=None),
 ):
-    items, total = list_messages(
-        db,
-        current_user.id,
-        conversation_id,
-        limit=limit,
-        offset=offset,
-    )
-    return {"items": _message_payloads(db, items, current_user.id, conversation_id), "total": total}
+    # Cursor pagination is stable while new messages are appended. The cursor
+    # identifies the oldest message from the previous page.
+    get_conversation(db, current_user.id, conversation_id)
+    statement = select(Message).where(Message.conversation_id == conversation_id)
+
+    if before is not None:
+        cursor_message = db.scalar(
+            select(Message).where(
+                Message.id == before,
+                Message.conversation_id == conversation_id,
+            )
+        )
+        if cursor_message is None:
+            raise HTTPException(status_code=400, detail="Invalid message cursor")
+        statement = statement.where(
+            or_(
+                Message.created_at < cursor_message.created_at,
+                and_(
+                    Message.created_at == cursor_message.created_at,
+                    Message.id < cursor_message.id,
+                ),
+            )
+        )
+
+    rows = list(db.scalars(
+        statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit + 1)
+    ).all())
+    has_more = len(rows) > limit
+    page = list(reversed(rows[:limit]))
+    next_cursor = str(page[0].id) if has_more and page else None
+    return {
+        "success": True,
+        "data": _message_payloads(db, page, current_user.id, conversation_id),
+        "error": None,
+        "meta": {"pagination": {
+            "limit": limit,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "previous_cursor": None,
+        }},
+        "status_code": 200,
+    }
 
 
 @router.post(

@@ -1,10 +1,11 @@
-
+import json
 import logging
 import time
 import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from starlette.responses import Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -60,6 +61,80 @@ async def log_http_request_timing(
         response.headers["Server-Timing"] = (
             f"app;dur={(time.perf_counter() - started) * 1000:.2f}"
         )
+
+        # Normalize JSON API responses in one place while preserving the
+        # original HTTP status and all non-JSON/streaming responses.
+        if (
+            request.url.path.startswith("/api/v1/")
+            and "application/json" in response.headers.get("content-type", "")
+            and response.status_code not in (204, 304)
+        ):
+            body = b"".join([chunk async for chunk in response.body_iterator])
+            try:
+                payload = json.loads(body) if body else None
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = None
+
+            if payload is not None:
+                if isinstance(payload, dict) and all(
+                    key in payload for key in ("success", "data", "error")
+                ):
+                    envelope = payload
+                    envelope.setdefault("meta", None)
+                elif response.status_code >= 400:
+                    detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+                    message = detail if isinstance(detail, str) else "Request failed"
+                    envelope = {
+                        "success": False,
+                        "data": None,
+                        "error": {"message": message, "details": detail if not isinstance(detail, str) else None},
+                        "meta": None,
+                    }
+                else:
+                    meta = None
+                    data = payload
+                    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                        items = payload["items"]
+                        total = payload.get("total")
+                        data = items
+                        if isinstance(total, int):
+                            try:
+                                page_limit = int(request.query_params.get("limit", len(items)))
+                                page_offset = int(request.query_params.get("offset", 0))
+                            except ValueError:
+                                page_limit, page_offset = len(items), 0
+                            meta = {"pagination": {
+                                "total": total,
+                                "limit": page_limit,
+                                "offset": page_offset,
+                                "has_more": page_offset + len(items) < total,
+                                "next_cursor": None,
+                                "previous_cursor": None,
+                            }}
+                    envelope = {
+                        "success": True,
+                        "data": data,
+                        "error": None,
+                        "meta": meta,
+                    }
+
+                envelope["status_code"] = response.status_code
+                headers = dict(response.headers)
+                headers.pop("content-length", None)
+                headers.pop("content-encoding", None)
+                return Response(
+                    content=json.dumps(envelope, default=str),
+                    status_code=response.status_code,
+                    headers=headers,
+                    media_type="application/json",
+                )
+
+            return Response(
+                content=body,
+                status_code=response.status_code,
+                headers={k: v for k, v in response.headers.items() if k.lower() != "content-length"},
+                media_type=response.media_type,
+            )
 
         return response
 

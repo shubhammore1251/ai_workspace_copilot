@@ -43,3 +43,5 @@ Thumbs.db
 secrets.readme.md
 
 logs/
+
+*.db

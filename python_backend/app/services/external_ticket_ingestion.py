@@ -179,6 +179,11 @@ def persist_external_ticket(
         )
         return "duplicate", ticket, "event_already_processed"
 
+    if existing_event and existing_event.outcome == "skipped":
+        # Keep non-support messages unread as requested, but do not repeatedly
+        # spend classifier tokens on the same persisted skip decision.
+        return "skipped", None, "previously_classified_non_support"
+
     # Previously skipped emails are reclassified. This allows classification
     # policy/model improvements to recover messages without deleting audit rows.
     email_classification_data = None
@@ -274,4 +279,8 @@ def persist_external_ticket(
             else None
         )
         return "duplicate", ticket, "event_already_processed"
+    # Dispatch resolution only after the ticket and its integration event commit.
+    # The workflow service is idempotent and records enqueue failures for visibility.
+    from app.services.ticket_workflow_service import start_ticket_workflow
+    start_ticket_workflow(db, ticket)
     return "created", ticket, None

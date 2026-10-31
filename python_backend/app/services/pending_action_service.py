@@ -17,8 +17,8 @@ from app.services.composio_tool_service import execute_composio_tool_for_connect
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 
 logger = logging.getLogger(__name__)
-APPROVAL_TTL = timedelta(minutes=15)
 
+APPROVAL_TTL = timedelta(minutes=15)
 
 def _canonical_hash(arguments: dict[str, Any]) -> str:
     encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)

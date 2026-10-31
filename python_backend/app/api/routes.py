@@ -6,6 +6,7 @@ from app.api.conversations import router as conversations_router
 from app.api.tickets import router as tickets_router
 from app.api.integrations import router as integrations_router
 from app.api.pending_actions import router as pending_actions_router
+from app.api.automations import router as automations_router
 
 router = APIRouter()
 
@@ -16,6 +17,7 @@ router.include_router(conversations_router)
 router.include_router(tickets_router)
 router.include_router(integrations_router)
 router.include_router(pending_actions_router)
+router.include_router(automations_router)
 
 @router.get("/health", tags=["Health"])
 def health():

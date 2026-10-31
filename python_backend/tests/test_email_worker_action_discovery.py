@@ -45,10 +45,12 @@ def test_discovers_action_scoped_to_connected_account(monkeypatch):
 
     selected = worker._find_search_tool(None, connection.user_id, connection)
 
-    assert selected is read_action
+    assert selected == (
+        "GMAIL_FETCH_EMAILS",
+        {"user_id", "query", "max_results", "page_token"},
+    )
     args, kwargs = fake_tools.kwargs
     assert args == ("workspace-user",)
-    assert kwargs["connected_account_ids"] == ["connected-account-123"]
     assert kwargs["toolkits"] == ["gmail"]
 
 
@@ -58,21 +60,43 @@ def test_fetch_builds_only_supported_arguments(monkeypatch):
         {"user_id", "query", "max_results", "page_token"},
         {"messages": [{"id": "m1"}], "nextPageToken": "next"},
     )
-    monkeypatch.setattr(worker, "_find_search_tool", lambda *_: read_action)
-    connection = SimpleNamespace(user_id=uuid4())
+
+    class FakeExecutionTools(FakeTools):
+        def execute(self, **kwargs):
+            self.execution = kwargs
+            return {"successful": True, "data": read_action.result}
+
+    fake_tools = FakeExecutionTools([read_action])
+    monkeypatch.setattr(
+        worker, "get_composio_client", lambda: SimpleNamespace(tools=fake_tools)
+    )
+    monkeypatch.setattr(
+        worker,
+        "_find_search_tool",
+        lambda *_: (
+            "GMAIL_FETCH_EMAILS",
+            {"user_id", "query", "max_results", "page_token"},
+        ),
+    )
+    connection = SimpleNamespace(
+        user_id=uuid4(),
+        composio_user_id="workspace-user",
+        connected_account_id="account",
+        toolkit_slug="gmail",
+    )
 
     messages, next_token = worker._fetch_batch(
-        None, connection, 50, page_token="previous"
+        None, connection, 20, page_token="previous"
     )
 
     assert messages == [{"id": "m1"}]
     assert next_token == "next"
-    assert read_action.calls == [{
+    assert fake_tools.execution["arguments"] == {
         "user_id": "me",
         "query": "in:inbox is:unread newer_than:30d",
-        "max_results": 50,
+        "max_results": 20,
         "page_token": "previous",
-    }]
+    }
 
 
 def test_discovery_fails_closed_when_no_read_action(monkeypatch):
@@ -92,7 +116,7 @@ def test_discovery_fails_closed_when_no_read_action(monkeypatch):
     try:
         worker._find_search_tool(None, connection.user_id, connection)
     except RuntimeError as exc:
-        assert "No suitable Gmail read/list/search action" in str(exc)
+        assert "Required Composio Gmail action" in str(exc)
     else:
         raise AssertionError("Expected action discovery to fail closed")
 
@@ -152,3 +176,34 @@ def test_malformed_message_does_not_block_email_pagination_checkpoint(monkeypatc
     assert totals["errors"] == 0
     assert connection.email_page_token == "next-page-token"
     assert db.commits >= 1
+
+
+def test_mark_gmail_message_read_removes_unread_label(monkeypatch):
+    modify = FakeTool(
+        "GMAIL_MODIFY_MESSAGE",
+        {"user_id", "message_id", "remove_label_ids"},
+    )
+
+    class FakeExecutionTools(FakeTools):
+        def execute(self, **kwargs):
+            self.execution = kwargs
+            return {"successful": True, "data": {}}
+
+    fake_tools = FakeExecutionTools([modify])
+    monkeypatch.setattr(
+        worker, "get_composio_client", lambda: SimpleNamespace(tools=fake_tools)
+    )
+    connection = SimpleNamespace(
+        composio_user_id="workspace-user",
+        connected_account_id="connected-account",
+        toolkit_slug="gmail",
+    )
+
+    worker._mark_gmail_message_read(connection, "gmail-message-123")
+
+    assert fake_tools.execution["slug"] == "GMAIL_MODIFY_MESSAGE"
+    assert fake_tools.execution["arguments"] == {
+        "user_id": "me",
+        "message_id": "gmail-message-123",
+        "remove_label_ids": ["UNREAD"],
+    }

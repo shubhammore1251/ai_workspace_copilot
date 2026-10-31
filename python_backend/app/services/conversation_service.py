@@ -11,6 +11,7 @@ from app.models.file_record import FileRecord
 from app.services.b2_storage import delete_file as b2_delete_file
 from app.services.document_ingestion import delete_file_vectors
 
+logger = logging.getLogger(__name__)
 
 def create_conversation(
     db: Session,

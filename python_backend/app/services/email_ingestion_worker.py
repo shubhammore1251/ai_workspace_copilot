@@ -28,7 +28,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BATCH_SIZE = 15
 MAX_BATCH_SIZE = 20
+
 GMAIL_FETCH_ACTION = "GMAIL_FETCH_EMAILS"
+GMAIL_MARK_READ_ACTION = "GMAIL_ADD_LABEL_TO_EMAIL"
+GMAIL_MARK_READ_FALLBACK_ACTIONS = ("GMAIL_MODIFY_MESSAGE",)
 
 
 def _tool_name(tool: Any) -> str:
@@ -44,6 +47,7 @@ def _tool_parameters(tool: Any) -> set[str]:
 
     if schema is not None:
         fields = getattr(schema, "model_fields", None)
+
         if fields is None:
             fields = getattr(schema, "__fields__", None)
 
@@ -66,9 +70,8 @@ def _normalize_messages(
     result: Any,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Normalize the Composio ToolExecutionResponse dictionary."""
-
     if not isinstance(result, dict):
-        return [], None
+        raise RuntimeError("Unexpected Composio Gmail response format")
 
     if result.get("successful") is False:
         raise RuntimeError(
@@ -92,7 +95,6 @@ def _normalize_messages(
                 str(token) if token else None,
             )
 
-    # Fallback for alternative Composio response shapes.
     token = (
         result.get("nextPageToken")
         or result.get("next_page_token")
@@ -120,19 +122,18 @@ def _first(message: dict[str, Any], *keys: str) -> str:
 
         if value is not None and not isinstance(value, (dict, list)):
             text = str(value).strip()
+
             if text:
                 return text
 
     return ""
 
 
-def _find_search_tool(
-    db: Session,
-    user_id: uuid.UUID,
+def _discover_gmail_tool(
     connection: ConnectorConnection,
+    action_name: str,
 ) -> tuple[str, set[str]]:
-    """Discover Gmail fetch action and return its execution slug and schema."""
-
+    """Discover a Gmail action and return its slug and input parameters."""
     client = get_composio_client()
 
     tools = client.tools.get(
@@ -142,13 +143,28 @@ def _find_search_tool(
     )
 
     for tool in tools:
-        if _tool_name(tool).upper() == GMAIL_FETCH_ACTION:
-            return GMAIL_FETCH_ACTION, _tool_parameters(tool)
+        if _tool_name(tool).upper() == action_name:
+            return action_name, _tool_parameters(tool)
 
     raise RuntimeError(
-        f"Required Composio Gmail action {GMAIL_FETCH_ACTION} "
-        "was not found. Check the connected account's Gmail permissions."
+        f"Required Composio Gmail action {action_name} was not found. "
+        "Check the connected account's Gmail permissions and execution allowlist."
     )
+
+
+def _find_search_tool(
+    db: Session | None,
+    user_id: uuid.UUID,
+    connection: ConnectorConnection,
+) -> tuple[str, set[str]]:
+    """Discover the Gmail fetch action for the supplied connected account.
+
+    Keep the database and user arguments for compatibility with the worker's
+    existing discovery contract; Composio scoping is enforced by the
+    connection's Composio user and connected-account IDs at execution time.
+    """
+    del db, user_id
+    return _discover_gmail_tool(connection, GMAIL_FETCH_ACTION)
 
 
 def _fetch_batch(
@@ -159,7 +175,6 @@ def _fetch_batch(
     page_token: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch one bounded page from the explicitly connected Gmail account."""
-
     client = get_composio_client()
 
     tool_slug, parameters = _find_search_tool(
@@ -175,19 +190,8 @@ def _fetch_batch(
     elif "userId" in parameters:
         arguments["userId"] = "me"
 
-    # Restrict polling to unread inbox messages.
+    # Restrict polling to unread inbox messages from the last 30 days.
     query = "in:inbox is:unread newer_than:30d"
-
-    # if not page_token and connection.last_email_sync_at:
-    #     synced_at = connection.last_email_sync_at
-
-    #     if synced_at.tzinfo is None:
-    #         synced_at = synced_at.replace(tzinfo=timezone.utc)
-
-    #     query = (
-    #         "in:inbox is:unread "
-    #         f"after:{max(0, int(synced_at.timestamp()) - 2)}"
-    #     )
 
     mailbox = getattr(connection, "support_mailbox", None)
     keywords = list(getattr(mailbox, "subject_keywords", None) or [])
@@ -206,7 +210,11 @@ def _fetch_batch(
             query += f" {{{subject_terms}}}"
 
     query_key = next(
-        (key for key in ("query", "q", "search_query") if key in parameters),
+        (
+            key
+            for key in ("query", "q", "search_query")
+            if key in parameters
+        ),
         None,
     )
 
@@ -218,20 +226,27 @@ def _fetch_batch(
 
     arguments[query_key] = query
 
-    for key in (
-        "max_results",
-        "maxResults",
-        "limit",
-        "page_size",
-        "pageSize",
-    ):
-        if key in parameters:
-            arguments[key] = batch_size
-            break
-    else:
+    pagination_key = next(
+        (
+            key
+            for key in (
+                "max_results",
+                "maxResults",
+                "limit",
+                "page_size",
+                "pageSize",
+            )
+            if key in parameters
+        ),
+        None,
+    )
+
+    if pagination_key is None:
         raise RuntimeError(
             "GMAIL_FETCH_EMAILS does not support bounded result pagination."
         )
+
+    arguments[pagination_key] = batch_size
 
     if page_token:
         for key in ("page_token", "pageToken", "nextPageToken"):
@@ -242,7 +257,6 @@ def _fetch_batch(
     if "include_payload" in parameters:
         arguments["include_payload"] = True
 
-    # Account isolation is enforced at execution time.
     result = client.tools.execute(
         slug=tool_slug,
         user_id=connection.composio_user_id,
@@ -254,14 +268,79 @@ def _fetch_batch(
     return _normalize_messages(result)
 
 
+def _mark_gmail_message_read(
+    connection: ConnectorConnection,
+    message_id: str,
+) -> None:
+    """Remove Gmail's UNREAD label after successful ticket processing."""
+    client = get_composio_client()
+
+    # Prefer the confirmed Composio action. The legacy action is retained as
+    # a compatibility fallback for existing connected accounts/toolkits that
+    # expose GMAIL_MODIFY_MESSAGE instead.
+    action: str | None = None
+    parameters: set[str] = set()
+    discovery_errors: list[str] = []
+
+    for candidate in (
+        GMAIL_MARK_READ_ACTION,
+        *GMAIL_MARK_READ_FALLBACK_ACTIONS,
+    ):
+        try:
+            discovered_action, discovered_parameters = _discover_gmail_tool(
+                connection,
+                candidate,
+            )
+        except RuntimeError as exc:
+            discovery_errors.append(str(exc))
+            continue
+
+        required = {"message_id", "remove_label_ids"}
+        if required.issubset(discovered_parameters):
+            action = discovered_action
+            parameters = discovered_parameters
+            break
+
+        discovery_errors.append(
+            f"{discovered_action} is missing required parameters: "
+            f"{sorted(required - discovered_parameters)}"
+        )
+
+    if action is None:
+        raise RuntimeError(
+            "No supported Gmail mark-as-read action was found. "
+            + "; ".join(discovery_errors)
+        )
+
+    arguments: dict[str, Any] = {
+        "message_id": message_id,
+        "remove_label_ids": ["UNREAD"],
+    }
+
+    if "user_id" in parameters:
+        arguments["user_id"] = "me"
+
+    result = client.tools.execute(
+        slug=action,
+        user_id=connection.composio_user_id,
+        connected_account_id=connection.connected_account_id,
+        arguments=arguments,
+        dangerously_skip_version_check=True,
+    )
+
+    if isinstance(result, dict) and result.get("successful") is False:
+        raise RuntimeError(
+            f"Gmail mark-as-read failed: {result.get('error')}"
+        )
+
+
 def poll_support_mailboxes(
     db: Session,
     *,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    max_batches_per_connection: int = 4,
+    max_batches_per_connection: int = 1,
 ) -> dict[str, int]:
     """Poll enabled support mailboxes and ingest emails as external tickets."""
-
     if batch_size < 10 or batch_size > MAX_BATCH_SIZE:
         raise ValueError(
             f"batch_size must be between 10 and {MAX_BATCH_SIZE}"
@@ -287,7 +366,10 @@ def poll_support_mailboxes(
         mailbox_id = getattr(connection, "support_mailbox_id", None)
 
         if mailbox_id is not None:
-            connection.support_mailbox = db.get(SupportMailbox, mailbox_id)
+            connection.support_mailbox = db.get(
+                SupportMailbox,
+                mailbox_id,
+            )
 
     totals = {
         "connections": len(connections),
@@ -316,133 +398,183 @@ def poll_support_mailboxes(
                 batch_size,
             )
 
-            # Process one bounded page per polling cycle.
-            messages, next_page_token = _fetch_batch(
-                db,
-                connection,
-                effective_batch_size,
-                page_token=page_token,
-            )
+            # Traverse a bounded number of pages per poll.
+            # Unread non-support messages must not permanently occupy
+            # the first page.
+            for _batch_index in range(
+                max(1, max_batches_per_connection)
+            ):
+                messages, next_page_token = _fetch_batch(
+                    db,
+                    connection,
+                    effective_batch_size,
+                    page_token=page_token,
+                )
 
-            if not messages:
-                if next_page_token and next_page_token != page_token:
-                    connection.email_page_token = next_page_token
-                else:
+                if not messages:
+                    page_token = next_page_token
+
+                    if page_token:
+                        connection.email_page_token = page_token
+                        db.commit()
+                        continue
+
                     connection.email_page_token = None
-                    connection.last_email_sync_at = datetime.now(timezone.utc)
-
-                db.commit()
-                continue
-
-            messages = messages[:effective_batch_size]
-            totals["fetched"] += len(messages)
-            page_had_errors = False
-
-            for message in messages:
-                message_id = _first(
-                    message,
-                    "messageId",
-                    "message_id",
-                    "id",
-                )
-
-                subject = _first(
-                    message,
-                    "subject",
-                    "Subject",
-                )
-
-                body = _first(
-                    message,
-                    "messageText",
-                    "text",
-                    "body",
-                    "textBody",
-                    "snippet",
-                    "plain_text",
-                )
-
-                sender_raw = _first(
-                    message,
-                    "sender",
-                    "from",
-                    "from_email",
-                    "email",
-                )
-
-                _, sender = parseaddr(sender_raw)
-                sender = sender or sender_raw
-
-                if not message_id or not subject or not body:
-                    totals["skipped"] += 1
-                    logger.warning(
-                        "Skipping malformed Gmail message for connection %s",
-                        connection.id,
+                    connection.last_email_sync_at = datetime.now(
+                        timezone.utc
                     )
-                    continue
+                    db.commit()
+                    break
 
-                try:
-                    outcome, ticket, reason = persist_external_ticket(
-                        db,
-                        user_id=connection.user_id,
-                        source="email",
-                        external_id=f"{connection.connected_account_id}:{message_id}",
-                        customer_email=sender or None,
-                        subject=subject,
-                        body=body,
-                        event_source="composio_gmail",
-                        subject_keywords=list(
-                            getattr(connection.support_mailbox, "subject_keywords", None) or []
-                        ),
-                        email_labels=list(
-                            message.get("labelIds") or message.get("label_ids") or []
-                        ),
+                messages = messages[:effective_batch_size]
+                totals["fetched"] += len(messages)
+
+                page_had_errors = False
+
+                for message in messages:
+                    message_id = _first(
+                        message,
+                        "messageId",
+                        "message_id",
+                        "id",
                     )
-                except Exception:
-                    db.rollback()
-                    totals["errors"] += 1
-                    page_had_errors = True
-                    logger.exception(
-                        "Email classification/ingestion failed; message will be retried: id=%s",
+                    subject = _first(message, "subject", "Subject")
+
+                    body = _first(
+                        message,
+                        "messageText",
+                        "text",
+                        "body",
+                        "textBody",
+                        "snippet",
+                        "plain_text",
+                    )
+
+                    sender_raw = _first(
+                        message,
+                        "sender",
+                        "from",
+                        "from_email",
+                        "email",
+                    )
+
+                    _, sender = parseaddr(sender_raw)
+                    sender = sender or sender_raw
+
+                    if not message_id or not subject or not body:
+                        totals["skipped"] += 1
+
+                        logger.warning(
+                            "Skipping malformed Gmail message "
+                            "for connection %s",
+                            connection.id,
+                        )
+                        continue
+
+                    try:
+                        outcome, ticket, reason = persist_external_ticket(
+                            db,
+                            user_id=connection.user_id,
+                            source="email",
+                            external_id=(
+                                f"{connection.connected_account_id}:"
+                                f"{message_id}"
+                            ),
+                            customer_email=sender or None,
+                            subject=subject,
+                            body=body,
+                            event_source="composio_gmail",
+                            subject_keywords=list(
+                                getattr(
+                                    connection.support_mailbox,
+                                    "subject_keywords",
+                                    None,
+                                )
+                                or []
+                            ),
+                            email_labels=list(
+                                message.get("labelIds")
+                                or message.get("label_ids")
+                                or []
+                            ),
+                        )
+                    except Exception:
+                        db.rollback()
+                        totals["errors"] += 1
+                        page_had_errors = True
+
+                        logger.exception(
+                            "Email classification/ingestion failed; "
+                            "message will be retried: id=%s",
+                            message_id,
+                        )
+                        continue
+
+                    logger.info(
+                        "Gmail ingestion: message_id=%s outcome=%s "
+                        "reason=%s ticket_id=%s",
                         message_id,
+                        outcome,
+                        reason,
+                        ticket.id if ticket else None,
                     )
-                    continue
 
-                logger.info(
-                    "Gmail ingestion: message_id=%s outcome=%s reason=%s ticket_id=%s",
-                    message_id,
-                    outcome,
-                    reason,
-                    ticket.id if ticket else None,
-                )
+                    if outcome == "created":
+                        totals["created"] += 1
+                    elif outcome == "skipped":
+                        totals["skipped"] += 1
+                    elif outcome == "duplicate":
+                        totals["duplicates"] += 1
+                    else:
+                        totals["errors"] += 1
+                        page_had_errors = True
+                        continue
 
-                if outcome in {"created", "skipped", "duplicate"}:
-                    totals[outcome if outcome != "duplicate" else "duplicates"] += 1
-                else:
-                    totals["errors"] += 1
+                    # Only support emails associated with an existing
+                    # ticket are marked read. Non-support emails stay unread.
+                    if outcome == "created" or (
+                        outcome == "duplicate" and ticket is not None
+                    ):
+                        try:
+                            _mark_gmail_message_read(
+                                connection,
+                                message_id,
+                            )
 
-            # Do not advance pagination when any message failed. Successfully
-            # processed messages are idempotent, so replaying this page is safe.
-            if page_had_errors:
+                            logger.info(
+                                "Marked support email read: message_id=%s "
+                                "outcome=%s",
+                                message_id,
+                                outcome,
+                            )
+                        except Exception:
+                            totals["errors"] += 1
+                            page_had_errors = True
+
+                            logger.exception(
+                                "Ticket persisted but Gmail message "
+                                "could not be marked read; it will be "
+                                "retried: id=%s",
+                                message_id,
+                            )
+
+                if page_had_errors:
+                    # Replay this page next time. Successfully persisted
+                    # tickets are idempotent, so they won't be recreated.
+                    connection.email_page_token = page_token
+                    db.commit()
+                    break
+
+                page_token = next_page_token
                 connection.email_page_token = page_token
-            elif next_page_token and next_page_token != page_token:
-                connection.email_page_token = next_page_token
+                db.commit()
 
-            elif len(messages) >= effective_batch_size:
-                # Never advance the checkpoint when a full page has no cursor.
-                totals["errors"] += 1
-
-                logger.error(
-                    "Gmail returned a full batch without a pagination cursor "
-                    "for connection %s; checkpoint was not advanced",
-                    connection.id,
-                )
-
-            else:
-                connection.email_page_token = None
-                connection.last_email_sync_at = datetime.now(timezone.utc)
-
-            db.commit()
+                if not page_token:
+                    connection.last_email_sync_at = datetime.now(
+                        timezone.utc
+                    )
+                    db.commit()
+                    break
 
         except Exception:
             db.rollback()

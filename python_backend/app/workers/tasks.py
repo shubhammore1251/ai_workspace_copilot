@@ -6,7 +6,13 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
-from app.models import AgentExecution, Message, SupportTicket, FileRecord
+from app.models import (
+    AgentExecution,
+    Message,
+    SupportTicket,
+    FileRecord,
+    TicketWorkflowRun,
+)
 from app.services.chat_service import process_chat_message
 from app.workers.celery_app import celery_app
 
@@ -85,7 +91,10 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
             if failed is not None:
                 failed.status = "failed"
                 failed.error_message = (
-                    str(getattr(exc, "detail", None) or "The agent workflow failed. Please retry.")
+                    str(
+                        getattr(exc, "detail", None)
+                        or "The agent workflow failed. Please retry."
+                    )
                 )[:2000]
                 failed.completed_at = datetime.now(timezone.utc)
                 db.commit()
@@ -98,22 +107,51 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def resolve_support_ticket(self, ticket_id: str, user_id: str, tool_query: str | None = None) -> dict[str, str]:
+def resolve_support_ticket(
+    self, ticket_id: str, user_id: str, tool_query: str | None = None
+) -> dict[str, str]:
     """Generate a support draft in the worker; never send customer email."""
     from app.agents.supervisor.graph import run_support_ticket_workflow
 
     ticket_uuid = uuid.UUID(ticket_id)
     user_uuid = uuid.UUID(user_id)
     with SessionLocal() as db:
-        ticket = db.scalar(select(SupportTicket).where(
-            SupportTicket.id == ticket_uuid,
-            SupportTicket.user_id == user_uuid,
-        ).with_for_update())
+        ticket = db.scalar(
+            select(SupportTicket)
+            .where(
+                SupportTicket.id == ticket_uuid,
+                SupportTicket.user_id == user_uuid,
+            )
+            .with_for_update()
+        )
         if ticket is None:
             return {"status": "missing", "ticket_id": ticket_id}
+        from app.services.ticket_workflow_service import (
+            update_stage,
+            latest_workflow_run,
+        )
+
         resolution = dict(ticket.resolution or {})
         if resolution.get("execution_status") == "completed":
             return {"status": "completed", "ticket_id": ticket_id}
+        workflow_run = latest_workflow_run(db, ticket_uuid)
+        if workflow_run is not None and workflow_run.status in {
+            "completed",
+            "awaiting_review",
+        }:
+            return {"status": workflow_run.status, "ticket_id": ticket_id}
+        if workflow_run is not None:
+            workflow_run.status = "running"
+            workflow_run.started_at = workflow_run.started_at or datetime.now(
+                timezone.utc
+            )
+            update_stage(
+                workflow_run,
+                "knowledge_retrieval",
+                "running",
+                "Retrieving relevant company knowledge.",
+            )
+            db.add(workflow_run)
         resolution["execution_status"] = "running"
         resolution["celery_task_id"] = self.request.id
         ticket.resolution = resolution
@@ -135,11 +173,54 @@ def resolve_support_ticket(self, ticket_id: str, user_id: str, tool_query: str |
             }
             if ticket.status not in {"possible_duplicate", "escalated", "resolved"}:
                 ticket.status = "awaiting_review"
+            if workflow_run is not None:
+                trace = (draft or {}).get("execution_trace") or []
+                knowledge_events = [
+                    item
+                    for item in trace
+                    if str(item.get("node", "")).lower()
+                    in {"knowledge", "knowledge_agent", "retrieve_knowledge"}
+                ]
+                if knowledge_events:
+                    update_stage(
+                        workflow_run,
+                        "knowledge_retrieval",
+                        "completed",
+                        "Knowledge retrieval completed.",
+                    )
+                else:
+                    update_stage(
+                        workflow_run,
+                        "knowledge_retrieval",
+                        "completed",
+                        "Knowledge retrieval stage completed.",
+                    )
+                update_stage(
+                    workflow_run,
+                    "draft_generation",
+                    "completed",
+                    "Suggested reply generated.",
+                )
+                update_stage(
+                    workflow_run,
+                    "human_review",
+                    "awaiting_review",
+                    "Awaiting reviewer decision.",
+                )
+                update_stage(
+                    workflow_run,
+                    "outcome_recorded",
+                    "pending",
+                    "Will be recorded after review.",
+                )
+                workflow_run.status = "awaiting_review"
             db.commit()
             return {"status": "completed", "ticket_id": ticket_id}
         except Exception:
             db.rollback()
-            logger.exception("Background support resolution failed for ticket %s", ticket_id)
+            logger.exception(
+                "Background support resolution failed for ticket %s", ticket_id
+            )
             ticket = db.get(SupportTicket, ticket_uuid)
             if ticket is not None:
                 ticket.resolution = {
@@ -148,6 +229,23 @@ def resolve_support_ticket(self, ticket_id: str, user_id: str, tool_query: str |
                     "execution_error": "Could not generate a resolution draft. No customer message was sent.",
                     "celery_task_id": self.request.id,
                 }
+                workflow_run = latest_workflow_run(db, ticket_uuid)
+                if workflow_run is not None:
+                    workflow_run.status = "failed"
+                    workflow_run.error_message = "Could not generate a resolution draft. No customer message was sent."
+                    update_stage(
+                        workflow_run,
+                        "draft_generation",
+                        "failed",
+                        workflow_run.error_message,
+                    )
+                    update_stage(
+                        workflow_run,
+                        "outcome_recorded",
+                        "failed",
+                        "Resolution workflow failed.",
+                    )
+                    workflow_run.completed_at = datetime.now(timezone.utc)
                 db.commit()
             return {"status": "failed", "ticket_id": ticket_id}
 
@@ -165,11 +263,13 @@ def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
     file_uuid = uuid.UUID(file_id)
     user_uuid = uuid.UUID(user_id)
     with SessionLocal() as db:
-        record = db.scalar(select(FileRecord).where(
-            FileRecord.id == file_uuid,
-            FileRecord.user_id == user_uuid,
-            FileRecord.deletion_status == "active",
-        ))
+        record = db.scalar(
+            select(FileRecord).where(
+                FileRecord.id == file_uuid,
+                FileRecord.user_id == user_uuid,
+                FileRecord.deletion_status == "active",
+            )
+        )
         if record is None:
             return {"status": "missing", "file_id": file_id, "chunks_indexed": 0}
         if record.ingestion_status == "completed":
@@ -178,7 +278,9 @@ def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
             chunks = ingest_file(db, record)
             return {"status": "completed", "file_id": file_id, "chunks_indexed": chunks}
         except Exception:
-            logger.exception("Background document ingestion failed for file %s", file_id)
+            logger.exception(
+                "Background document ingestion failed for file %s", file_id
+            )
             return {"status": "failed", "file_id": file_id, "chunks_indexed": 0}
 
 

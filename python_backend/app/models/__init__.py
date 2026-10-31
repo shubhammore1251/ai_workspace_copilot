@@ -10,6 +10,7 @@ from app.models.integration_credential import IntegrationCredential, Integration
 from app.models.pending_action import PendingAction
 from app.models.agent_execution import AgentExecution
 from app.models.support_mailbox import SupportMailbox
+from app.models.ticket_workflow_run import TicketWorkflowRun
 
 __all__ = [
     "User",
@@ -25,4 +26,5 @@ __all__ = [
     "PendingAction",
     "AgentExecution",
     "SupportMailbox",
+    "TicketWorkflowRun",
 ]
