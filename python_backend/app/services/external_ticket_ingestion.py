@@ -90,16 +90,8 @@ def email_qualifies_for_support(
     if len(body_clean) < 20:
         return False, "body_too_short"
 
-    # Apply configured keywords only when provided by a support mailbox.
-    configured_keywords = [
-        keyword.strip().lower()
-        for keyword in (subject_keywords or [])
-        if isinstance(keyword, str) and keyword.strip()
-    ]
-
-    if configured_keywords:
-        if any(keyword in subject_clean for keyword in configured_keywords):
-            return True, "configured_subject_keyword_match"
+    # Configured subject keywords are intentionally not used as a gate.
+    # A customer can describe a real problem without using predefined terms.
 
     # Reject promotional and automated emails.
     if any(
@@ -110,9 +102,7 @@ def email_qualifies_for_support(
 
     _, parsed_sender = parseaddr(sender or "")
 
-    if parsed_sender and parsed_sender.lower().startswith(
-        ("no-reply@", "noreply@")
-    ):
+    if parsed_sender and parsed_sender.lower().startswith(("no-reply@", "noreply@")):
         if any(
             term in subject_clean
             for term in (
@@ -161,6 +151,7 @@ def persist_external_ticket(
     external_ticket_id: str | None = None,
     subject_keywords: list[str] | None = None,
     email_labels: list[str] | None = None,
+    email_delivery_metadata: dict | None = None,
 ) -> tuple[str, SupportTicket | None, str | None]:
     """Idempotently persist an external event and its ticket in one DB transaction."""
     existing_event = db.scalar(
@@ -180,12 +171,13 @@ def persist_external_ticket(
         return "duplicate", ticket, "event_already_processed"
 
     if existing_event and existing_event.outcome == "skipped":
-        # Keep non-support messages unread as requested, but do not repeatedly
-        # spend classifier tokens on the same persisted skip decision.
+        # Preserve the persisted skip decision to avoid repeated LLM calls
+        # for the same unread non-support email on every polling interval.
         return "skipped", None, "previously_classified_non_support"
 
-    # Previously skipped emails are reclassified. This allows classification
-    # policy/model improvements to recover messages without deleting audit rows.
+    # New/unprocessed emails are classified using their subject and body.
+    # unread in Gmail, so a later classifier/prompt improvement can recover a
+    # legitimate support request without deleting its audit event.
     email_classification_data = None
     if source == "email":
         classification = classify_support_email(
@@ -227,6 +219,11 @@ def persist_external_ticket(
         subject=subject.strip(),
         body=body.strip(),
         source=source,
+        source_metadata=(
+            dict(email_delivery_metadata)
+            if source == "email" and email_delivery_metadata
+            else None
+        ),
         status="possible_duplicate" if duplicate else "triaged",
         category=triage["category"],
         priority=triage["priority"],
@@ -239,6 +236,12 @@ def persist_external_ticket(
             **(
                 {"email_classification": email_classification_data}
                 if email_classification_data is not None
+                else {}
+            ),
+            # Retained for backward compatibility with existing consumers.
+            **(
+                {"email_delivery": email_delivery_metadata}
+                if source == "email" and email_delivery_metadata
                 else {}
             ),
         },
@@ -282,5 +285,6 @@ def persist_external_ticket(
     # Dispatch resolution only after the ticket and its integration event commit.
     # The workflow service is idempotent and records enqueue failures for visibility.
     from app.services.ticket_workflow_service import start_ticket_workflow
+
     start_ticket_workflow(db, ticket)
     return "created", ticket, None

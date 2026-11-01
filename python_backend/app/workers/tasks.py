@@ -171,8 +171,11 @@ def resolve_support_ticket(
                 "execution_status": "completed",
                 "celery_task_id": self.request.id,
             }
+            requires_human_review = (draft or {}).get("requires_human_review", True)
             if ticket.status not in {"possible_duplicate", "escalated", "resolved"}:
-                ticket.status = "awaiting_review"
+                ticket.status = (
+                    "awaiting_review" if requires_human_review else "auto_reply_pending"
+                )
             if workflow_run is not None:
                 trace = (draft or {}).get("execution_trace") or []
                 knowledge_events = [
@@ -201,20 +204,88 @@ def resolve_support_ticket(
                     "completed",
                     "Suggested reply generated.",
                 )
-                update_stage(
-                    workflow_run,
-                    "human_review",
-                    "awaiting_review",
-                    "Awaiting reviewer decision.",
-                )
-                update_stage(
-                    workflow_run,
-                    "outcome_recorded",
-                    "pending",
-                    "Will be recorded after review.",
-                )
-                workflow_run.status = "awaiting_review"
+                if requires_human_review:
+                    update_stage(
+                        workflow_run,
+                        "human_review",
+                        "awaiting_review",
+                        "Awaiting reviewer decision.",
+                    )
+                    update_stage(
+                        workflow_run,
+                        "outcome_recorded",
+                        "pending",
+                        "Will be recorded after review.",
+                    )
+                    workflow_run.status = "awaiting_review"
+                else:
+                    update_stage(
+                        workflow_run,
+                        "human_review",
+                        "skipped",
+                        "Ticket passed the conservative automatic-send safety gate.",
+                    )
+                    update_stage(
+                        workflow_run,
+                        "outcome_recorded",
+                        "running",
+                        "Sending the evidence-backed response.",
+                    )
+                    workflow_run.status = "running"
             db.commit()
+            if not requires_human_review:
+                from app.services.ticket_email_service import send_ticket_reply
+
+                try:
+                    send_ticket_reply(
+                        db,
+                        ticket_id=ticket_uuid,
+                        user_id=user_uuid,
+                        automatic=True,
+                    )
+                    if workflow_run is not None:
+                        workflow_run.status = "completed"
+                        workflow_run.completed_at = datetime.now(timezone.utc)
+                        update_stage(
+                            workflow_run,
+                            "outcome_recorded",
+                            "completed",
+                            "Automatic response sent successfully.",
+                        )
+                        db.commit()
+                except Exception as send_exc:
+                    logger.exception(
+                        "Automatic support reply failed for ticket %s", ticket_id
+                    )
+                    failed_ticket = db.get(SupportTicket, ticket_uuid)
+                    if failed_ticket is not None:
+                        failed_ticket.status = "awaiting_review"
+                        failed_ticket.resolution = {
+                            **(failed_ticket.resolution or {}),
+                            "requires_human_review": True,
+                            "auto_send_eligible": False,
+                            "review_status": "pending_human_review",
+                            "email_send_status": (
+                                (failed_ticket.resolution or {}).get(
+                                    "email_send_status"
+                                )
+                                or "not_sent"
+                            ),
+                            "email_send_retryable": (
+                                (failed_ticket.resolution or {}).get(
+                                    "email_send_retryable"
+                                )
+                                is True
+                            ),
+                            "email_send_error": str(send_exc)[:1000],
+                        }
+                    if workflow_run is not None:
+                        workflow_run.status = "failed"
+                        workflow_run.error_message = (
+                            "Automatic email reply could not be completed."
+                        )
+                        workflow_run.completed_at = datetime.now(timezone.utc)
+                    db.commit()
             return {"status": "completed", "ticket_id": ticket_id}
         except Exception:
             db.rollback()

@@ -1,4 +1,3 @@
-
 """Batch-oriented Composio Gmail ingestion.
 
 Run periodically with the worker CLI or Celery Beat.
@@ -9,7 +8,6 @@ Only explicitly configured support_inbound Gmail connections are polled.
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from datetime import datetime, timezone
 from email.utils import parseaddr
@@ -35,11 +33,7 @@ GMAIL_MARK_READ_FALLBACK_ACTIONS = ("GMAIL_MODIFY_MESSAGE",)
 
 
 def _tool_name(tool: Any) -> str:
-    return str(
-        getattr(tool, "name", None)
-        or getattr(tool, "slug", None)
-        or ""
-    )
+    return str(getattr(tool, "name", None) or getattr(tool, "slug", None) or "")
 
 
 def _tool_parameters(tool: Any) -> set[str]:
@@ -74,9 +68,7 @@ def _normalize_messages(
         raise RuntimeError("Unexpected Composio Gmail response format")
 
     if result.get("successful") is False:
-        raise RuntimeError(
-            f"Composio Gmail execution failed: {result.get('error')}"
-        )
+        raise RuntimeError(f"Composio Gmail execution failed: {result.get('error')}")
 
     data = result.get("data")
 
@@ -190,38 +182,19 @@ def _fetch_batch(
     elif "userId" in parameters:
         arguments["userId"] = "me"
 
-    # Restrict polling to unread inbox messages from the last 30 days.
-    query = "in:inbox is:unread newer_than:30d"
-
-    mailbox = getattr(connection, "support_mailbox", None)
-    keywords = list(getattr(mailbox, "subject_keywords", None) or [])
-
-    if keywords:
-        safe_keywords = [
-            re.sub(r"[^A-Za-z0-9@._ -]", " ", str(term)).strip()
-            for term in keywords
-        ]
-        safe_keywords = [term for term in safe_keywords if term]
-
-        if safe_keywords:
-            subject_terms = " ".join(
-                f'subject:"{term}"' for term in safe_keywords
-            )
-            query += f" {{{subject_terms}}}"
+    # Fetch all unread messages in Gmail's Primary inbox category.
+    # Support keywords are classification hints, never Gmail retrieval filters.
+    query = "in:inbox category:primary is:unread newer_than:30d"
 
     query_key = next(
-        (
-            key
-            for key in ("query", "q", "search_query")
-            if key in parameters
-        ),
+        (key for key in ("query", "q", "search_query") if key in parameters),
         None,
     )
 
     if query_key is None:
         raise RuntimeError(
             "GMAIL_FETCH_EMAILS does not expose a supported query parameter. "
-            "Refusing to fetch emails without unread/subject filtering."
+            "Refusing to fetch emails without the required unread inbox filtering."
         )
 
     arguments[query_key] = query
@@ -329,9 +302,7 @@ def _mark_gmail_message_read(
     )
 
     if isinstance(result, dict) and result.get("successful") is False:
-        raise RuntimeError(
-            f"Gmail mark-as-read failed: {result.get('error')}"
-        )
+        raise RuntimeError(f"Gmail mark-as-read failed: {result.get('error')}")
 
 
 def poll_support_mailboxes(
@@ -342,9 +313,7 @@ def poll_support_mailboxes(
 ) -> dict[str, int]:
     """Poll enabled support mailboxes and ingest emails as external tickets."""
     if batch_size < 10 or batch_size > MAX_BATCH_SIZE:
-        raise ValueError(
-            f"batch_size must be between 10 and {MAX_BATCH_SIZE}"
-        )
+        raise ValueError(f"batch_size must be between 10 and {MAX_BATCH_SIZE}")
 
     connections = db.scalars(
         select(ConnectorConnection)
@@ -401,9 +370,7 @@ def poll_support_mailboxes(
             # Traverse a bounded number of pages per poll.
             # Unread non-support messages must not permanently occupy
             # the first page.
-            for _batch_index in range(
-                max(1, max_batches_per_connection)
-            ):
+            for _batch_index in range(max(1, max_batches_per_connection)):
                 messages, next_page_token = _fetch_batch(
                     db,
                     connection,
@@ -420,9 +387,7 @@ def poll_support_mailboxes(
                         continue
 
                     connection.email_page_token = None
-                    connection.last_email_sync_at = datetime.now(
-                        timezone.utc
-                    )
+                    connection.last_email_sync_at = datetime.now(timezone.utc)
                     db.commit()
                     break
 
@@ -465,8 +430,7 @@ def poll_support_mailboxes(
                         totals["skipped"] += 1
 
                         logger.warning(
-                            "Skipping malformed Gmail message "
-                            "for connection %s",
+                            "Skipping malformed Gmail message for connection %s",
                             connection.id,
                         )
                         continue
@@ -477,8 +441,7 @@ def poll_support_mailboxes(
                             user_id=connection.user_id,
                             source="email",
                             external_id=(
-                                f"{connection.connected_account_id}:"
-                                f"{message_id}"
+                                f"{connection.connected_account_id}:{message_id}"
                             ),
                             customer_email=sender or None,
                             subject=subject,
@@ -497,6 +460,26 @@ def poll_support_mailboxes(
                                 or message.get("label_ids")
                                 or []
                             ),
+                            email_delivery_metadata={
+                                "provider": "gmail",
+                                "connector_connection_id": str(connection.id),
+                                "connected_account_id": str(
+                                    connection.connected_account_id
+                                ),
+                                "support_mailbox_id": (
+                                    str(connection.support_mailbox_id)
+                                    if connection.support_mailbox_id
+                                    else None
+                                ),
+                                "original_message_id": message_id,
+                                "thread_id": _first(message, "threadId", "thread_id")
+                                or None,
+                                "support_email": (
+                                    connection.support_mailbox.support_email
+                                    if connection.support_mailbox
+                                    else None
+                                ),
+                            },
                         )
                     except Exception:
                         db.rollback()
@@ -542,8 +525,7 @@ def poll_support_mailboxes(
                             )
 
                             logger.info(
-                                "Marked support email read: message_id=%s "
-                                "outcome=%s",
+                                "Marked support email read: message_id=%s outcome=%s",
                                 message_id,
                                 outcome,
                             )
@@ -570,9 +552,7 @@ def poll_support_mailboxes(
                 db.commit()
 
                 if not page_token:
-                    connection.last_email_sync_at = datetime.now(
-                        timezone.utc
-                    )
+                    connection.last_email_sync_at = datetime.now(timezone.utc)
                     db.commit()
                     break
 

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { authApi } from "@/lib/api/services/auth";
+import { useTicketStore } from "@/store/ticket-store";
 
 export function useLogout() {
   const router = useRouter();
@@ -16,6 +17,7 @@ export function useLogout() {
 
     try {
       await authApi.logout();
+      useTicketStore.getState().resetTicketCounts();
       router.replace("/login");
       router.refresh();
     } catch {

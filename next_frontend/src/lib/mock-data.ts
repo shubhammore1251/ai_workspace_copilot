@@ -8,16 +8,29 @@ export type TicketStatus =
   | "Awaiting review"
   | "Escalated"
   | "Resolved"
-  | "Rejected";
+  | "Rejected"
+  | "Approved for manual send"
+  | "Awaiting customer"
+  | "Possible duplicate";
 export type Priority = "Urgent" | "High" | "Medium" | "Low";
-export type Source = "Webhook" | "Email inbox";
+export type Source =
+  | "Webhook"
+  | "Email inbox"
+  | "Portal"
+  | "Slack"
+  | "Teams"
+  | "API";
 export type Category =
   | "Reporting"
   | "Billing"
   | "Data sync"
   | "Account access"
   | "Integrations"
-  | "General";
+  | "General"
+  | "Shipping"
+  | "Order"
+  | "Bug"
+  | "How-to";
 
 export interface RetrievedPassage {
   document: string;

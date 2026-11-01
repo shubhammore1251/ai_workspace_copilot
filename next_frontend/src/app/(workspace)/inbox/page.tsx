@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,10 +9,7 @@ import {
   SearchX,
   SlidersHorizontal,
 } from "lucide-react";
-
-
 import {
-  DemoBadge,
   EmptyState,
   ErrorState,
   LoadingRows,
@@ -28,126 +25,205 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { tickets } from "@/lib/mock-data";
+import { ticketsApi, type BackendTicket } from "@/lib/api/services/tickets";
+import type { Ticket } from "@/lib/mock-data";
+import { useTicketStore } from "@/store/ticket-store";
 
-const filters = {
-  status: ["Open", "Awaiting review", "Escalated", "Resolved", "Rejected"],
-  priority: ["Urgent", "High", "Medium", "Low"],
-  category: [
-    "Reporting",
-    "Billing",
-    "Data sync",
-    "Account access",
-    "Integrations",
-    "General",
+const filterOptions = {
+  status: [
+    ["open", "Open"],
+    ["triaged", "Triaged"],
+    ["awaiting_review", "Awaiting review"],
+    ["escalated", "Escalated"],
+    ["resolved", "Resolved"],
+    ["rejected", "Rejected"],
+    ["approved_for_manual_send", "Approved for manual send"],
+    ["awaiting_customer", "Awaiting customer"],
   ],
-  source: ["Webhook", "Email inbox"],
+  priority: [
+    ["urgent", "Urgent"],
+    ["high", "High"],
+    ["normal", "Normal"],
+    ["low", "Low"],
+  ],
+  category: [
+    ["reporting", "Reporting"],
+    ["billing", "Billing"],
+    ["account_access", "Account access"],
+    ["integration", "Integration"],
+    ["bug", "Bug"],
+    ["shipping", "Shipping"],
+    ["order", "Order"],
+    ["how_to", "How-to"],
+    ["other", "Other"],
+  ],
+  source: [
+    ["portal", "Portal"],
+    ["email", "Email inbox"],
+    ["slack", "Slack"],
+    ["teams", "Teams"],
+    ["api", "API"],
+    ["webhook", "Webhook"],
+  ],
 } as const;
 
-type FilterKey = keyof typeof filters;
-type FilterState = Record<FilterKey, string>;
+type FilterKey = keyof typeof filterOptions;
+type Filters = Record<FilterKey, string>;
 
-const initialFilters: FilterState = {
+const initialFilters: Filters = {
   status: "all",
   priority: "all",
   category: "all",
   source: "all",
 };
 
-const PAGE_SIZE = 5;
+function toTicket(item: BackendTicket): Ticket {
+  const statusMap: Record<string, Ticket["status"]> = {
+    open: "Open",
+    triaged: "Open",
+    waiting_for_customer: "Open",
+    awaiting_review: "Awaiting review",
+    escalated: "Escalated",
+    resolved: "Resolved",
+    rejected: "Rejected",
+    approved_for_manual_send: "Awaiting review",
+    awaiting_customer: "Awaiting customer",
+    possible_duplicate: "Open",
+  };
+  const categoryMap: Record<string, Ticket["category"]> = {
+    reporting: "Reporting",
+    billing: "Billing",
+    account_access: "Account access",
+    integration: "Integrations",
+    bug: "General",
+    shipping: "General",
+    order: "General",
+    how_to: "General",
+    other: "General",
+  };
+  const priorityMap: Record<string, Ticket["priority"]> = {
+    urgent: "Urgent",
+    high: "High",
+    normal: "Medium",
+    low: "Low",
+  };
+  const sourceMap: Record<string, Ticket["source"]> = {
+    email: "Email inbox",
+    webhook: "Webhook",
+    api: "Webhook",
+    portal: "Webhook",
+    slack: "Webhook",
+    teams: "Webhook",
+  };
+  const email = item.customer_email || "Customer email unavailable";
+  return {
+    id: item.id,
+    subject: item.subject,
+    customer: email,
+    email,
+    company: "—",
+    category: categoryMap[item.category || "other"] || "General",
+    priority: priorityMap[item.priority] || "Medium",
+    status: statusMap[item.status] || "Open",
+    source: sourceMap[item.source] || "Webhook",
+    received: new Date(item.created_at).toLocaleString(),
+    message: item.body,
+    triage: { signals: [], recommendedAction: "" },
+    history: [],
+    draft: String(item.resolution?.draft_response || ""),
+    draftStatus: item.resolution?.draft_response
+      ? "Generated"
+      : "Not generated",
+    reviewStatus: "Pending review",
+    passages: [],
+  };
+}
 
 export default function InboxPage() {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<FilterState>(initialFilters);
+  const [filter, setFilter] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(0);
-  const [view, setView] = useState<"ready" | "loading" | "error">("loading");
+  const [pageSize, setPageSize] = useState(10);
+  const [tickets, setTickets] = useState<BackendTicket[]>([]);
+  const [total, setTotal] = useState(0);
+  const awaitingReview = useTicketStore((state) => state.awaitingReview);
+  const openTickets = useTicketStore((state) => state.open);
+  const refreshTicketCounts = useTicketStore(
+    (state) => state.refreshTicketCounts,
+  );
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadTickets = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const params = {
+        limit: pageSize,
+        offset: page * pageSize,
+        ...(query.trim() ? { search: query.trim() } : {}),
+        ...(filter.status !== "all" ? { status: filter.status } : {}),
+        ...(filter.priority !== "all" ? { priority: filter.priority } : {}),
+        ...(filter.category !== "all" ? { category: filter.category } : {}),
+        ...(filter.source !== "all" ? { source: filter.source } : {}),
+      };
+
+      const result = await ticketsApi.list(params);
+      const totalTickets = result.pagination?.total;
+
+      if (totalTickets == null) {
+        throw new Error("Ticket pagination metadata is missing.");
+      }
+
+      setTickets(result.data);
+      setTotal(totalTickets);
+      await refreshTicketCounts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load tickets.");
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, query, filter, refreshTicketCounts]);
 
   useEffect(() => {
-    const timeout = window.setTimeout(() => setView("ready"), 450);
-    return () => window.clearTimeout(timeout);
-  }, []);
+    void loadTickets();
+  }, [loadTickets]);
 
-  const rows = useMemo(
-    () =>
-      tickets.filter(
-        (ticket) =>
-          (!query ||
-            `${ticket.subject} ${ticket.customer} ${ticket.company} ${ticket.id}`
-              .toLowerCase()
-              .includes(query.toLowerCase())) &&
-          (filter.status === "all" || ticket.status === filter.status) &&
-          (filter.priority === "all" || ticket.priority === filter.priority) &&
-          (filter.category === "all" || ticket.category === filter.category) &&
-          (filter.source === "all" || ticket.source === filter.source),
-      ),
-    [query, filter],
-  );
-
-  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const currentRows = rows.slice(
-    page * PAGE_SIZE,
-    page * PAGE_SIZE + PAGE_SIZE,
-  );
-
-  function updateFilter(key: FilterKey, value: string) {
-    setFilter((current) => ({ ...current, [key]: value }));
-    setPage(0);
-  }
-
-  function clearFilters() {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const clearFilters = () => {
     setQuery("");
     setFilter(initialFilters);
     setPage(0);
-  }
+  };
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
       <PageHeader
         title="Inbox"
         description="Review incoming support requests, inspect AI triage, and approve suggested replies."
-        actions={
-          <div className="flex items-center gap-2">
-            <DemoBadge />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setView("error")}
-            >
-              Preview error state
-            </Button>
-          </div>
-        }
       />
-
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-xl border bg-card p-4">
           <div className="flex items-center justify-between">
             <p className="text-sm text-muted-foreground">Total tickets</p>
             <Inbox className="h-4 w-4 text-muted-foreground" />
           </div>
-          <p className="mt-2 text-2xl font-semibold tracking-tight">
-            {tickets.length}
-          </p>
+          <p className="mt-2 text-2xl font-semibold">{total}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Across connected sources
+            Matching current filters
           </p>
         </div>
-
         <div className="rounded-xl border bg-card p-4">
           <p className="text-sm text-muted-foreground">Awaiting review</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight">
-            {tickets.filter((ticket) => ticket.status === "Awaiting review").length}
-          </p>
+          <p className="mt-2 text-2xl font-semibold">{awaitingReview}</p>
           <p className="mt-1 text-xs text-muted-foreground">
             Suggested replies need approval
           </p>
         </div>
-
         <div className="rounded-xl border bg-card p-4">
           <p className="text-sm text-muted-foreground">Open tickets</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight">
-            {tickets.filter((ticket) => ticket.status === "Open").length}
-          </p>
+          <p className="mt-2 text-2xl font-semibold">{openTickets}</p>
           <p className="mt-1 text-xs text-muted-foreground">
             Requiring attention
           </p>
@@ -164,31 +240,31 @@ export default function InboxPage() {
               </p>
             </div>
             <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              Filters
+              <SlidersHorizontal className="h-3.5 w-3.5" /> Filters
             </div>
           </div>
-
           <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_repeat(4,minmax(130px,150px))]">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
+                onChange={(e) => {
+                  setQuery(e.target.value);
                   setPage(0);
                 }}
                 placeholder="Search subject, customer, or ID"
                 aria-label="Search tickets"
-                className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/10"
+                className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/10"
               />
             </div>
-
-            {(Object.keys(filters) as FilterKey[]).map((key) => (
+            {(Object.keys(filterOptions) as FilterKey[]).map((key) => (
               <Select
                 key={key}
                 value={filter[key]}
-                onValueChange={(value) => updateFilter(key, value)}
+                onValueChange={(value) => {
+                  setFilter((current) => ({ ...current, [key]: value }));
+                  setPage(0);
+                }}
               >
                 <SelectTrigger
                   aria-label={`Filter by ${key}`}
@@ -207,9 +283,9 @@ export default function InboxPage() {
                           ? "statuses"
                           : "sources"}
                   </SelectItem>
-                  {filters[key].map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {option}
+                  {filterOptions[key].map(([value, label]) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -217,58 +293,67 @@ export default function InboxPage() {
             ))}
           </div>
         </div>
-
         <div className="overflow-hidden rounded-lg border">
-          {view === "loading" ? (
+          {loading ? (
             <div className="p-4">
               <LoadingRows />
             </div>
-          ) : view === "error" ? (
+          ) : error ? (
             <div className="p-4">
-              <ErrorState
-                message="Couldn't load tickets. The ticket service did not respond."
-                onRetry={() => {
-                  setView("loading");
-                  window.setTimeout(() => setView("ready"), 450);
-                }}
-              />
+              <ErrorState message={error} onRetry={() => void loadTickets()} />
             </div>
-          ) : currentRows.length === 0 ? (
+          ) : tickets.length === 0 ? (
             <div className="p-8">
               <EmptyState
                 icon={<SearchX className="h-5 w-5" />}
                 title="No tickets match your filters"
                 description="Try another search term or clear your filters."
                 action={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={clearFilters}
-                  >
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
                     Clear filters
                   </Button>
                 }
               />
             </div>
           ) : (
-            <TicketTable tickets={currentRows} />
+            <TicketTable tickets={tickets.map(toTicket)} />
           )}
         </div>
-
-        {view === "ready" && currentRows.length > 0 && (
+        {!loading && !error && total > 0 && (
           <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">
               Showing{" "}
               <span className="font-medium text-foreground">
-                {page * PAGE_SIZE + 1}–
-                {Math.min((page + 1) * PAGE_SIZE, rows.length)}
+                {page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)}
               </span>{" "}
-              of{" "}
-              <span className="font-medium text-foreground">{rows.length}</span>{" "}
+              of <span className="font-medium text-foreground">{total}</span>{" "}
               tickets
             </p>
-
             <div className="flex items-center justify-between gap-3 sm:justify-end">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Rows</span>
+                <Select
+                  value={String(pageSize)}
+                  onValueChange={(value) => {
+                    setPageSize(Number(value));
+                    setPage(0);
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="Rows per page"
+                    className="h-8 w-[76px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[2, 5, 10, 20, 50].map((size) => (
+                      <SelectItem key={size} value={String(size)}>
+                        {size}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <span className="text-xs text-muted-foreground">
                 Page {page + 1} of {totalPages}
               </span>
@@ -279,7 +364,7 @@ export default function InboxPage() {
                   className="h-8 w-8"
                   aria-label="Previous page"
                   disabled={page === 0}
-                  onClick={() => setPage((current) => current - 1)}
+                  onClick={() => setPage((v) => v - 1)}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
@@ -289,7 +374,7 @@ export default function InboxPage() {
                   className="h-8 w-8"
                   aria-label="Next page"
                   disabled={page >= totalPages - 1}
-                  onClick={() => setPage((current) => current + 1)}
+                  onClick={() => setPage((v) => v + 1)}
                 >
                   <ChevronRight className="h-4 w-4" />
                 </Button>

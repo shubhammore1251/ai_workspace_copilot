@@ -1,4 +1,3 @@
-
 """User-scoped, purpose-aware Composio tool discovery and execution."""
 
 from __future__ import annotations
@@ -28,18 +27,12 @@ def get_connected_providers(db: Session, user_id: uuid.UUID) -> list[str]:
     ).all()
 
     return list(
-        dict.fromkeys(
-            row.provider for row in rows if row.provider in PROVIDERS
-        )
+        dict.fromkeys(row.provider for row in rows if row.provider in PROVIDERS)
     )
 
 
 def _tool_name(tool: Any) -> str:
-    return str(
-        getattr(tool, "name", None)
-        or getattr(tool, "slug", None)
-        or ""
-    )
+    return str(getattr(tool, "name", None) or getattr(tool, "slug", None) or "")
 
 
 def _connections_for_action(
@@ -56,9 +49,7 @@ def _connections_for_action(
         ConnectorConnection.connected_account_id.is_not(None),
     )
 
-    rows = db.scalars(
-        query.order_by(ConnectorConnection.created_at.asc())
-    ).all()
+    rows = db.scalars(query.order_by(ConnectorConnection.created_at.asc())).all()
 
     general = [row for row in rows if row.purpose == "general"]
 
@@ -68,9 +59,7 @@ def _connections_for_action(
     if access in {"write", "destructive", "permission"}:
         return general
 
-    preferred = [
-        row for row in rows if row.purpose == "support_inbound"
-    ]
+    preferred = [row for row in rows if row.purpose == "support_inbound"]
     return preferred or general
 
 
@@ -139,15 +128,16 @@ def execute_composio_tool_for_connection(
             "The tool's access classification does not match the expected policy."
         )
 
-    # The Gmail support_inbound connection must never perform mutations.
+    # Generic connector/tool execution keeps support_inbound read-only.
+    # Customer replies are the sole exception and are handled by the dedicated
+    # ticket_email_service, which permits only a thread reply after ticket approval
+    # (or the deterministic automatic-send safety gate).
     if (
         persisted_connection.provider == "gmail"
         and persisted_connection.purpose == "support_inbound"
         and actual_access != "read"
     ):
-        raise PermissionError(
-            "The support inbound Gmail connection is read-only."
-        )
+        raise PermissionError("The support inbound Gmail connection is read-only.")
 
     client = get_composio_client()
 
@@ -325,9 +315,7 @@ def discover_composio_tools(
         name = _tool_name(tool)
         name_counts[name] = name_counts.get(name, 0) + 1
 
-    ambiguous = {
-        name for name, count in name_counts.items() if count > 1
-    }
+    ambiguous = {name for name, count in name_counts.items() if count > 1}
 
     if ambiguous:
         logger.warning(
@@ -336,9 +324,7 @@ def discover_composio_tools(
             sorted(ambiguous),
         )
 
-    return [
-        tool for tool in result if _tool_name(tool) not in ambiguous
-    ]
+    return [tool for tool in result if _tool_name(tool) not in ambiguous]
 
 
 def _provider_for_tool(tool_name: str) -> str | None:

@@ -31,6 +31,7 @@ ConnectionStatus = Literal[
 class ConnectorInfo(BaseModel):
     provider: Provider
     name: str
+    logo_url: str
     toolkit_slug: str
     configured: bool
 

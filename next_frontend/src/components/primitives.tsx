@@ -48,20 +48,26 @@ export const statusTone: Record<TicketStatus, Tone> = {
   Escalated: "ai",
   Resolved: "success",
   Rejected: "danger",
+  "Approved for manual send": "success",
+  "Awaiting customer": "info",
+  "Possible duplicate": "warning",
 };
-export const priorityTone: Record<Priority, Tone> = {
-  Urgent: "danger",
-  High: "warning",
-  Medium: "info",
-  Low: "neutral",
+
+const priorityClasses: Record<Priority, string> = {
+  Urgent: "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300",
+  High: "bg-orange-100 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300",
+  Medium:
+    "bg-yellow-100 text-yellow-800 dark:bg-yellow-950/40 dark:text-yellow-300",
+  Low: "bg-orange-50 text-orange-700 dark:bg-orange-950/25 dark:text-orange-300",
 };
 
 export function StatusBadge({ status }: { status: TicketStatus }) {
   return <Pill tone={statusTone[status]}>{status}</Pill>;
 }
+
 export function PriorityBadge({ priority }: { priority: Priority }) {
   return (
-    <Pill tone={priorityTone[priority]}>
+    <Pill className={priorityClasses[priority]}>
       <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {priority}
     </Pill>

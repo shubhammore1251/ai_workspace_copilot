@@ -406,22 +406,61 @@ def _human_review_gate(state: ResolutionState) -> dict[str, Any]:
         }
         for e in state.get("evidence", [])
     ]
+    ticket = state["ticket"]
+    triage = state.get("triage") or {}
+    sensitive_terms = (
+        "payment", "refund", "money deducted", "charged", "billing",
+        "transaction", "bank", "fraud", "missing order", "not delivered",
+        "damaged", "wrong item", "cancel",
+    )
+    ticket_text = f"{ticket.get('subject', '')} {ticket.get('body', '')}".lower()
+    confidence = triage.get("confidence")
+    company_knowledge_evidence = any(
+        any(
+            marker in str(item.get("source", "")).lower()
+            for marker in ("policy", "support", "faq", "help", "knowledge", "guide")
+        )
+        for item in evidence
+    )
+    auto_send_eligible = bool(
+        ticket.get("source") == "email"
+        and ticket.get("customer_email")
+        and str(triage.get("category", ticket.get("category", ""))).lower() == "how_to"
+        and str(triage.get("priority", ticket.get("priority", ""))).lower() in {"low", "normal"}
+        and isinstance(confidence, (int, float))
+        and confidence >= 0.85
+        and not (triage.get("missing_information") or [])
+        and not state.get("duplicate_of")
+        and bool(evidence)
+        and company_knowledge_evidence
+        and state.get("draft_status") == "generated"
+        and not any(term in ticket_text for term in sensitive_terms)
+    )
+    requires_human_review = not auto_send_eligible
     resolution = {
-        "ticket_id": str(state["ticket"].get("id", "")),
+        "ticket_id": str(ticket.get("id", "")),
         "draft_response": state.get("draft_response"),
         "draft_status": state.get("draft_status", "not_generated"),
         "recommended_action": state.get("recommended_action", "draft_response"),
-        "action_reason": state.get("action_reason", ""),
+        "action_reason": (
+            "Low-risk, high-confidence question answered using company knowledge; eligible for automatic email reply."
+            if auto_send_eligible else state.get("action_reason", "")
+        ),
         "evidence": evidence,
-        "evidence_note": "Evidence is retrieved from active, completed documents owned by the current user. Verify sources before sending."
+        "evidence_note": "Evidence is retrieved from active, completed documents owned by the current user."
         if evidence
         else "No relevant workspace evidence was retrieved; verify product-specific claims before sending.",
         "customer_history": state.get("customer_history") or {},
         "duplicate_of": state.get("duplicate_of"),
-        "review_status": "pending_human_review",
-        "requires_human_review": True,
+        "review_status": "pending_human_review" if requires_human_review else "automatic_send_pending",
+        "requires_human_review": requires_human_review,
+        "auto_send_eligible": auto_send_eligible,
         "external_action_executed": False,
-        "safety_note": "This draft has not been sent. Human approval is required before any customer-facing action.",
+        "safety_note": (
+            "This draft passed the conservative automatic-send gate and will be sent through the original support mailbox."
+            if auto_send_eligible else
+            "This draft has not been sent. Human approval is required before any customer-facing action."
+        ),
         "tool_result": state.get("tool_result"),
         "error": state.get("draft_error"),
     }

@@ -93,7 +93,7 @@ def test_fetch_builds_only_supported_arguments(monkeypatch):
     assert next_token == "next"
     assert fake_tools.execution["arguments"] == {
         "user_id": "me",
-        "query": "in:inbox is:unread newer_than:30d",
+        "query": "in:inbox category:primary is:unread newer_than:30d",
         "max_results": 20,
         "page_token": "previous",
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -12,124 +12,285 @@ import {
   ShieldCheck,
   ThumbsDown,
   TriangleAlert,
+  RefreshCw,
+  Send,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
-
-import { tickets } from "@/lib/mock-data";
 import {
   Panel,
   Pill,
   PriorityBadge,
-  PrototypeNote,
   StatusBadge,
 } from "@/components/primitives";
-import { SourceList } from "@/components/SourceCitations";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { ticketsApi, type BackendTicket } from "@/lib/api/services/tickets";
+import type { Priority, TicketStatus } from "@/lib/mock-data";
+import { useTicketStore } from "@/store/ticket-store";
+
+function label(value: string | null | undefined) {
+  if (!value) return "—";
+  return value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 export default function TicketDetailPage() {
   const params = useParams<{ ticketId: string }>();
-  const ticket = tickets.find((item) => item.id === params.ticketId);
+  const ticketId = params.ticketId;
+  const [ticket, setTicket] = useState<BackendTicket | null>(null);
+  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [activeAction, setActiveAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refreshTicketCounts = useTicketStore(
+    (state) => state.refreshTicketCounts,
+  );
 
-  if (!ticket) {
+  const loadTicket = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await ticketsApi.detail(ticketId);
+      setTicket(result);
+      setDraft(String(result.resolution?.draft_response || ""));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to load this ticket.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [ticketId]);
+
+  useEffect(() => {
+    void loadTicket();
+  }, [loadTicket]);
+  useEffect(() => {
+    const executionStatus = String(ticket?.resolution?.execution_status || "");
+    if (!["queued", "running"].includes(executionStatus)) return;
+    const timer = window.setInterval(() => {
+      void loadTicket();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [ticket?.resolution?.execution_status, loadTicket]);
+
+  const perform = async (
+    decision: "approve" | "edit" | "reject" | "escalate" | "resolve",
+    successMessage: string,
+  ) => {
+    if (!ticket) return;
+    setSaving(true);
+    setActiveAction(decision);
+    setActionError(null);
+    try {
+      const updated = await ticketsApi.review(
+        ticket.id,
+        decision,
+        decision === "edit" ? draft : undefined,
+      );
+      setTicket(updated);
+      await refreshTicketCounts(true);
+      setDraft(String(updated.resolution?.draft_response || draft));
+      setEditing(false);
+      if (decision === "approve") {
+        const sendStatus = String(updated.resolution?.email_send_status || "");
+        if (sendStatus === "sent") {
+          toast.success("Response approved and sent to the customer.");
+        } else {
+          toast.error(
+            String(
+              updated.resolution?.email_send_error ||
+                "Approval was recorded, but the email was not confirmed as sent.",
+            ),
+          );
+        }
+      } else {
+        toast.success(successMessage);
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "The ticket action failed.";
+      setActionError(message);
+      toast.error(message);
+      // The approval decision may have been committed even when delivery
+      // failed. Refresh to show the durable approval and email-send state.
+      try {
+        const refreshed = await ticketsApi.detail(ticket.id);
+        setTicket(refreshed);
+        await refreshTicketCounts(true);
+        setDraft(String(refreshed.resolution?.draft_response || ""));
+      } catch {
+        // Keep the original delivery error visible if refresh also fails.
+      }
+    } finally {
+      setSaving(false);
+      setActiveAction(null);
+    }
+  };
+
+  const retrySend = async () => {
+    if (!ticket) return;
+    setSaving(true);
+    setActiveAction("send");
+    setActionError(null);
+    try {
+      const updated = await ticketsApi.send(ticket.id);
+      setTicket(updated);
+      await refreshTicketCounts(true);
+      toast.success("Response sent to the customer.");
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "The response could not be sent.";
+      setActionError(message);
+      try {
+        const refreshed = await ticketsApi.detail(ticket.id);
+        setTicket(refreshed);
+        await refreshTicketCounts(true);
+      } catch {
+        // Preserve the send error; a later refresh can reconcile ticket state.
+      }
+      toast.error(message);
+    } finally {
+      setSaving(false);
+      setActiveAction(null);
+    }
+  };
+
+  const generateDraft = async () => {
+    if (!ticket) return;
+    setSaving(true);
+    try {
+      const updated = await ticketsApi.resolve(ticket.id);
+      setTicket(updated);
+      await refreshTicketCounts(true);
+      toast.success("Draft generation queued", {
+        description:
+          "The background worker will update this ticket when it finishes.",
+      });
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Could not queue draft generation.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading)
+    return (
+      <div className="p-8 text-sm text-muted-foreground">Loading ticket…</div>
+    );
+  if (error || !ticket)
     return (
       <div className="mx-auto flex min-h-[60vh] max-w-lg flex-col items-center justify-center text-center">
-        <div className="grid h-12 w-12 place-items-center rounded-xl border bg-muted/30 text-muted-foreground">
-          <AlertOctagon className="h-5 w-5" />
-        </div>
-        <h1 className="mt-4 text-lg font-semibold">Ticket not found</h1>
+        <AlertOctagon className="h-8 w-8 text-muted-foreground" />
+        <h1 className="mt-4 text-lg font-semibold">
+          {error ? "Unable to load ticket" : "Ticket not found"}
+        </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          This ticket may have been removed or the ID is incorrect.
+          {error || "This ticket may have been removed or the ID is incorrect."}
         </p>
-        <Button asChild variant="outline" className="mt-5">
-          <Link href="/inbox">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to inbox
-          </Link>
-        </Button>
+        <div className="mt-5 flex gap-2">
+          <Button variant="outline" onClick={() => void loadTicket()}>
+            <RefreshCw className="mr-2 h-4 w-4" />
+            Retry
+          </Button>
+          <Button asChild variant="outline">
+            <Link href="/inbox">
+              <ArrowLeft className="mr-2 h-4 w-4" />
+              Back to inbox
+            </Link>
+          </Button>
+        </div>
       </div>
     );
-  }
 
-  return <TicketReview ticket={ticket} />;
-}
-
-type Ticket = (typeof tickets)[number];
-
-function TicketReview({ ticket }: { ticket: Ticket }) {
-  const [draft, setDraft] = useState(ticket.draft);
-  const [editing, setEditing] = useState(false);
-  const [review, setReview] = useState<string>(ticket.reviewStatus);
-  const [status, setStatus] = useState(ticket.status);
-
-  const edited = draft !== ticket.draft;
-
-  const fallbackDraft =
-    "Hi there,\n\nThanks for reaching out. We're looking into this and will follow up shortly with next steps.\n\nBest,\nMaya";
-
-  function decide(
-    label: string,
-    nextStatus: typeof status,
-    message: string,
-  ) {
-    setReview(label);
-    setStatus(nextStatus);
-    setEditing(false);
-
-    toast.success(message, {
-      description:
-        "Demo only — this decision is held in the page and is not saved to a backend.",
-    });
-  }
+  const triage = ticket.triage || {};
+  const resolution = ticket.resolution || {};
+  const confidence =
+    typeof triage.confidence === "number" ? triage.confidence : null;
+  const signals = Array.isArray(triage.signals)
+    ? triage.signals.filter((x): x is string => typeof x === "string")
+    : [];
+  const recommendedAction = String(
+    triage.recommended_action ||
+      triage.recommendedAction ||
+      "No recommendation available.",
+  );
+  const reviewStatus = String(resolution.review_status || "pending_review");
+  const executionStatus = String(resolution.execution_status || "");
+  const draftAvailable = Boolean(draft.trim());
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
       <div className="space-y-4">
         <Link
           href="/inbox"
-          className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" />
           Back to inbox
         </Link>
-
         <div className="flex flex-col gap-4 border-b pb-5 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
             <p className="text-xs font-medium text-muted-foreground">
-              {ticket.id} <span className="mx-1.5">·</span>
-              {ticket.source} <span className="mx-1.5">·</span>
-              Received {ticket.received}
+              {ticket.id} · {label(ticket.source)} · Received{" "}
+              {new Date(ticket.created_at).toLocaleString()}
             </p>
-
             <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
               {ticket.subject}
             </h1>
-
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <StatusBadge status={status} />
-              <PriorityBadge priority={ticket.priority} />
-              <Pill>{ticket.category}</Pill>
+              <StatusBadge
+                status={
+                  (ticket.status === "resolved"
+                    ? "Resolved"
+                    : ticket.status === "escalated"
+                      ? "Escalated"
+                      : ticket.status === "rejected"
+                        ? "Rejected"
+                        : ticket.status === "awaiting_review"
+                          ? "Awaiting review"
+                          : ticket.status === "approved_for_manual_send"
+                            ? "Approved for manual send"
+                            : ticket.status === "awaiting_customer"
+                              ? "Awaiting customer"
+                              : ticket.status === "possible_duplicate"
+                                ? "Possible duplicate"
+                                : "Open") as TicketStatus
+                }
+              />
+              <PriorityBadge
+                priority={
+                  (ticket.priority === "normal"
+                    ? "Medium"
+                    : label(ticket.priority)) as Priority
+                }
+              />
+              <Pill>{label(ticket.category)}</Pill>
             </div>
           </div>
-
           <div className="flex shrink-0 flex-wrap gap-2">
             <Button
               variant="outline"
               size="sm"
-              onClick={() =>
-                decide("Escalated", "Escalated", "Ticket escalated")
-              }
+              disabled={saving || ticket.status === "escalated"}
+              onClick={() => void perform("escalate", "Ticket escalated")}
             >
               <AlertOctagon className="mr-2 h-4 w-4" />
               Escalate
             </Button>
-
             <Button
               size="sm"
+              disabled={saving || ticket.status === "resolved"}
               onClick={() =>
-                decide(review, "Resolved", "Marked as resolved")
+                void perform("resolve", "Ticket marked as resolved")
               }
-              disabled={status === "Resolved"}
             >
               <CheckCheck className="mr-2 h-4 w-4" />
               Mark resolved
@@ -145,22 +306,15 @@ function TicketReview({ ticket }: { ticket: Ticket }) {
             description="Original message received from the customer."
           >
             <div className="flex gap-3">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full border bg-muted/40 text-sm font-semibold text-foreground">
-                {ticket.customer
-                  .split(" ")
-                  .map((part) => part[0])
-                  .join("")}
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full border bg-muted/40 text-sm font-semibold">
+                {(ticket.customer_email || "C").slice(0, 2).toUpperCase()}
               </div>
-
               <div className="min-w-0 flex-1">
-                <p className="break-words text-sm font-semibold">
-                  {ticket.customer}
-                </p>
-                <p className="mt-0.5 break-all text-xs text-muted-foreground">
-                  {ticket.email}
+                <p className="break-all text-sm font-semibold">
+                  {ticket.customer_email || "Customer email unavailable"}
                 </p>
                 <div className="mt-4 whitespace-pre-line text-sm leading-7 text-foreground/90">
-                  {ticket.message}
+                  {ticket.body}
                 </div>
               </div>
             </div>
@@ -168,132 +322,174 @@ function TicketReview({ ticket }: { ticket: Ticket }) {
 
           <Panel
             title="Suggested response"
-            description="AI-generated draft based on the retrieved knowledge. Review it before taking any customer-facing action."
+            description="Review the generated draft before taking any customer-facing action."
             action={
               <div className="flex flex-wrap gap-1.5">
+                <Pill tone={draftAvailable ? "ai" : "neutral"}>
+                  Draft:{" "}
+                  {draftAvailable
+                    ? "Available"
+                    : executionStatus || "Not generated"}
+                </Pill>
                 <Pill
                   tone={
-                    ticket.draftStatus === "Generated"
-                      ? "ai"
-                      : ticket.draftStatus === "Fallback"
-                        ? "warning"
-                        : "neutral"
+                    reviewStatus.includes("approved") ? "success" : "warning"
                   }
                 >
-                  Draft: {ticket.draftStatus}
+                  {label(reviewStatus)}
                 </Pill>
-
-                <Pill
-                  tone={
-                    review === "Approved for manual send"
-                      ? "success"
-                      : review === "Rejected"
-                        ? "danger"
-                        : review === "Escalated"
-                          ? "ai"
-                          : "warning"
-                  }
-                >
-                  {review}
-                  {edited ? " · edited" : ""}
-                </Pill>
+                {typeof resolution.email_send_status === "string" &&
+                  resolution.email_send_status !== "not_sent" && (
+                    <Pill
+                      tone={
+                        resolution.email_send_status === "sent"
+                          ? "success"
+                          : resolution.email_send_status === "failed" ||
+                              resolution.email_send_status === "unknown"
+                            ? "danger"
+                            : "warning"
+                      }
+                    >
+                      Email: {label(resolution.email_send_status)}
+                    </Pill>
+                  )}
               </div>
             }
           >
-            {ticket.draftStatus === "Not generated" && !editing ? (
+            {draftAvailable ? (
+              <Textarea
+                aria-label="Suggested reply"
+                value={draft}
+                readOnly={!editing}
+                onChange={(e) => setDraft(e.target.value)}
+                className={`min-h-64 resize-y text-sm leading-7 ${editing ? "bg-background" : "border-transparent bg-muted/30 focus-visible:ring-0"}`}
+              />
+            ) : (
               <div className="rounded-xl border border-dashed bg-muted/10 px-5 py-8 text-center">
-                <div className="mx-auto grid h-10 w-10 place-items-center rounded-xl border bg-background text-muted-foreground">
-                  <Info className="h-4 w-4" />
-                </div>
+                <Info className="mx-auto h-5 w-5 text-muted-foreground" />
                 <p className="mt-3 text-sm font-medium">
-                  No suggested response available
+                  No suggested response available yet
                 </p>
-                <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
-                  No supporting evidence was available to generate a response.
-                  You can write a reply manually.
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Generate a draft using the support-resolution workflow.
                 </p>
+                {executionStatus === "failed" && (
+                  <p className="mt-2 text-xs text-destructive">
+                    {String(
+                      resolution.execution_error || "Draft generation failed.",
+                    )}
+                  </p>
+                )}
                 <Button
                   size="sm"
-                  variant="outline"
                   className="mt-4"
-                  onClick={() => setEditing(true)}
+                  onClick={() => void generateDraft()}
+                  disabled={
+                    saving || ["queued", "running"].includes(executionStatus)
+                  }
                 >
-                  <PenLine className="mr-2 h-4 w-4" />
-                  Write reply manually
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  {executionStatus === "queued" || executionStatus === "running"
+                    ? "Generating…"
+                    : "Generate response"}
                 </Button>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {ticket.draftStatus === "Fallback" && (
-                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2.5 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
-                    <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    A safe fallback reply is shown because no relevant evidence
-                    was retrieved. Review it carefully before approval.
-                  </div>
-                )}
-
-                <Textarea
-                  aria-label="Suggested reply"
-                  value={
-                    draft ||
-                    (ticket.draftStatus === "Fallback" ? fallbackDraft : "")
+            )}
+            {draftAvailable && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  onClick={() => void perform("approve", "Approved and sent")}
+                  disabled={
+                    saving ||
+                    editing ||
+                    ticket.status === "approved_for_manual_send" ||
+                    resolution.email_send_status === "sent"
                   }
-                  readOnly={!editing}
-                  onChange={(event) => setDraft(event.target.value)}
-                  className={`min-h-64 resize-y text-sm leading-7 ${
+                >
+                  {activeAction === "approve" ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="mr-2 h-4 w-4" />
+                  )}
+                  {activeAction === "approve"
+                    ? "Sending..."
+                    : resolution.email_send_status === "sent"
+                      ? "Sent"
+                      : ticket.status === "approved_for_manual_send"
+                        ? "Approved"
+                        : "Approve & Send"}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() =>
                     editing
-                      ? "bg-background"
-                      : "border-transparent bg-muted/30 focus-visible:ring-0"
-                  }`}
-                />
+                      ? void perform("edit", "Draft changes saved")
+                      : setEditing(true)
+                  }
+                  disabled={saving}
+                >
+                  <PenLine className="mr-2 h-4 w-4" />
+                  {editing ? "Save changes" : "Edit reply"}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    void perform(
+                      "reject",
+                      "Draft rejected; replacement draft queued",
+                    )
+                  }
+                  disabled={saving}
+                >
+                  <ThumbsDown className="mr-2 h-4 w-4" />
+                  Reject
+                </Button>
+                {resolution.email_send_status === "failed" &&
+                  resolution.email_send_retryable === true && (
+                    <Button
+                      variant="outline"
+                      onClick={() => void retrySend()}
+                      disabled={saving}
+                    >
+                      {activeAction === "send" ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                      )}
+                      {activeAction === "send" ? "Sending..." : "Retry sending"}
+                    </Button>
+                  )}
               </div>
             )}
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              <Button
-                onClick={() =>
-                  decide(
-                    "Approved for manual send",
-                    status === "Resolved" ? "Resolved" : "Awaiting review",
-                    "Approved for manual send",
-                  )
-                }
+            {actionError && (
+              <p
+                role="alert"
+                className="mt-3 rounded-lg border border-destructive/30 bg-danger-soft p-3 text-xs text-danger"
               >
-                <ShieldCheck className="mr-2 h-4 w-4" />
-                Approve for manual send
-              </Button>
-
-              <Button
-                variant="outline"
-                onClick={() => setEditing((current) => !current)}
-              >
-                <PenLine className="mr-2 h-4 w-4" />
-                {editing ? "Done editing" : "Edit reply"}
-              </Button>
-
-              <Button
-                variant="outline"
-                onClick={() =>
-                  decide("Rejected", "Rejected", "Draft rejected")
-                }
-              >
-                <ThumbsDown className="mr-2 h-4 w-4" />
-                Reject
-              </Button>
-            </div>
-
+                {actionError}
+              </p>
+            )}
+            {typeof resolution.email_send_error === "string" &&
+              resolution.email_send_error && (
+                <p className="mt-3 rounded-lg border border-destructive/30 bg-danger-soft p-3 text-xs text-danger">
+                  {resolution.email_send_error}
+                </p>
+              )}
             <div className="mt-4 flex items-start gap-2 border-t pt-3 text-xs leading-relaxed text-muted-foreground">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Approval records your decision only. It does not send an email.
-              Sending the response remains a separate, manual step.
+              Approving sends the reviewed response through the original support
+              mailbox. If delivery cannot be confirmed, check the mailbox before
+              retrying.
             </div>
           </Panel>
 
           <Panel
             title="Retrieved knowledge"
-            description="Knowledge-base passages supplied as evidence for this ticket."
+            description="Evidence passages are not included in the current ticket detail API."
           >
-            <SourceList sources={ticket.passages} />
+            <p className="text-sm text-muted-foreground">
+              No passage data is available from this endpoint.
+            </p>
           </Panel>
         </div>
 
@@ -305,74 +501,97 @@ function TicketReview({ ticket }: { ticket: Ticket }) {
             <dl className="grid grid-cols-2 gap-x-3 gap-y-4 text-sm">
               <div>
                 <dt className="text-xs text-muted-foreground">Category</dt>
-                <dd className="mt-1 font-medium">{ticket.category}</dd>
+                <dd className="mt-1 font-medium">{label(ticket.category)}</dd>
               </div>
-
               <div>
                 <dt className="text-xs text-muted-foreground">Priority</dt>
                 <dd className="mt-1">
-                  <PriorityBadge priority={ticket.priority} />
+                  <PriorityBadge
+                    priority={
+                      (ticket.priority === "normal"
+                        ? "Medium"
+                        : label(ticket.priority)) as Priority
+                    }
+                  />
                 </dd>
               </div>
-
-              {ticket.triage.confidence !== undefined && (
+              {confidence !== null && (
                 <div className="col-span-2">
                   <dt className="flex justify-between text-xs text-muted-foreground">
                     <span>Triage confidence</span>
                     <span className="font-medium text-foreground">
-                      {Math.round(ticket.triage.confidence * 100)}%
+                      {Math.round(confidence * 100)}%
                     </span>
                   </dt>
                   <dd className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
                     <span
-                      className="block h-full rounded-full bg-primary transition-all"
+                      className="block h-full rounded-full bg-primary"
                       style={{
-                        width: `${ticket.triage.confidence * 100}%`,
+                        width: `${Math.max(0, Math.min(100, confidence * 100))}%`,
                       }}
                     />
                   </dd>
                 </div>
               )}
             </dl>
-
             <div className="mt-5 border-t pt-4">
               <p className="text-xs font-medium text-muted-foreground">
                 Detected signals
               </p>
-              <ul className="mt-2 flex flex-wrap gap-1.5">
-                {ticket.triage.signals.map((signal) => (
-                  <li key={signal}>
-                    <Pill tone="info">{signal}</Pill>
-                  </li>
-                ))}
-              </ul>
+              {signals.length ? (
+                <ul className="mt-2 flex flex-wrap gap-1.5">
+                  {signals.map((signal) => (
+                    <li key={signal}>
+                      <Pill tone="info">{label(signal)}</Pill>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  No signals recorded.
+                </p>
+              )}
             </div>
-
             <div className="mt-5">
               <p className="text-xs font-medium text-muted-foreground">
                 Recommended action
               </p>
               <p className="mt-2 rounded-lg border bg-muted/20 p-3 text-sm leading-relaxed">
-                {ticket.triage.recommendedAction}
+                {label(recommendedAction)}
               </p>
             </div>
+            {Array.isArray(triage.missing_information) &&
+              triage.missing_information.length > 0 && (
+                <div className="mt-4">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Missing information
+                  </p>
+                  <p className="mt-2 text-sm">
+                    {triage.missing_information
+                      .map(String)
+                      .map(label)
+                      .join(", ")}
+                  </p>
+                </div>
+              )}
           </Panel>
-
           <Panel title="Ticket details">
             <dl className="space-y-3 text-sm">
-              {[
-                ["Customer", ticket.customer],
-                ["Company", ticket.company],
-                ["Email", ticket.email],
-                ["Source", ticket.source],
-                ["Received", ticket.received],
-                ["Ticket ID", ticket.id],
-              ].map(([label, value]) => (
+              {(
+                [
+                  ["Customer", ticket.customer_email || "—"],
+                  ["Source", label(ticket.source)],
+                  ["Received", new Date(ticket.created_at).toLocaleString()],
+                  ["Updated", new Date(ticket.updated_at).toLocaleString()],
+                  ["Ticket ID", ticket.id],
+                  ["Duplicate of", ticket.duplicate_of || "—"],
+                ] as const
+              ).map(([name, value]) => (
                 <div
-                  key={label}
+                  key={name}
                   className="flex items-start justify-between gap-4"
                 >
-                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dt className="shrink-0 text-muted-foreground">{name}</dt>
                   <dd className="min-w-0 break-all text-right font-medium">
                     {value}
                   </dd>
@@ -380,37 +599,44 @@ function TicketReview({ ticket }: { ticket: Ticket }) {
               ))}
             </dl>
           </Panel>
-
           <Panel
             title="Customer history"
-            description="Previous support interactions."
+            description="Summary calculated during ticket triage."
           >
-            {ticket.history.length > 0 ? (
-              <ul className="space-y-3">
-                {ticket.history.map((item) => (
-                  <li
-                    key={item.subject}
-                    className="flex items-start justify-between gap-3 text-sm"
-                  >
-                    <span className="min-w-0 leading-relaxed">
-                      {item.subject}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {item.date}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+            {triage.customer_history &&
+            typeof triage.customer_history === "object" ? (
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Previous tickets</dt>
+                  <dd className="font-medium">
+                    {String(
+                      (triage.customer_history as Record<string, unknown>)
+                        .tickets_seen ?? "—",
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Open tickets</dt>
+                  <dd className="font-medium">
+                    {String(
+                      (triage.customer_history as Record<string, unknown>)
+                        .open_tickets ?? "—",
+                    )}
+                  </dd>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {String(
+                    (triage.customer_history as Record<string, unknown>)
+                      .use_policy || "",
+                  )}
+                </p>
+              </dl>
             ) : (
               <p className="text-sm text-muted-foreground">
-                No previous tickets from this customer.
+                No customer-history summary is available.
               </p>
             )}
           </Panel>
-
-          <PrototypeNote>
-            Actions on this page update local state only and are not persisted.
-          </PrototypeNote>
         </aside>
       </div>
     </div>

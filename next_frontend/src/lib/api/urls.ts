@@ -36,10 +36,12 @@ export const API_URLS = {
   },
   tickets: {
     list: "/tickets",
+    summary: "/tickets/summary",
     create: "/tickets",
     detail: (ticketId: string) => `/tickets/${id(ticketId)}`,
     resolve: (ticketId: string) => `/tickets/${id(ticketId)}/resolve`,
     review: (ticketId: string) => `/tickets/${id(ticketId)}/review`,
+    send: (ticketId: string) => `/tickets/${id(ticketId)}/send`,
   },
   connectors: {
     list: "/connectors",

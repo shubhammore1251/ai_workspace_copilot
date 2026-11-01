@@ -3,6 +3,7 @@ import { ArrowUpRight, Menu, Headset } from "lucide-react";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
 
 const navigation = [
+  { label: "Who we help", href: "#who-we-help" },
   { label: "Capabilities", href: "#capabilities" },
   { label: "How it works", href: "#workflow" },
   { label: "Human review", href: "#security" },

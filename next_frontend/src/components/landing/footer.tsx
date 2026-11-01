@@ -23,6 +23,7 @@ export function Footer() {
         <FooterColumn
           title="Product"
           links={[
+            { label: "Who we help", href: "#who-we-help" },
             { label: "Capabilities", href: "#capabilities" },
             { label: "How it works", href: "#workflow" },
             { label: "Human review", href: "#security" },

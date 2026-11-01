@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func, or_
@@ -7,6 +8,7 @@ from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
 from app.models.user import User
 from app.models.support_ticket import SupportTicket
+from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.schemas.tickets import TicketCreate, TicketResponse, TicketListResponse
 from app.services.ticket_ingestion import (
     classify_ticket,
@@ -95,13 +97,16 @@ def list_tickets(
         filters.append(SupportTicket.source == source)
     if search:
         pattern = f"%{search.strip()}%"
-        filters.append(
-            or_(
-                SupportTicket.subject.ilike(pattern),
-                SupportTicket.body.ilike(pattern),
-                SupportTicket.customer_email.ilike(pattern),
-            )
-        )
+        search_conditions = [
+            SupportTicket.subject.ilike(pattern),
+            SupportTicket.body.ilike(pattern),
+            SupportTicket.customer_email.ilike(pattern),
+        ]
+        try:
+            search_conditions.append(SupportTicket.id == uuid.UUID(search.strip()))
+        except ValueError:
+            pass
+        filters.append(or_(*search_conditions))
 
     stmt = select(SupportTicket).where(*filters)
     count_stmt = select(func.count()).select_from(SupportTicket).where(*filters)
@@ -113,6 +118,43 @@ def list_tickets(
     ).all()
     return {"items": items, "total": total}
 
+
+@router.get("/summary")
+def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
+    """Return authenticated-user ticket counts for shared workspace UI state."""
+    rows = db.execute(
+        select(SupportTicket.status, func.count())
+        .where(SupportTicket.user_id == user.id)
+        .group_by(SupportTicket.status)
+    ).all()
+    by_status = {str(ticket_status): int(count) for ticket_status, count in rows}
+
+    open_statuses = {
+        "open",
+        "new",
+        "triaged",
+        "drafted",
+        "waiting_for_customer",
+        "possible_duplicate",
+        "auto_reply_pending",
+    }
+    review_statuses = {"awaiting_review", "approved_for_manual_send"}
+
+    total = sum(by_status.values())
+    open_count = sum(by_status.get(value, 0) for value in open_statuses)
+    awaiting_review = sum(
+        by_status.get(value, 0) for value in review_statuses
+    )
+    escalated = by_status.get("escalated", 0)
+
+    return {
+        "total": total,
+        "open": open_count,
+        "awaiting_review": awaiting_review,
+        "escalated": escalated,
+        "inbox_badge": open_count + awaiting_review + escalated,
+        "by_status": by_status,
+    }
 
 @router.get("/{ticket_id}", response_model=TicketResponse)
 def get_ticket(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
@@ -204,6 +246,25 @@ def review_ticket(
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
     current_resolution = ticket.resolution or {}
+
+    # A repeated approval after confirmed delivery must be a true no-op.
+    # Do not overwrite the final ticket status or review audit fields.
+    if decision == "approve" and current_resolution.get("email_send_status") == "sent":
+        db.refresh(ticket)
+        return ticket
+
+    if decision == "approve" and current_resolution.get("email_send_status") in {
+        "sending",
+        "unknown",
+    }:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The email is already being sent or its delivery outcome is uncertain. "
+                "Check the support mailbox before taking another action."
+            ),
+        )
+
     if (
         decision == "approve"
         and not str(current_resolution.get("draft_response") or "").strip()
@@ -214,6 +275,7 @@ def review_ticket(
     if decision == "edit" and not (draft_response and draft_response.strip()):
         raise HTTPException(422, detail="draft_response is required when decision=edit")
 
+    previous_draft = str(current_resolution.get("draft_response") or "").strip()
     ticket.resolution = {
         **current_resolution,
         **(
@@ -240,11 +302,126 @@ def review_ticket(
     elif decision == "edit":
         ticket.status = "awaiting_review"
     elif decision == "reject":
+        # Rejection starts a fresh draft-generation run. Preserve the rejected
+        # draft in the resolution record for traceability.
+        rejected_drafts = list(current_resolution.get("rejected_drafts") or [])
+        if previous_draft:
+            rejected_drafts.append(
+                {
+                    "draft_response": previous_draft,
+                    "rejected_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        ticket.resolution = {
+            **ticket.resolution,
+            "rejected_drafts": rejected_drafts[-10:],
+            "draft_response": None,
+            "draft_status": "regeneration_queued",
+            "execution_status": "queued",
+            "execution_error": None,
+            "review_status": "pending_human_review",
+            "review_decision": "reject",
+            "safety_note": "The previous draft was rejected. A replacement draft is being generated; no customer-facing message is sent.",
+        }
         ticket.status = "open"
+
     db.commit()
-    from app.services.ticket_workflow_service import record_review_outcome
+    from app.services.ticket_workflow_service import (
+        initial_stages,
+        record_review_outcome,
+    )
 
     record_review_outcome(db, ticket, decision)
     db.commit()
+
+    if decision == "reject":
+        # Keep the previous completed workflow run as the audit record and
+        # create a new run so the worker does not short-circuit on that run.
+        run = TicketWorkflowRun(
+            user_id=ticket.user_id,
+            ticket_id=ticket.id,
+            status="queued",
+            stages=initial_stages(ticket),
+        )
+        db.add(run)
+        db.commit()
+        try:
+            resolve_support_ticket.apply_async(
+                args=[str(ticket.id), str(user.id), None],
+                task_id=f"ticket-regeneration-{run.id}",
+            )
+        except Exception as exc:
+            run.status = "failed"
+            run.error_message = (
+                "Background worker is unavailable; regenerate the draft manually."
+            )
+            ticket.resolution = {
+                **(ticket.resolution or {}),
+                "execution_status": "failed",
+                "execution_error": "Background worker is unavailable. Please retry draft generation.",
+            }
+            db.commit()
+            raise HTTPException(
+                503,
+                "Background worker is unavailable; draft regeneration could not be queued.",
+            ) from exc
+
+    if decision == "approve":
+        from app.services.ticket_email_service import (
+            TicketEmailSendError,
+            send_ticket_reply,
+        )
+
+        try:
+            ticket = send_ticket_reply(
+                db,
+                ticket_id=ticket.id,
+                user_id=user.id,
+                automatic=False,
+            )
+        except TicketEmailSendError as exc:
+            # Approval is durable, but it is not delivery confirmation.
+            # The email service commits failed/unknown delivery state before
+            # raising, so return an error without rolling back that state.
+            raise HTTPException(
+                status_code=502,
+                detail=str(exc),
+            ) from exc
+        except (LookupError, PermissionError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     db.refresh(ticket)
     return ticket
+
+
+@router.post(
+    "/{ticket_id}/send",
+    response_model=TicketResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def send_ticket_response(
+    ticket_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Send the explicitly approved response through the original support mailbox."""
+    from app.services.ticket_email_service import (
+        TicketEmailSendError,
+        send_ticket_reply,
+    )
+
+    try:
+        return send_ticket_reply(
+            db,
+            ticket_id=ticket_id,
+            user_id=user.id,
+            automatic=False,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except TicketEmailSendError as exc:
+        raise HTTPException(502, str(exc)) from exc

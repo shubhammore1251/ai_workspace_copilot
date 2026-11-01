@@ -7,11 +7,13 @@ import { WorkspaceSidebar } from "@/components/layouts/workspace-sidebar";
 import { WorkspaceHeader } from "@/components/layouts/workspace-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { authApi } from "@/lib/api/services/auth";
+import { useTicketStore } from "@/store/ticket-store";
 
 export function WorkspaceLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [checkingSession, setCheckingSession] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const refreshTicketCounts = useTicketStore((state) => state.refreshTicketCounts);
 
   useEffect(() => {
     let active = true;
@@ -21,7 +23,10 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
         if (!currentSession?.user?.id || !currentSession.session) {
           throw new Error("The session response is invalid.");
         }
-        if (active) setAuthenticated(true);
+        if (active) {
+          setAuthenticated(true);
+          void refreshTicketCounts();
+        }
       })
       .catch(() => {
         if (active) router.replace("/login");
@@ -33,7 +38,15 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [router, refreshTicketCounts]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const interval = window.setInterval(() => {
+      void refreshTicketCounts(true);
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [authenticated, refreshTicketCounts]);
 
   if (checkingSession || !authenticated) {
     return (

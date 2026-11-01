@@ -1,4 +1,3 @@
-
 import logging
 import uuid
 from typing import Annotated
@@ -43,9 +42,13 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_csrf)],
 )
-def create_support_mailbox(payload: SupportMailboxCreate, user: CurrentUser, db: DbSession):
+def create_support_mailbox(
+    payload: SupportMailboxCreate, user: CurrentUser, db: DbSession
+):
     email = payload.support_email.strip().lower()
-    keywords = list(dict.fromkeys(item.strip() for item in payload.subject_keywords if item.strip()))
+    keywords = list(
+        dict.fromkeys(item.strip() for item in payload.subject_keywords if item.strip())
+    )
     if any(len(item) > 80 for item in keywords):
         raise HTTPException(422, "Subject keywords must be 80 characters or fewer")
     mailbox = SupportMailbox(
@@ -67,7 +70,8 @@ def create_support_mailbox(payload: SupportMailboxCreate, user: CurrentUser, db:
 @router.get("/support-mailboxes", response_model=list[SupportMailboxResponse])
 def list_support_mailboxes(user: CurrentUser, db: DbSession):
     return db.scalars(
-        select(SupportMailbox).where(SupportMailbox.user_id == user.id)
+        select(SupportMailbox)
+        .where(SupportMailbox.user_id == user.id)
         .order_by(SupportMailbox.created_at.desc())
     ).all()
 
@@ -77,19 +81,28 @@ def list_support_mailboxes(user: CurrentUser, db: DbSession):
     response_model=SupportMailboxResponse,
     dependencies=[Depends(require_csrf)],
 )
-def update_support_mailbox(mailbox_id: uuid.UUID, payload: SupportMailboxUpdate, user: CurrentUser, db: DbSession):
-    mailbox = db.scalar(select(SupportMailbox).where(
-        SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
-    ))
+def update_support_mailbox(
+    mailbox_id: uuid.UUID,
+    payload: SupportMailboxUpdate,
+    user: CurrentUser,
+    db: DbSession,
+):
+    mailbox = db.scalar(
+        select(SupportMailbox).where(
+            SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
+        )
+    )
     if mailbox is None:
         raise HTTPException(404, "Support mailbox not found")
     values = payload.model_dump(exclude_unset=True)
     if "support_email" in values and values["support_email"] is not None:
         values["support_email"] = values["support_email"].strip().lower()
     if "subject_keywords" in values and values["subject_keywords"] is not None:
-        values["subject_keywords"] = list(dict.fromkeys(
-            item.strip() for item in values["subject_keywords"] if item.strip()
-        ))
+        values["subject_keywords"] = list(
+            dict.fromkeys(
+                item.strip() for item in values["subject_keywords"] if item.strip()
+            )
+        )
         if any(len(item) > 80 for item in values["subject_keywords"]):
             raise HTTPException(422, "Subject keywords must be 80 characters or fewer")
     for key, value in values.items():
@@ -109,16 +122,23 @@ def update_support_mailbox(mailbox_id: uuid.UUID, payload: SupportMailboxUpdate,
     dependencies=[Depends(require_csrf)],
 )
 def delete_support_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, db: DbSession):
-    mailbox = db.scalar(select(SupportMailbox).where(
-        SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
-    ))
+    mailbox = db.scalar(
+        select(SupportMailbox).where(
+            SupportMailbox.id == mailbox_id, SupportMailbox.user_id == user.id
+        )
+    )
     if mailbox is None:
         raise HTTPException(404, "Support mailbox not found")
-    if db.scalar(select(ConnectorConnection.id).where(
-        ConnectorConnection.support_mailbox_id == mailbox.id,
-        ConnectorConnection.status.in_(["pending", "connected"]),
-    )):
-        raise HTTPException(409, "Disconnect the linked email account before deleting this configuration")
+    if db.scalar(
+        select(ConnectorConnection.id).where(
+            ConnectorConnection.support_mailbox_id == mailbox.id,
+            ConnectorConnection.status.in_(["pending", "connected"]),
+        )
+    ):
+        raise HTTPException(
+            409,
+            "Disconnect the linked email account before deleting this configuration",
+        )
     db.delete(mailbox)
     db.commit()
     return None
@@ -127,61 +147,73 @@ def delete_support_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, db: DbSessi
 CONNECTORS = {
     "gmail": {
         "name": "Gmail",
+        "logo_url": "logos:google-gmail",
         "toolkit_slug": "gmail",
         "setting": "composio_gmail_auth_config_id",
     },
     "googlesheets": {
         "name": "Google Sheets",
+        "logo_url": "thesvg-color:google-sheets-2026",
         "toolkit_slug": "googlesheets",
         "setting": "composio_google_sheets_auth_config_id",
     },
     "googledrive": {
         "name": "Google Drive",
+        "logo_url": "logos:google-drive",
         "toolkit_slug": "googledrive",
         "setting": "composio_google_drive_auth_config_id",
     },
     "trello": {
         "name": "Trello",
+        "logo_url": "devicon:trello",
         "toolkit_slug": "trello",
         "setting": "composio_trello_auth_config_id",
     },
     "microsoft_teams": {
         "name": "Microsoft Teams",
+        "logo_url": "selfhst:microsoft-teams",
         "toolkit_slug": "microsoft_teams",
         "setting": "composio_microsoft_teams_auth_config_id",
     },
     "jira": {
         "name": "Jira",
+        "logo_url": "logos:jira",
         "toolkit_slug": "jira",
         "setting": "composio_jira_auth_config_id",
     },
     "googlecalendar": {
         "name": "Google Calendar",
+        "logo_url": "logos:google-calendar",
         "toolkit_slug": "googlecalendar",
         "setting": "composio_google_calendar_auth_config_id",
     },
     "slack": {
         "name": "Slack",
+        "logo_url": "devicon:slack",
         "toolkit_slug": "slack",
         "setting": "composio_slack_auth_config_id",
     },
     "outlook": {
         "name": "Outlook",
+        "logo_url": "thesvg-color:microsoft-outlook",
         "toolkit_slug": "outlook",
         "setting": "composio_outlook_auth_config_id",
     },
     "notion": {
         "name": "Notion",
+        "logo_url": "devicon:notion",
         "toolkit_slug": "notion",
         "setting": "composio_notion_auth_config_id",
     },
     "hubspot": {
         "name": "HubSpot",
+        "logo_url": "thesvg-color:hubspot",
         "toolkit_slug": "hubspot",
         "setting": "composio_hubspot_auth_config_id",
     },
     "zendesk": {
         "name": "Zendesk",
+        "logo_url": "thesvg-color:zendesk",
         "toolkit_slug": "zendesk",
         "setting": "composio_zendesk_auth_config_id",
     },
@@ -265,9 +297,7 @@ def _sync_connected_account_status(
             db.commit()
         return
 
-    account = client.connected_accounts.get(
-        str(connection.connected_account_id)
-    )
+    account = client.connected_accounts.get(str(connection.connected_account_id))
 
     print(f"account: {account}")
 
@@ -299,10 +329,9 @@ def list_connectors() -> list[ConnectorInfo]:
         ConnectorInfo(
             provider=provider,
             name=connector["name"],
+            logo_url=connector["logo_url"],
             toolkit_slug=connector["toolkit_slug"],
-            configured=bool(
-                getattr(settings, connector["setting"], "")
-            ),
+            configured=bool(getattr(settings, connector["setting"], "")),
         )
         for provider, connector in CONNECTORS.items()
     ]
@@ -327,16 +356,23 @@ def connect_provider(
         if provider != "gmail":
             raise HTTPException(422, "Support inbox polling currently supports Gmail")
         if payload.support_mailbox_id is None:
-            raise HTTPException(422, "Create a support mailbox configuration before connecting the email account")
-        mailbox = db.scalar(select(SupportMailbox).where(
-            SupportMailbox.id == payload.support_mailbox_id,
-            SupportMailbox.user_id == user.id,
-            SupportMailbox.is_enabled.is_(True),
-        ))
+            raise HTTPException(
+                422,
+                "Create a support mailbox configuration before connecting the email account",
+            )
+        mailbox = db.scalar(
+            select(SupportMailbox).where(
+                SupportMailbox.id == payload.support_mailbox_id,
+                SupportMailbox.user_id == user.id,
+                SupportMailbox.is_enabled.is_(True),
+            )
+        )
         if mailbox is None:
             raise HTTPException(404, "Enabled support mailbox configuration not found")
     elif payload.support_mailbox_id is not None:
-        raise HTTPException(422, "support_mailbox_id is only valid for support_inbound connections")
+        raise HTTPException(
+            422, "support_mailbox_id is only valid for support_inbound connections"
+        )
 
     display_name = (mailbox.support_email if mailbox else payload.display_name).strip()
     existing = db.scalar(
@@ -415,8 +451,7 @@ def connect_provider(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "A connection with this provider, purpose, and name "
-                "already exists"
+                "A connection with this provider, purpose, and name already exists"
             ),
         )
 
@@ -443,10 +478,7 @@ def list_connections(
     ).all()
 
     return ConnectorConnectionListResponse(
-        connections=[
-            response_from_connection(connection)
-            for connection in connections
-        ]
+        connections=[response_from_connection(connection) for connection in connections]
     )
 
 
@@ -478,15 +510,13 @@ def check_connection_status(
                 # OAuth is not complete yet. Leave the status unchanged.
                 return response_from_connection(connection)
 
-            account_id = (
-                getattr(result, "id", None)
-                or getattr(result, "connected_account_id", None)
+            account_id = getattr(result, "id", None) or getattr(
+                result, "connected_account_id", None
             )
 
             if not account_id:
                 logger.error(
-                    "Composio returned no connected account ID for local "
-                    "connection %s",
+                    "Composio returned no connected account ID for local connection %s",
                     connection.id,
                 )
                 raise HTTPException(
@@ -540,9 +570,7 @@ def disconnect_provider(
     if connection.connected_account_id:
         try:
             client = get_composio_client()
-            client.connected_accounts.revoke(
-                str(connection.connected_account_id)
-            )
+            client.connected_accounts.revoke(str(connection.connected_account_id))
         except Exception:
             logger.exception(
                 "Composio could not revoke connection %s",
@@ -559,6 +587,4 @@ def disconnect_provider(
 
     db.commit()
 
-    return ConnectorMessageResponse(
-        message="Connection disconnected"
-    )
+    return ConnectorMessageResponse(message="Connection disconnected")

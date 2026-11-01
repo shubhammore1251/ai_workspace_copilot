@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -38,15 +37,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  authApi,
-  type CurrentSessionResult,
-} from "@/lib/api/services/auth";
+import { authApi, type CurrentSessionResult } from "@/lib/api/services/auth";
 import { useLogout } from "@/hooks/use-logout";
+import { useTicketStore } from "@/store/ticket-store";
 
 const primaryNavigation = [
   { title: "Overview", href: "/dashboard", icon: LayoutDashboard },
-  { title: "Inbox", href: "/inbox", icon: Ticket, badge: "12" },
+  { title: "Inbox", href: "/inbox", icon: Ticket },
   { title: "Knowledge Base", href: "/knowledge", icon: BookOpen },
   { title: "Chat Assistant", href: "/chat", icon: MessageSquare },
   { title: "Analytics", href: "/analytics", icon: ChartNoAxesCombined },
@@ -70,6 +67,7 @@ export function WorkspaceSidebar() {
   const pathname = usePathname();
   const [session, setSession] = useState<CurrentSessionResult | null>(null);
   const { handleLogout, isLoggingOut } = useLogout();
+  const inboxBadge = useTicketStore((state) => state.inboxBadge);
 
   useEffect(() => {
     let active = true;
@@ -123,18 +121,14 @@ export function WorkspaceSidebar() {
                 title={workspaceName}
                 className="flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-sidebar-border bg-sidebar px-3 text-left text-sm hover:bg-sidebar-accent"
               >
-                <span className="truncate font-medium">
-                  {workspaceName}
-                </span>
+                <span className="truncate font-medium">{workspaceName}</span>
                 <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
 
             <DropdownMenuContent align="start" className="w-60">
               <DropdownMenuLabel>Workspace</DropdownMenuLabel>
-              <DropdownMenuItem disabled>
-                {workspaceName}
-              </DropdownMenuItem>
+              <DropdownMenuItem disabled>{workspaceName}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -168,9 +162,9 @@ export function WorkspaceSidebar() {
 
                         <span>{item.title}</span>
 
-                        {item.badge && (
+                        {item.href === "/inbox" && inboxBadge > 0 && (
                           <span className="ml-auto rounded-md bg-sidebar-accent px-1.5 py-0.5 text-[10px] text-sidebar-accent-foreground group-data-[collapsible=icon]:hidden">
-                            {item.badge}
+                            {inboxBadge > 99 ? "99+" : inboxBadge}
                           </span>
                         )}
                       </Link>
@@ -191,8 +185,7 @@ export function WorkspaceSidebar() {
             <SidebarMenuButton
               asChild
               isActive={
-                pathname === "/settings" ||
-                pathname.startsWith("/settings/")
+                pathname === "/settings" || pathname.startsWith("/settings/")
               }
               tooltip="Settings"
               className="h-10 px-3 text-[13px] font-medium data-[active=true]:bg-primary/10 data-[active=true]:font-semibold data-[active=true]:text-primary data-[active=true]:[&>svg]:text-primary"
