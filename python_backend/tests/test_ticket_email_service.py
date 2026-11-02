@@ -107,7 +107,7 @@ def test_approved_reply_sends_once_and_subsequent_call_is_idempotent(monkeypatch
     assert len(calls) == 1
     assert calls[0][1:] == (
         "customer@example.test",
-        "We have reviewed your request.",
+        "Hi,\n\nWe have reviewed your request.\n\nRegards,\nSupport Team",
         "gmail-thread",
     )
 
@@ -444,3 +444,67 @@ def test_escalated_ticket_cannot_be_sent_automatically(monkeypatch):
         )
 
     assert ticket.resolution["email_send_status"] == "not_sent"
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_webhook_reply_uses_callback_for_manual_and_automatic_delivery(monkeypatch, automatic):
+    user_id = uuid4()
+    ticket = SimpleNamespace(
+        id=uuid4(),
+        user_id=user_id,
+        status="auto_reply_pending" if automatic else "approved_for_manual_send",
+        source="webhook",
+        customer_email="customer@example.test",
+        subject="Refund policy question",
+        source_metadata={
+            "provider": "webhook",
+            "external_ticket_id": "EXT-100",
+            "callback_url": "https://customer.example.com/awc/reply",
+        },
+        triage={},
+        resolution={
+            "draft_response": "Eligible cancellations are reviewed under our refund policy.",
+            "review_status": "automatic_send_pending" if automatic else "approved_for_manual_send",
+            "email_send_status": "not_sent",
+            "auto_send_eligible": automatic,
+            "requires_human_review": not automatic,
+        },
+    )
+    db = FakeDb(ticket, None, None)
+    calls = []
+
+    def fake_callback(url, payload, ticket_id):
+        calls.append((url, payload, ticket_id))
+        return {"status_code": 202}
+
+    monkeypatch.setattr(service, "_validate_callback_target", lambda url: None)
+    monkeypatch.setattr(service, "_send_api_callback", fake_callback)
+    result = service.send_ticket_reply(
+        db, ticket_id=ticket.id, user_id=user_id, automatic=automatic
+    )
+
+    assert result is ticket
+    assert len(calls) == 1
+    assert calls[0][0] == "https://customer.example.com/awc/reply"
+    assert calls[0][1]["external_ticket_id"] == "EXT-100"
+    assert calls[0][1]["response"] == ticket.resolution["draft_response"]
+    assert calls[0][2] == ticket.id
+    assert ticket.resolution["email_send_status"] == "sent"
+    assert ticket.status == "awaiting_customer"
+
+
+def test_webhook_without_callback_cannot_send_even_after_approval(monkeypatch):
+    user_id = uuid4()
+    ticket = SimpleNamespace(
+        id=uuid4(), user_id=user_id, status="approved_for_manual_send",
+        source="webhook", customer_email="customer@example.test",
+        subject="Question", source_metadata={"external_ticket_id": "EXT-101"},
+        triage={}, resolution={
+            "draft_response": "Approved response", "review_status": "approved_for_manual_send",
+            "email_send_status": "not_sent",
+        },
+    )
+    db = FakeDb(ticket, None, None)
+    monkeypatch.setattr(service, "_send_api_callback", lambda *a, **k: pytest.fail("must not send"))
+    with pytest.raises(ValueError, match="no callback URL"):
+        service.send_ticket_reply(db, ticket_id=ticket.id, user_id=user_id, automatic=False)

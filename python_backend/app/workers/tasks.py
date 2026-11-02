@@ -204,7 +204,7 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
 def resolve_support_ticket(
     self, ticket_id: str, user_id: str, tool_query: str | None = None
 ) -> dict[str, str]:
-    """Generate a support draft in the worker; never send customer email."""
+    """Generate a support draft and deliver it automatically only when the safety gate passes."""
     from app.agents.supervisor.graph import run_support_ticket_workflow
 
     ticket_uuid = uuid.UUID(ticket_id)

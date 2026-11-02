@@ -154,6 +154,7 @@ def persist_external_ticket(
     email_delivery_metadata: dict | None = None,
     category: str | None = None,
     priority: str | None = None,
+    callback_url: str | None = None,
 ) -> tuple[str, SupportTicket | None, str | None]:
     """Idempotently persist an external event and its ticket in one DB transaction."""
     existing_event = db.scalar(
@@ -216,7 +217,9 @@ def persist_external_ticket(
     triage = classify_ticket(subject, body)
     # Trusted webhook/API metadata takes precedence over heuristic classification.
     # Normalize priority to the canonical values used by ticket filters and rules.
-    resolved_category = category.strip()[:50] if category and category.strip() else triage["category"]
+    resolved_category = (
+        category.strip()[:50] if category and category.strip() else triage["category"]
+    )
     resolved_priority = priority.strip().lower() if priority else triage["priority"]
     if resolved_priority not in {"normal", "high", "urgent"}:
         resolved_priority = triage["priority"]
@@ -230,7 +233,15 @@ def persist_external_ticket(
         source_metadata=(
             dict(email_delivery_metadata)
             if source == "email" and email_delivery_metadata
-            else None
+            else (
+                {
+                    "provider": "webhook" if source == "webhook" else "api",
+                    "external_ticket_id": external_ticket_id or external_id,
+                    "callback_url": callback_url,
+                }
+                if source in {"webhook", "api"}
+                else None
+            )
         ),
         status="possible_duplicate" if duplicate else "triaged",
         category=resolved_category,

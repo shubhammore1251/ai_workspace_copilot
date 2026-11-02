@@ -98,12 +98,12 @@ export default function TicketDetailPage() {
       if (decision === "approve") {
         const sendStatus = String(updated.resolution?.email_send_status || "");
         if (sendStatus === "sent") {
-          toast.success("Response approved and sent to the customer.");
+          toast.success("Response approved and delivered to the customer.");
         } else {
           toast.error(
             String(
               updated.resolution?.email_send_error ||
-                "Approval was recorded, but the email was not confirmed as sent.",
+                "Approval was recorded, but delivery was not confirmed.",
             ),
           );
         }
@@ -140,7 +140,7 @@ export default function TicketDetailPage() {
       const updated = await ticketsApi.send(ticket.id);
       setTicket(updated);
       await refreshTicketCounts(true);
-      toast.success("Response sent to the customer.");
+      toast.success("Response delivered to the customer.");
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "The response could not be sent.";
@@ -225,6 +225,7 @@ export default function TicketDetailPage() {
   const reviewStatus = String(resolution.review_status || "pending_review");
   const executionStatus = String(resolution.execution_status || "");
   const draftAvailable = Boolean(draft.trim());
+  const delivery = ticket.delivery;
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
@@ -350,7 +351,7 @@ export default function TicketDetailPage() {
                             : "warning"
                       }
                     >
-                      Email: {label(resolution.email_send_status)}
+                      {delivery.label}: {delivery.status_label}
                     </Pill>
                   )}
               </div>
@@ -403,7 +404,8 @@ export default function TicketDetailPage() {
                     saving ||
                     editing ||
                     ticket.status === "approved_for_manual_send" ||
-                    resolution.email_send_status === "sent"
+                    resolution.email_send_status === "sent" ||
+                    !delivery.available
                   }
                 >
                   {activeAction === "approve" ? (
@@ -417,7 +419,11 @@ export default function TicketDetailPage() {
                       ? "Sent"
                       : ticket.status === "approved_for_manual_send"
                         ? "Approved"
-                        : "Approve & Send"}
+                        : delivery.channel === "webhook_callback"
+                          ? "Approve & Send via Callback"
+                          : delivery.channel === "gmail_thread"
+                            ? "Approve & Reply"
+                            : "Delivery Not Configured"}
                 </Button>
                 <Button
                   variant="outline"
@@ -444,7 +450,8 @@ export default function TicketDetailPage() {
                   <ThumbsDown className="mr-2 h-4 w-4" />
                   Reject
                 </Button>
-                {resolution.email_send_status === "failed" &&
+                {delivery.available &&
+                  resolution.email_send_status === "failed" &&
                   resolution.email_send_retryable === true && (
                     <Button
                       variant="outline"
@@ -477,9 +484,12 @@ export default function TicketDetailPage() {
               )}
             <div className="mt-4 flex items-start gap-2 border-t pt-3 text-xs leading-relaxed text-muted-foreground">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Approving sends the reviewed response through the original support
-              mailbox. If delivery cannot be confirmed, check the mailbox before
-              retrying.
+              {delivery.description} {" "}
+              {resolution.email_send_status === "unknown"
+                ? "Delivery could not be confirmed. Check the destination system before retrying."
+                : resolution.email_send_status === "failed"
+                  ? "Review the delivery error before retrying."
+                  : "Delivery status is recorded with this ticket."}
             </div>
           </Panel>
 
@@ -574,6 +584,44 @@ export default function TicketDetailPage() {
                   </p>
                 </div>
               )}
+          </Panel>
+          <Panel title="Delivery details">
+            <div className="space-y-3 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">Destination</span>
+                <span className="text-right font-medium">{delivery.label}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-muted-foreground">Delivery status</span>
+                <span className="text-right font-medium">{delivery.status_label}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {delivery.description}
+              </p>
+              {delivery.mode && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-muted-foreground">Execution mode</span>
+                  <span className="text-right font-medium">{label(delivery.mode)}</span>
+                </div>
+              )}
+              {delivery.attempted_at && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-muted-foreground">Last attempt</span>
+                  <span className="text-right font-medium">{new Date(delivery.attempted_at).toLocaleString()}</span>
+                </div>
+              )}
+              {delivery.delivered_at && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-muted-foreground">Delivered</span>
+                  <span className="text-right font-medium">{new Date(delivery.delivered_at).toLocaleString()}</span>
+                </div>
+              )}
+              {!delivery.available && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  Sending is disabled until a supported delivery destination is configured.
+                </p>
+              )}
+            </div>
           </Panel>
           <Panel title="Ticket details">
             <dl className="space-y-3 text-sm">

@@ -1,51 +1,86 @@
-# Support ticket email delivery
+# Support ticket reply delivery
 
-## Manual review
+## Delivery routing
 
-For an email-origin ticket, the reviewer clicks **Approve & Send**. The API records
-approval first, then sends a reply using `GMAIL_REPLY_TO_THREAD` through the exact
-Gmail `support_inbound` connection and original thread captured during ingestion.
-The global Composio tool execution policy remains read-only for support inbox
-connections; this dedicated service is the only narrowly scoped reply exception.
+All customer-facing replies use `send_ticket_reply`, regardless of whether the
+reply was generated automatically or approved by a human. The service selects
+the delivery channel from the ticket's original intake source:
 
-The support mailbox's Composio auth configuration must include Gmail send permission
-(`https://www.googleapis.com/auth/gmail.send`) in addition to the scopes needed to
-read the inbox. Reconnect the support mailbox after changing the auth configuration.
-The code fails closed if the original connection, mailbox, customer address, or
-Gmail thread ID is unavailable.
+- **Gmail-fetched ticket (`source=email`)**: reply to the original Gmail thread
+  using the same connected `support_inbound` mailbox and its captured thread ID.
+- **API/webhook ticket (`source=webhook` or `source=api`)**: POST the final reply
+  to the `callback_url` supplied when the ticket was created. The external system
+  is responsible for applying the reply to its ticket and sending it to the customer.
 
-## Automatic replies
+The callback is optional when creating a ticket, preserving compatibility for
+systems that only ingest tickets. Without a callback URL, an API/webhook ticket
+can still be triaged and reviewed, but neither automatic delivery nor **Approve
+& Send** can deliver a customer response. The API client must provide a callback
+URL if it expects AWC to return replies.
 
-Automatic delivery is deliberately conservative. It currently requires all of:
-- An email-origin ticket and customer email address.
-- `how_to` category, low/normal priority, and triage confidence >= 0.85.
-- No missing-information flags and no detected duplicate.
-- Retrieved evidence from a company document whose filename indicates policy,
-  support, FAQ, help, knowledge, or guide content.
-- A successfully generated draft (not a fallback draft).
-- No payment, refund, billing, transaction, fraud, cancellation, or other
-  sensitive issue terms.
+## Automatic and human-approved paths
 
-Everything else remains in human review. This is a narrow first policy, not a
-claim that all low-priority tickets are safe for automation.
+1. A ticket is ingested and the support-resolution workflow generates a draft.
+2. The conservative gate permits automatic delivery only for low-risk,
+   evidence-backed informational/policy questions with a configured delivery
+   destination, sufficient triage confidence, no duplicate, and no unresolved
+   customer-specific information requirement.
+3. If eligible, the worker calls `send_ticket_reply(automatic=True)`.
+4. Otherwise the ticket waits for human review. **Approve & Send** records the
+   approval and calls `send_ticket_reply(automatic=False)` with the same draft
+   (or human-edited draft).
+5. The shared service routes the reply to Gmail or the API callback based on
+   ticket source. It does not send webhook replies directly to `customer_email`.
+
+## Callback contract
+
+The ticket-ingestion request may include:
+
+```json
+{
+  "external_ticket_id": "EXT-1024",
+  "customer_email": "customer@example.com",
+  "subject": "Refund policy question",
+  "body": "Could you explain your refund policy?",
+  "callback_url": "https://client.example.com/api/tickets/EXT-1024/reply"
+}
+```
+
+AWC sends a JSON POST to that URL:
+
+```json
+{
+  "external_ticket_id": "EXT-1024",
+  "ticket_id": "<awc-ticket-uuid>",
+  "customer_email": "customer@example.com",
+  "subject": "Refund policy question",
+  "response": "The concise customer-facing reply...",
+  "status": "answered"
+}
+```
+
+Headers include `Idempotency-Key: <awc-ticket-uuid>` and
+`X-AWC-Event: ticket.reply`. The receiving system should persist the idempotency
+key and apply each reply only once. The callback must use HTTPS and must not
+resolve to localhost, private, or reserved IP addresses. Redirects are disabled.
 
 ## Duplicate-send protection and uncertain outcomes
 
-Before calling Gmail, the service commits `email_send_status=sending` while
-holding a row lock. A second request sees `sending` and cannot send again. A
-confirmed successful provider response changes the state to `sent`. A definitive
-provider rejection is marked `failed` and retryable. A timeout or ambiguous
-provider response is marked `unknown` and is not retryable automatically: check
-the support mailbox's Sent folder before any manual reconciliation. This avoids
-blind duplicate sends when Gmail may have accepted a message but the client did
-not receive confirmation.
+Before the external side effect, AWC commits `email_send_status=sending` while
+holding a ticket row lock. A confirmed success becomes `sent`; a definitive
+provider rejection becomes `failed` and retryable. A timeout, network error, or
+server-side 5xx is recorded as `unknown` and is not blindly retried because the
+receiver may already have processed the reply. Reconcile the destination system
+before retrying an unknown outcome. The callback receiver must honor the
+idempotency header to protect against its own retries and duplicate events.
 
-This is an application-level at-most-once safeguard, not a distributed exactly-once
-guarantee across PostgreSQL and Gmail. Provider delivery must be verified for
-production deployment.
+This is an application-level at-most-once safeguard, not a distributed
+exactly-once guarantee across PostgreSQL and the external destination.
 
-## Escalation and resolution
+## Gmail permissions
 
-Escalation continues to set ticket status to `escalated`; the inbox already exposes
-an Escalated status filter. Resolution remains a separate explicit action and is
-not inferred from sending a response.
+The support mailbox's Composio auth configuration must include Gmail send
+permission (`https://www.googleapis.com/auth/gmail.send`) in addition to inbox
+read scopes. Reconnect the support mailbox after changing auth configuration.
+The service fails closed if the original connection, mailbox, customer address,
+or Gmail thread ID is unavailable.

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field, EmailStr, ConfigDict
+from pydantic import BaseModel, Field, EmailStr, ConfigDict, computed_field
 
 class TicketCreate(BaseModel):
     customer_email: EmailStr | None = None
@@ -10,6 +10,18 @@ class TicketCreate(BaseModel):
     source: Literal["portal", "email", "slack", "teams", "api"] = "portal"
     category: str | None = Field(default=None, min_length=1, max_length=50)
     priority: Literal["normal", "high", "urgent"] | None = None
+
+class TicketDeliveryInfo(BaseModel):
+    channel: Literal["gmail_thread", "webhook_callback", "unconfigured"]
+    available: bool
+    label: str
+    description: str
+    status: str
+    status_label: str
+    mode: str | None = None
+    attempted_at: str | None = None
+    delivered_at: str | None = None
+
 
 class TicketResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -23,9 +35,58 @@ class TicketResponse(BaseModel):
     priority: str
     triage: dict[str, Any] | None
     resolution: dict[str, Any] | None
+    # Used only to derive safe delivery details; never serialized to clients.
+    source_metadata: dict[str, Any] | None = Field(default=None, exclude=True)
     duplicate_of: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def delivery(self) -> TicketDeliveryInfo:
+        metadata = self.source_metadata or {}
+        resolution = self.resolution or {}
+        source = (self.source or "").lower()
+        if source in {"webhook", "api"} and str(metadata.get("callback_url") or "").strip():
+            channel = "webhook_callback"
+            available = True
+            label = "Webhook callback"
+            description = "Approving sends the reviewed response to the configured webhook callback."
+        elif (
+            source == "email"
+            and all(str(metadata.get(key) or "").strip() for key in (
+                "thread_id", "connector_connection_id", "connected_account_id", "support_email"
+            ))
+        ):
+            channel = "gmail_thread"
+            available = True
+            label = "Original email conversation"
+            description = "Approving sends the reviewed response as a reply in the original support email conversation."
+        else:
+            channel = "unconfigured"
+            available = False
+            label = "Delivery not configured"
+            description = "No supported delivery destination is configured for this ticket. Configure its delivery destination before sending."
+
+        status = str(resolution.get("email_send_status") or "not_sent")
+        status_labels = {
+            "not_sent": "Not sent",
+            "sending": "Sending",
+            "sent": "Sent",
+            "failed": "Failed",
+            "unknown": "Delivery unconfirmed",
+        }
+        return TicketDeliveryInfo(
+            channel=channel,
+            available=available,
+            label=label,
+            description=description,
+            status=status,
+            status_label=status_labels.get(status, status.replace("_", " ").title()),
+            mode=(str(resolution.get("email_send_mode")) if resolution.get("email_send_mode") else None),
+            attempted_at=(str(resolution.get("email_send_attempted_at")) if resolution.get("email_send_attempted_at") else None),
+            delivered_at=(str(resolution.get("email_sent_at")) if resolution.get("email_sent_at") else None),
+        )
 
 class TicketListResponse(BaseModel):
     items: list[TicketResponse]

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import logging
 import uuid
+import ipaddress
+import socket
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+import httpx
 
 from app.models.connector_connection import ConnectorConnection
 from app.models.support_ticket import SupportTicket
@@ -129,6 +133,55 @@ def _send_gmail_thread_reply(
     return normalized
 
 
+def _validate_callback_target(callback_url: str) -> None:
+    """Reject local/private callback destinations to reduce SSRF exposure."""
+    parsed = urlparse(callback_url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("The configured callback URL is invalid.")
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
+        raise ValueError("The callback URL cannot target a local host.")
+    try:
+        addresses = {ipaddress.ip_address(hostname)}
+    except ValueError:
+        try:
+            addresses = {
+                ipaddress.ip_address(item[4][0])
+                for item in socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+            }
+        except OSError as exc:
+            raise ValueError("The callback hostname could not be resolved.") from exc
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("The callback URL resolves to a private or reserved network.")
+
+
+def _send_api_callback(callback_url: str, payload: dict[str, Any], ticket_id: uuid.UUID) -> dict[str, Any]:
+    _validate_callback_target(callback_url)
+    try:
+        response = httpx.post(
+            callback_url,
+            json=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": str(ticket_id),
+                "X-AWC-Event": "ticket.reply",
+            },
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            follow_redirects=False,
+        )
+    except httpx.TimeoutException as exc:
+        raise TicketEmailSendError("Callback delivery timed out; its outcome is uncertain.") from exc
+    except httpx.HTTPError as exc:
+        raise TicketEmailSendError("Callback delivery failed; its outcome could not be confirmed.") from exc
+    if 500 <= response.status_code:
+        raise TicketEmailSendError(
+            f"Callback endpoint returned HTTP {response.status_code}; delivery outcome may be uncertain."
+        )
+    if not 200 <= response.status_code < 300:
+        raise ValueError(f"Callback endpoint rejected the reply with HTTP {response.status_code}.")
+    return {"status_code": response.status_code}
+
+
 def send_ticket_reply(
     db: Session,
     *,
@@ -189,52 +242,65 @@ def send_ticket_reply(
 
     recipient = str(ticket.customer_email or "").strip()
     draft = str(resolution.get("draft_response") or "").strip()
-    thread_id = str(delivery.get("thread_id") or "").strip()
-    connection_id = delivery.get("connector_connection_id")
+    callback_url = str(delivery.get("callback_url") or "").strip()
+    ticket_source = str(getattr(ticket, "source", "email") or "").lower()
+    is_api_ticket = ticket_source in {"webhook", "api"}
 
-    if not recipient or not draft:
+    if not is_api_ticket and ticket_source != "email":
         raise ValueError(
-            "A customer email address and approved response draft are required."
-        )
-    if not thread_id or not connection_id:
-        raise ValueError(
-            "The original Gmail thread and support mailbox are unavailable. This ticket cannot be safely replied to."
+            f"No supported reply delivery route is configured for ticket source '{ticket_source or 'unknown'}'."
         )
 
-    try:
-        connection_uuid = uuid.UUID(str(connection_id))
-    except ValueError as exc:
-        raise ValueError("The original support mailbox reference is invalid.") from exc
+    if not draft:
+        raise ValueError("A response draft is required.")
+    if is_api_ticket:
+        if not callback_url:
+            raise ValueError("This API-originated ticket has no callback URL configured.")
+        _validate_callback_target(callback_url)
+        connection = None
+        mailbox = None
+        thread_id = None
+    else:
+        thread_id = str(delivery.get("thread_id") or "").strip()
+        connection_id = delivery.get("connector_connection_id")
+        if not recipient or not thread_id or not connection_id:
+            raise ValueError(
+                "The original Gmail thread and support mailbox are required, along with the customer email."
+            )
+        try:
+            connection_uuid = uuid.UUID(str(connection_id))
+        except ValueError as exc:
+            raise ValueError("The original support mailbox reference is invalid.") from exc
 
-    connection = db.scalar(
-        select(ConnectorConnection).where(
-            ConnectorConnection.id == connection_uuid,
-            ConnectorConnection.user_id == user_id,
-            ConnectorConnection.provider == "gmail",
-            ConnectorConnection.purpose == "support_inbound",
-            ConnectorConnection.status == "connected",
-            ConnectorConnection.connected_account_id
-            == delivery.get("connected_account_id"),
+        connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == connection_uuid,
+                ConnectorConnection.user_id == user_id,
+                ConnectorConnection.provider == "gmail",
+                ConnectorConnection.purpose == "support_inbound",
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id
+                == delivery.get("connected_account_id"),
+            )
         )
-    )
-    if connection is None:
-        raise ValueError("The original support mailbox is no longer connected.")
+        if connection is None:
+            raise ValueError("The original support mailbox is no longer connected.")
 
-    mailbox = (
-        db.get(SupportMailbox, connection.support_mailbox_id)
-        if connection.support_mailbox_id
-        else None
-    )
-    if (
-        mailbox is None
-        or mailbox.user_id != user_id
-        or not mailbox.is_enabled
-        or str(delivery.get("support_email") or "").lower()
-        != mailbox.support_email.lower()
-    ):
-        raise ValueError(
-            "The original support mailbox configuration is unavailable or has changed."
+        mailbox = (
+            db.get(SupportMailbox, connection.support_mailbox_id)
+            if connection.support_mailbox_id
+            else None
         )
+        if (
+            mailbox is None
+            or mailbox.user_id != user_id
+            or not mailbox.is_enabled
+            or str(delivery.get("support_email") or "").lower()
+            != mailbox.support_email.lower()
+        ):
+            raise ValueError(
+                "The original support mailbox configuration is unavailable or has changed."
+            )
 
     # Freeze this exact draft and reserve the send before calling Gmail.
     resolution.update(
@@ -251,12 +317,26 @@ def send_ticket_reply(
     db.refresh(ticket)
 
     try:
-        result = _send_gmail_thread_reply(
-            connection,
-            recipient=recipient,
-            body=draft,
-            thread_id=thread_id,
-        )
+        if is_api_ticket:
+            result = _send_api_callback(
+                callback_url,
+                {
+                    "external_ticket_id": delivery.get("external_ticket_id"),
+                    "ticket_id": str(ticket.id),
+                    "customer_email": recipient or None,
+                    "subject": ticket.subject,
+                    "response": draft,
+                    "status": "answered",
+                },
+                ticket.id,
+            )
+        else:
+            result = _send_gmail_thread_reply(
+                connection,
+                recipient=recipient,
+                body=draft,
+                thread_id=thread_id,
+            )
     except ValueError as exc:
         # A provider-declared rejection is a definitive failure and can be retried.
         db.refresh(ticket)
@@ -269,19 +349,19 @@ def send_ticket_reply(
         db.commit()
         raise TicketEmailSendError(str(exc)) from exc
     except Exception as exc:
-        logger.exception("Gmail reply outcome is uncertain for ticket %s", ticket.id)
+        logger.exception("Reply delivery outcome is uncertain for ticket %s", ticket.id)
         db.refresh(ticket)
         ticket.resolution = {
             **(ticket.resolution or {}),
             "email_send_status": "unknown",
             "email_send_retryable": False,
             "email_send_error": (
-                "Gmail's delivery outcome could not be confirmed. Check the Sent folder before taking further action."
+                "The delivery outcome could not be confirmed. Check the destination system before taking further action."
             ),
         }
         db.commit()
         raise TicketEmailSendError(
-            "The send outcome is uncertain. Check the support mailbox's Sent folder before retrying."
+            "The send outcome is uncertain. Check the destination system before retrying."
         ) from exc
 
     db.refresh(ticket)

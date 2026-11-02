@@ -259,5 +259,3 @@ Relevant test areas include email classification/worker action discovery, extern
 4. Add persistent ticket workflow-run and stage records/API for the Automations UI.
 5. Add stage updates and final outcome transitions for review decisions and failures.
 6. Keep automatic review bypass disabled until a documented low-risk policy is designed and tested.
-
-Do not document any of these planned items as implemented until code and tests confirm them.

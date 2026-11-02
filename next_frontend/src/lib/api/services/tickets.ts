@@ -2,6 +2,18 @@ import { apiGet, apiGetPaginated, apiPost } from "../request";
 import { API_URLS } from "../urls";
 import type { PaginatedResult } from "../types";
 
+export interface TicketDeliveryInfo {
+  channel: "gmail_thread" | "webhook_callback" | "unconfigured";
+  available: boolean;
+  label: string;
+  description: string;
+  status: string;
+  status_label: string;
+  mode: string | null;
+  attempted_at: string | null;
+  delivered_at: string | null;
+}
+
 export interface BackendTicket {
   id: string;
   customer_email: string | null;
@@ -13,6 +25,7 @@ export interface BackendTicket {
   priority: string;
   triage: Record<string, unknown> | null;
   resolution: Record<string, unknown> | null;
+  delivery: TicketDeliveryInfo;
   duplicate_of: string | null;
   created_at: string;
   updated_at: string;
