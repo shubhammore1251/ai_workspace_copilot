@@ -136,6 +136,8 @@ async def receive_ticket_webhook(request: Request, db: DbSession):
         body=payload.body,
         event_source=payload.source,
         external_ticket_id=payload.external_ticket_id,
+        category=payload.category,
+        priority=payload.priority,
     )
     return WebhookIngestResponse(
         status=outcome, ticket_id=ticket.id if ticket else None, reason=reason

@@ -8,8 +8,11 @@ import {
   ChevronDown,
   CircleDashed,
   CircleSlash,
-  Clock,
+  Clock3,
+  Plus,
   RefreshCw,
+  Settings2,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import {
@@ -21,7 +24,18 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  connectorsApi,
+  type ConnectorConnection,
+} from "@/lib/api/services/connectors";
+import {
+  automationRulesApi,
   automationsApi,
+  type AutomationEvent,
+  type AutomationExecution,
+  type AutomationRule,
+  type AutomationConditions,
+  type AutomationConditionRule,
+  type AutomationChannel,
   type WorkflowRun,
   type WorkflowStage,
 } from "@/lib/api/services/automations";
@@ -35,63 +49,88 @@ const stageOrder = [
   ["outcome_recorded", "Outcome recorded"],
 ] as const;
 
-const meta = {
+const statusMeta: Record<
+  string,
+  {
+    label: string;
+    icon: typeof CheckCircle2;
+    iconClass: string;
+    badgeClass: string;
+  }
+> = {
   completed: {
-    icon: CheckCircle2,
     label: "Completed",
+    icon: CheckCircle2,
+    iconClass: "text-emerald-600",
+    badgeClass: "bg-emerald-100 text-emerald-700",
+  },
+  executed: {
+    label: "Executed",
+    icon: CheckCircle2,
     iconClass: "text-emerald-600",
     badgeClass: "bg-emerald-100 text-emerald-700",
   },
   failed: {
-    icon: XCircle,
     label: "Failed",
+    icon: XCircle,
     iconClass: "text-red-600",
     badgeClass: "bg-red-100 text-red-700",
   },
   skipped: {
-    icon: CircleSlash,
     label: "Skipped",
+    icon: CircleSlash,
+    iconClass: "text-slate-500",
+    badgeClass: "bg-slate-100 text-slate-600",
+  },
+  denied: {
+    label: "Denied",
+    icon: CircleSlash,
     iconClass: "text-slate-500",
     badgeClass: "bg-slate-100 text-slate-600",
   },
   awaiting_review: {
-    icon: Clock,
-    label: "Awaiting review",
+    label: "Awaiting approval",
+    icon: Clock3,
     iconClass: "text-amber-600",
     badgeClass: "bg-amber-100 text-amber-700",
   },
-  running: {
-    icon: Clock,
-    label: "Running",
-    iconClass: "text-blue-600",
-    badgeClass: "bg-blue-100 text-blue-700",
-  },
   pending: {
-    icon: CircleDashed,
     label: "Pending",
+    icon: CircleDashed,
     iconClass: "text-slate-500",
     badgeClass: "bg-slate-100 text-slate-600",
   },
-} as const;
+  queued: {
+    label: "Queued",
+    icon: Clock3,
+    iconClass: "text-blue-600",
+    badgeClass: "bg-blue-100 text-blue-700",
+  },
+  running: {
+    label: "Running",
+    icon: Clock3,
+    iconClass: "text-blue-600",
+    badgeClass: "bg-blue-100 text-blue-700",
+  },
+};
 
-function stageMeta(status: string) {
-  return meta[status as keyof typeof meta] || meta.pending;
+function getStatus(status: string) {
+  return (
+    statusMeta[status] ?? {
+      label: status.replaceAll("_", " "),
+      icon: CircleDashed,
+      iconClass: "text-slate-500",
+      badgeClass: "bg-slate-100 text-slate-600",
+    }
+  );
 }
+
 function dateTime(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString() : "—";
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
-function runLabel(run: WorkflowRun) {
-  if (run.status === "failed" || run.stages.some((s) => s.status === "failed"))
-    return "Completed with failure";
-  if (
-    run.status === "awaiting_review" ||
-    run.stages.some((s) => s.status === "awaiting_review")
-  )
-    return "Awaiting review";
-  if (run.status === "queued") return "Queued";
-  if (run.status === "running") return "Running";
-  return run.status.replaceAll("_", " ");
-}
+
 function Badge({
   children,
   className,
@@ -102,7 +141,7 @@ function Badge({
   return (
     <span
       className={cn(
-        "inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium",
+        "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium capitalize",
         className,
       )}
     >
@@ -111,223 +150,1064 @@ function Badge({
   );
 }
 
+function getRunStatus(run: WorkflowRun) {
+  if (
+    run.status === "failed" ||
+    run.stages.some((stage) => stage.status === "failed")
+  )
+    return "failed";
+  if (
+    run.status === "awaiting_review" ||
+    run.stages.some((stage) => stage.status === "awaiting_review")
+  )
+    return "awaiting_review";
+  return run.status;
+}
+
 export default function AutomationsPage() {
+  const [activeTab, setActiveTab] = useState<"rules" | "workflows">("rules");
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
-  const [total, setTotal] = useState(0);
-  const [open, setOpen] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [totalRuns, setTotalRuns] = useState(0);
+  const [expandedRun, setExpandedRun] = useState<string | null>(null);
+  const [runsLoading, setRunsLoading] = useState(true);
+  const [runsError, setRunsError] = useState<string | null>(null);
+
+  const [rules, setRules] = useState<AutomationRule[]>([]);
+  const [executions, setExecutions] = useState<AutomationExecution[]>([]);
+  const [connections, setConnections] = useState<ConnectorConnection[]>([]);
+  const [activityLoading, setActivityLoading] = useState(true);
+  const [activityError, setActivityError] = useState<string | null>(null);
+
+  const [showRuleForm, setShowRuleForm] = useState(false);
+  const [ruleName, setRuleName] = useState("");
+  const [triggerEvent, setTriggerEvent] =
+    useState<AutomationEvent>("ticket_created");
+  const [connectionId, setConnectionId] = useState("");
+  const [toolName, setToolName] = useState("");
+  const [availableActions, setAvailableActions] = useState<
+    Array<{
+      name: string;
+      description: string;
+      input_schema: Record<string, unknown> | null;
+    }>
+  >([]);
+  const [loadingActions, setLoadingActions] = useState(false);
+  // Arguments are provider-agnostic. The selected action defines its own input shape.
+  const [argumentsJson, setArgumentsJson] = useState("{}");
+  const [conditions, setConditions] = useState<AutomationConditions>({
+    logic: "all",
+    rules: [],
+  });
+  const [channels, setChannels] = useState<AutomationChannel[]>([]);
+  const [channelsLoading, setChannelsLoading] = useState(false);
+  const [savingRule, setSavingRule] = useState(false);
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [ruleBusyId, setRuleBusyId] = useState<string | null>(null);
 
   const loadRuns = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    setRunsLoading(true);
+    setRunsError(null);
     try {
       const response = await automationsApi.runs({ limit: 50, offset: 0 });
-      setRuns(response.items);
-      setTotal(response.total);
-      setOpen((current) =>
-        current && response.items.some((r) => r.id === current)
+      const items = Array.isArray(response?.data) ? response.data : [];
+      setRuns(items);
+      setTotalRuns(response?.pagination?.total ?? items.length);
+      setExpandedRun((current) =>
+        current && items.some((run) => run.id === current)
           ? current
-          : (response.items[0]?.id ?? null),
+          : (items[0]?.id ?? null),
       );
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load workflow runs.",
+    } catch (error) {
+      setRunsError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load workflow runs.",
       );
     } finally {
-      setLoading(false);
+      setRunsLoading(false);
+    }
+  }, []);
+
+  const loadManagementData = useCallback(async () => {
+    setActivityLoading(true);
+    setActivityError(null);
+    try {
+      const [ruleResult, connectionResult, executionResult] = await Promise.all(
+        [
+          automationRulesApi.list(),
+          connectorsApi.connections(),
+          automationRulesApi.executions(),
+        ],
+      );
+      setRules(Array.isArray(ruleResult?.items) ? ruleResult.items : []);
+      setExecutions(
+        Array.isArray(executionResult?.items) ? executionResult.items : [],
+      );
+      const availableConnections = Array.isArray(connectionResult?.connections)
+        ? connectionResult.connections.filter(
+            (connection) =>
+              connection.status === "connected" &&
+              connection.purpose === "general",
+          )
+        : [];
+      setConnections(availableConnections);
+      setConnectionId((current) =>
+        availableConnections.some((item) => item.id === current)
+          ? current
+          : (availableConnections[0]?.id ?? ""),
+      );
+    } catch (error) {
+      setActivityError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load automation configuration.",
+      );
+    } finally {
+      setActivityLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadRuns();
-  }, [loadRuns]);
+    void loadManagementData();
+  }, [loadRuns, loadManagementData]);
+
+  useEffect(() => {
+    if (!connectionId) {
+      setAvailableActions([]);
+      setToolName("");
+      return;
+    }
+    let active = true;
+    setLoadingActions(true);
+    automationRulesApi
+      .actions(connectionId)
+      .then((result) => {
+        if (!active) return;
+        setAvailableActions(
+          Array.isArray(result.actions) ? result.actions : [],
+        );
+        setToolName((current) =>
+          result.actions.some((action) => action.name === current)
+            ? current
+            : "",
+        );
+      })
+      .catch((error) => {
+        if (active)
+          setRuleError(
+            error instanceof Error
+              ? error.message
+              : "Unable to discover integration actions.",
+          );
+      })
+      .finally(() => {
+        if (active) setLoadingActions(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [connectionId]);
+
+  useEffect(() => {
+    if (!connectionId) {
+      setChannels([]);
+      return;
+    }
+    let active = true;
+    setChannelsLoading(true);
+    automationRulesApi
+      .channels(connectionId)
+      .then((items) => {
+        if (active) setChannels(items);
+      })
+      .catch(() => {
+        if (active) setChannels([]);
+      })
+      .finally(() => {
+        if (active) setChannelsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [connectionId]);
+
+  const addCondition = () =>
+    setConditions((current) => ({
+      ...current,
+      rules: [
+        ...current.rules,
+        { field: "category", operator: "equals", value: "" },
+      ],
+    }));
+
+  const updateCondition = (
+    index: number,
+    patch: Partial<AutomationConditionRule>,
+  ) =>
+    setConditions((current) => ({
+      ...current,
+      rules: current.rules.map((rule, i) =>
+        i === index ? { ...rule, ...patch } : rule,
+      ),
+    }));
+
+  const createRule = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSavingRule(true);
+    setRuleError(null);
+    try {
+      const selectedConnection = connections.find(
+        (connection) => connection.id === connectionId,
+      );
+      if (!selectedConnection)
+        throw new Error(
+          "Connect a general-purpose integration before creating a rule.",
+        );
+      if (!toolName) throw new Error("Select an available write action.");
+      const parsed = JSON.parse(argumentsJson) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("Action arguments must be a JSON object.");
+      await automationRulesApi.create({
+        name: ruleName.trim(),
+        description: null,
+        trigger_event: triggerEvent,
+        connection_id: connectionId,
+        provider: selectedConnection.provider,
+        tool_name: toolName,
+        arguments_template: parsed as Record<string, unknown>,
+        conditions,
+        is_enabled: true,
+      });
+      setRuleName("");
+      setToolName("");
+      setArgumentsJson("{}");
+      setConditions({ logic: "all", rules: [] });
+      setShowRuleForm(false);
+      await loadManagementData();
+    } catch (error) {
+      setRuleError(
+        error instanceof Error
+          ? error.message
+          : "Unable to create automation rule.",
+      );
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const updateRule = async (rule: AutomationRule, enabled: boolean) => {
+    setRuleBusyId(rule.id);
+    setRuleError(null);
+    try {
+      await automationRulesApi.update(rule.id, { is_enabled: enabled });
+      await loadManagementData();
+    } catch (error) {
+      setRuleError(
+        error instanceof Error
+          ? error.message
+          : "Unable to update automation rule.",
+      );
+    } finally {
+      setRuleBusyId(null);
+    }
+  };
+
+  const deleteRule = async (rule: AutomationRule) => {
+    if (!window.confirm(`Delete the automation rule “${rule.name}”?`)) return;
+    setRuleBusyId(rule.id);
+    setRuleError(null);
+    try {
+      await automationRulesApi.remove(rule.id);
+      await loadManagementData();
+    } catch (error) {
+      setRuleError(
+        error instanceof Error
+          ? error.message
+          : "Unable to delete automation rule.",
+      );
+    } finally {
+      setRuleBusyId(null);
+    }
+  };
+
+  const enabledRules = rules.filter((rule) => rule.is_enabled).length;
+  const pendingApprovals = executions.filter(
+    (item) =>
+      item.status === "pending" ||
+      item.status === "awaiting_review" ||
+      Boolean(item.pending_action_id),
+  ).length;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Automations"
-        description="Monitor the support-resolution workflow for each incoming ticket."
-      />
-      <Panel title="Workflow stages">
-        <ol className="flex flex-wrap items-center gap-2 text-sm">
-          {stageOrder.map(([key, name], index) => (
-            <li key={key} className="flex items-center gap-2">
-              <span className="rounded-lg border bg-surface/60 px-3 py-1.5 font-medium">
-                {name}
-              </span>
-              {index < stageOrder.length - 1 && (
-                <ArrowRight className="h-4 w-4 text-muted-foreground" />
-              )}
-            </li>
-          ))}
-        </ol>
-      </Panel>
-      <Panel
-        title="Recent workflow runs"
-        action={
-          <span className="text-xs text-muted-foreground">{total} runs</span>
-        }
-        bodyClassName="p-3 sm:p-5"
-      >
-        {loading ? (
-          <div className="p-6 text-sm text-muted-foreground">
-            Loading workflow runs…
-          </div>
-        ) : error ? (
-          <div className="p-4">
-            <ErrorState message={error} onRetry={() => void loadRuns()} />
-          </div>
-        ) : runs.length === 0 ? (
-          <EmptyState
-            title="No workflow runs yet"
-            description="Runs will appear here when support tickets enter the resolution workflow."
-          />
-        ) : (
-          <ul className="space-y-3">
-            {runs.map((run) => {
-              const expanded = open === run.id;
-              const failed =
-                run.status === "failed" ||
-                run.stages.some((s) => s.status === "failed");
-              const awaiting =
-                run.status === "awaiting_review" ||
-                run.stages.some((s) => s.status === "awaiting_review");
-              const badgeClass = failed
-                ? meta.failed.badgeClass
-                : awaiting
-                  ? meta.awaiting_review.badgeClass
-                  : run.status === "completed"
-                    ? meta.completed.badgeClass
-                    : meta.running.badgeClass;
-              const stages: WorkflowStage[] = stageOrder.map(
-                ([key, label]) =>
-                  run.stages.find((stage) => stage.key === key) || {
-                    key,
-                    label,
-                    status: "pending",
-                    description: "Stage data has not been recorded.",
-                  },
-              );
-              return (
-                <li key={run.id} className="rounded-xl border">
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left"
-                    aria-expanded={expanded}
-                    onClick={() => setOpen(expanded ? null : run.id)}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">
-                        {run.ticket_id.slice(0, 8)} · {run.ticket_subject}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        Run {run.id.slice(0, 8)} · started{" "}
-                        {dateTime(run.started_at || run.created_at)}
-                      </p>
-                    </div>
-                    <div className="hidden gap-1 sm:flex">
-                      {stages.map((stage) => {
-                        const Icon = stageMeta(stage.status).icon;
-                        return (
-                          <Icon
-                            key={stage.key}
-                            className={cn(
-                              "h-4 w-4",
-                              stageMeta(stage.status).iconClass,
-                            )}
-                          />
-                        );
-                      })}
-                    </div>
-                    <Badge className={badgeClass}>{runLabel(run)}</Badge>
-                    <ChevronDown
-                      className={cn(
-                        "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
-                        expanded && "rotate-180",
-                      )}
-                    />
-                  </button>
-                  {expanded && (
-                    <div className="border-t px-4 py-4">
-                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span>
-                          {run.source} · {run.priority} ·{" "}
-                          {run.category || "Uncategorized"}
-                        </span>
-                        <Link
-                          className="font-medium text-primary hover:underline"
-                          href={`/inbox/${encodeURIComponent(run.ticket_id)}`}
-                        >
-                          Open ticket <ArrowRight className="inline h-3 w-3" />
-                        </Link>
-                      </div>
-                      <ol>
-                        {stages.map((stage, index) => {
-                          const info = stageMeta(stage.status);
-                          const Icon = info.icon;
-                          return (
-                            <li
-                              key={stage.key}
-                              className="relative flex gap-3 pb-4 last:pb-0"
-                            >
-                              {index < stages.length - 1 && (
-                                <span className="absolute left-[9px] top-6 h-full w-px bg-border" />
-                              )}
-                              <Icon
-                                className={cn(
-                                  "relative z-10 mt-0.5 h-5 w-5 shrink-0 bg-card",
-                                  info.iconClass,
-                                )}
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <p className="text-sm font-medium">
-                                    {stage.label}
-                                  </p>
-                                  <Badge className={info.badgeClass}>
-                                    {info.label}
-                                  </Badge>
-                                  <span className="ml-auto font-mono text-xs text-muted-foreground">
-                                    {dateTime(
-                                      stage.completed_at || stage.started_at,
-                                    )}
-                                  </span>
-                                </div>
-                                {stage.description && (
-                                  <p className="mt-0.5 text-sm text-muted-foreground">
-                                    {stage.description}
-                                  </p>
-                                )}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                      {run.error_message && (
-                        <p className="mt-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                          {run.error_message}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <div className="mt-4 flex justify-end border-t pt-3">
+        description="Create event-driven actions and monitor how support workflows run. External write actions require approval."
+        actions={
           <Button
             variant="outline"
-            size="sm"
-            onClick={() => void loadRuns()}
-            disabled={loading}
+            onClick={() => {
+              void loadManagementData();
+              void loadRuns();
+            }}
           >
             <RefreshCw className="mr-2 h-4 w-4" />
-            Refresh
+            Refresh all
           </Button>
+        }
+      />
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-sm text-muted-foreground">Automation rules</p>
+          <p className="mt-1 text-2xl font-semibold">{rules.length}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {enabledRules} enabled
+          </p>
         </div>
-      </Panel>
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-sm text-muted-foreground">Recent actions</p>
+          <p className="mt-1 text-2xl font-semibold">{executions.length}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Recorded automation executions
+          </p>
+        </div>
+        <div className="rounded-xl border bg-card p-4">
+          <p className="text-sm text-muted-foreground">Awaiting approval</p>
+          <p className="mt-1 text-2xl font-semibold">{pendingApprovals}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Actions requiring a decision
+          </p>
+        </div>
+      </div>
+
+      <div
+        className="flex flex-col gap-1 border-b sm:flex-row sm:items-center sm:gap-2"
+        role="tablist"
+        aria-label="Automation views"
+      >
+        <button
+          type="button"
+          role="tab"
+          id="automation-rules-tab"
+          aria-selected={activeTab === "rules"}
+          aria-controls="automation-rules-panel"
+          onClick={() => setActiveTab("rules")}
+          className={cn(
+            "inline-flex items-center justify-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
+            activeTab === "rules"
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Settings2 className="h-4 w-4" /> Automation rules
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
+            {rules.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="automation-workflows-tab"
+          aria-selected={activeTab === "workflows"}
+          aria-controls="automation-workflows-panel"
+          onClick={() => setActiveTab("workflows")}
+          className={cn(
+            "inline-flex items-center justify-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
+            activeTab === "workflows"
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <CircleDashed className="h-4 w-4" /> Ticket workflow runs
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
+            {totalRuns}
+          </span>
+        </button>
+      </div>
+
+      {activeTab === "rules" ? (
+        <div
+          role="tabpanel"
+          id="automation-rules-panel"
+          aria-labelledby="automation-rules-tab"
+          className="space-y-6"
+        >
+          <Panel
+            title="Automation rules"
+            description="Define what should happen when a support ticket changes."
+            action={
+              <Button
+                onClick={() => {
+                  setShowRuleForm((value) => !value);
+                  setRuleError(null);
+                }}
+              >
+                <Plus className="mr-2 h-4 w-4" />
+                {showRuleForm ? "Close form" : "Create rule"}
+              </Button>
+            }
+          >
+            {showRuleForm && (
+              <form
+                onSubmit={(event) => void createRule(event)}
+                className="mb-5 rounded-xl border bg-muted/20 p-4"
+              >
+                <div className="mb-4 flex items-center gap-2">
+                  <Settings2 className="h-4 w-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold">New automation rule</h3>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="space-y-1.5 text-sm font-medium">
+                    Rule name
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={ruleName}
+                      onChange={(event) => setRuleName(event.target.value)}
+                      placeholder="Notify team about new tickets"
+                      className="h-10 w-full rounded-md border bg-background px-3 font-normal"
+                    />
+                  </label>
+                  <label className="space-y-1.5 text-sm font-medium">
+                    When this happens
+                    <select
+                      value={triggerEvent}
+                      onChange={(event) =>
+                        setTriggerEvent(event.target.value as AutomationEvent)
+                      }
+                      className="h-10 w-full rounded-md border bg-background px-3 font-normal"
+                    >
+                      <option value="ticket_created">
+                        A ticket is created
+                      </option>
+                      <option value="ticket_urgent">
+                        A ticket is marked urgent
+                      </option>
+                      <option value="ticket_escalated">
+                        A ticket is escalated
+                      </option>
+                      <option value="ticket_resolved">
+                        A ticket is resolved
+                      </option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5 text-sm font-medium">
+                    Connected integration
+                    <select
+                      required
+                      value={connectionId}
+                      onChange={(event) => setConnectionId(event.target.value)}
+                      className="h-10 w-full rounded-md border bg-background px-3 font-normal"
+                    >
+                      <option value="">Select an integration</option>
+                      {connections.map((connection) => (
+                        <option key={connection.id} value={connection.id}>
+                          {connection.provider} · {connection.display_name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1.5 text-sm font-medium">
+                    Action to run
+                    <select
+                      required
+                      value={toolName}
+                      onChange={(event) => {
+                        setToolName(event.target.value);
+                        setArgumentsJson("{}");
+                      }}
+                      disabled={
+                        !connectionId ||
+                        loadingActions ||
+                        availableActions.length === 0
+                      }
+                      className="h-10 w-full rounded-md border bg-background px-3 font-mono text-xs font-normal"
+                    >
+                      <option value="">
+                        {loadingActions
+                          ? "Loading available actions…"
+                          : availableActions.length
+                            ? "Choose an action"
+                            : "No actions available"}
+                      </option>
+                      {availableActions.map((action) => (
+                        <option key={action.name} value={action.name}>
+                          {action.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {toolName &&
+                    availableActions.find((action) => action.name === toolName)
+                      ?.input_schema && (
+                      <div className="md:col-span-2 rounded-md border bg-muted/30 p-3 text-xs">
+                        <p className="font-medium">
+                          Selected action input schema
+                        </p>
+                        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
+                          {JSON.stringify(
+                            availableActions.find(
+                              (action) => action.name === toolName,
+                            )?.input_schema,
+                            null,
+                            2,
+                          )}
+                        </pre>
+                      </div>
+                    )}
+                  <div className="md:col-span-2 space-y-3 rounded-lg border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold">
+                          Run only when these conditions match
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Leave empty to run for every matching trigger.
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Condition logic"
+                          value={conditions.logic}
+                          onChange={(event) =>
+                            setConditions((current) => ({
+                              ...current,
+                              logic: event.target.value as "all" | "any",
+                            }))
+                          }
+                          className="h-9 rounded-md border bg-background px-2 text-sm"
+                        >
+                          <option value="all">Match all</option>
+                          <option value="any">Match any</option>
+                        </select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={addCondition}
+                        >
+                          Add condition
+                        </Button>
+                      </div>
+                    </div>
+                    {conditions.rules.map((condition, index) => (
+                      <div
+                        key={index}
+                        className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]"
+                      >
+                        <select
+                          aria-label="Condition field"
+                          value={condition.field}
+                          onChange={(event) =>
+                            updateCondition(index, {
+                              field: event.target
+                                .value as AutomationConditionRule["field"],
+                            })
+                          }
+                          className="h-9 rounded-md border bg-background px-2 text-sm"
+                        >
+                          <option value="category">Category</option>
+                          <option value="priority">Priority</option>
+                          <option value="status">Status</option>
+                          <option value="source">Source</option>
+                        </select>
+                        <select
+                          aria-label="Condition operator"
+                          value={condition.operator}
+                          onChange={(event) =>
+                            updateCondition(index, {
+                              operator: event.target
+                                .value as AutomationConditionRule["operator"],
+                            })
+                          }
+                          className="h-9 rounded-md border bg-background px-2 text-sm"
+                        >
+                          <option value="equals">Equals</option>
+                          <option value="not_equals">Does not equal</option>
+                          <option value="contains">Contains</option>
+                          <option value="not_contains">Does not contain</option>
+                          <option value="is_empty">Is empty</option>
+                          <option value="is_not_empty">Is not empty</option>
+                        </select>
+                        {condition.operator !== "is_empty" &&
+                        condition.operator !== "is_not_empty" ? (
+                          <input
+                            aria-label="Condition value"
+                            value={condition.value ?? ""}
+                            onChange={(event) =>
+                              updateCondition(index, {
+                                value: event.target.value,
+                              })
+                            }
+                            placeholder="Value (e.g. urgent)"
+                            className="h-9 rounded-md border bg-background px-3 text-sm"
+                          />
+                        ) : (
+                          <div className="flex items-center text-xs text-muted-foreground">
+                            No value required
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setConditions((current) => ({
+                              ...current,
+                              rules: current.rules.filter(
+                                (_, i) => i !== index,
+                              ),
+                            }))
+                          }
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  {channels.length > 0 && (
+                    <label className="space-y-1.5 text-sm font-medium md:col-span-2">
+                      Discovered destination (copy its ID into action arguments)
+                      <select
+                        onChange={(event) => {
+                          if (event.target.value) {
+                            const channel = channels.find(
+                              (item) => item.id === event.target.value,
+                            );
+                            if (channel) {
+                              try {
+                                const args = JSON.parse(
+                                  argumentsJson,
+                                ) as Record<string, unknown>;
+                                args.channel = channel.id;
+                                setArgumentsJson(JSON.stringify(args, null, 2));
+                              } catch {
+                                setArgumentsJson(
+                                  JSON.stringify(
+                                    { channel: channel.id },
+                                    null,
+                                    2,
+                                  ),
+                                );
+                              }
+                            }
+                          }
+                        }}
+                        className="h-10 w-full rounded-md border bg-background px-3 font-normal"
+                      >
+                        <option value="">
+                          {channelsLoading
+                            ? "Loading channels…"
+                            : "Choose a channel"}
+                        </option>
+                        {channels.map((channel) => (
+                          <option key={channel.id} value={channel.id}>
+                            #{channel.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label className="space-y-1.5 text-sm font-medium md:col-span-2">
+                    Action input arguments{" "}
+                    <span className="font-normal text-muted-foreground">
+                      (JSON for the selected action)
+                    </span>
+                    <textarea
+                      required
+                      rows={4}
+                      value={argumentsJson}
+                      onChange={(event) => setArgumentsJson(event.target.value)}
+                      className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs font-normal"
+                    />
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      Use the selected integration action's required input
+                      fields. Ticket placeholders are supported where the action
+                      accepts text values: {"{{ticket.id}}"},{" "}
+                      {"{{ticket.subject}}"}, {"{{ticket.body}}"},{" "}
+                      {"{{ticket.customer_email}}"}, {"{{ticket.priority}}"},{" "}
+                      {"{{ticket.status}}"}, {"{{ticket.category}}"}.
+                    </span>
+                  </label>
+                </div>
+                {ruleError && (
+                  <p role="alert" className="mt-3 text-sm text-destructive">
+                    {ruleError}
+                  </p>
+                )}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    Only connected general-purpose integrations are available.
+                    Support inbox connections remain read-only.
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setShowRuleForm(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={
+                        savingRule || connections.length === 0 || loadingActions
+                      }
+                    >
+                      {savingRule ? "Creating…" : "Create rule"}
+                    </Button>
+                  </div>
+                </div>
+                {connections.length === 0 && (
+                  <p className="mt-2 text-xs text-amber-700">
+                    Connect a general-purpose integration on the Connections
+                    page first.
+                  </p>
+                )}
+              </form>
+            )}
+
+            {activityError && (
+              <div className="mb-3">
+                <ErrorState
+                  message={activityError}
+                  onRetry={() => void loadManagementData()}
+                />
+              </div>
+            )}
+            {ruleError && !showRuleForm && (
+              <p role="alert" className="mb-3 text-sm text-destructive">
+                {ruleError}
+              </p>
+            )}
+            {activityLoading ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                Loading automation rules…
+              </p>
+            ) : rules.length === 0 ? (
+              <EmptyState
+                title="No automation rules yet"
+                description="Create your first rule to connect ticket events to actions in your connected tools."
+                action={
+                  <Button size="sm" onClick={() => setShowRuleForm(true)}>
+                    <Plus className="mr-2 h-4 w-4" />
+                    Create your first rule
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {rules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">{rule.name}</p>
+                        <Badge
+                          className={
+                            rule.is_enabled
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-100 text-slate-600"
+                          }
+                        >
+                          {rule.is_enabled ? "Enabled" : "Disabled"}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {rule.trigger_event.replaceAll("_", " ")}{" "}
+                        <span className="px-1">·</span> {rule.provider}{" "}
+                        <span className="px-1">·</span>{" "}
+                        <span className="font-mono text-xs">
+                          {rule.tool_name}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={ruleBusyId === rule.id}
+                        onClick={() => void updateRule(rule, !rule.is_enabled)}
+                      >
+                        {rule.is_enabled ? "Disable" : "Enable"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        disabled={ruleBusyId === rule.id}
+                        aria-label={`Delete ${rule.name}`}
+                        onClick={() => void deleteRule(rule)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Automation activity"
+            description="A record of actions triggered by your rules, including actions waiting for approval."
+          >
+            {activityLoading ? (
+              <p className="py-5 text-sm text-muted-foreground">
+                Loading activity…
+              </p>
+            ) : executions.length === 0 ? (
+              <EmptyState
+                title="No automation activity yet"
+                description="When a ticket matches an enabled rule, its action will appear here."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[650px] text-left text-sm">
+                  <thead>
+                    <tr className="border-b text-xs text-muted-foreground">
+                      <th className="px-3 py-3 font-medium">Action / rule</th>
+                      <th className="px-3 py-3 font-medium">Trigger</th>
+                      <th className="px-3 py-3 font-medium">Status</th>
+                      <th className="px-3 py-3 font-medium">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {executions.map((execution) => {
+                      const status = getStatus(execution.status);
+                      return (
+                        <tr key={execution.id}>
+                          <td className="px-3 py-3">
+                            <p className="font-medium">
+                              {execution.rule_name || "Automation"}
+                            </p>
+                            <p className="mt-0.5 max-w-[360px] truncate text-xs text-muted-foreground">
+                              {execution.ticket_subject || execution.ticket_id}
+                            </p>
+                            {execution.detail && (
+                              <p className="mt-1 max-w-[420px] text-xs text-muted-foreground">
+                                {execution.detail}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-muted-foreground">
+                            {(execution.trigger_event || "").replaceAll(
+                              "_",
+                              " ",
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <Badge className={status.badgeClass}>
+                              {status.label}
+                            </Badge>
+                            {execution.pending_action_id && (
+                              <p className="mt-1 text-xs text-amber-700">
+                                Approval required
+                              </p>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
+                            {dateTime(execution.created_at)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          id="automation-workflows-panel"
+          aria-labelledby="automation-workflows-tab"
+          className="space-y-6"
+        >
+          <Panel
+            title="Ticket workflow"
+            description="The stages a ticket moves through during AI-assisted support resolution."
+          >
+            <ol className="flex flex-wrap items-center gap-2">
+              {stageOrder.map(([key, label], index) => (
+                <li key={key} className="flex items-center gap-2">
+                  <span className="rounded-lg border bg-muted/30 px-3 py-2 text-sm font-medium">
+                    {label}
+                  </span>
+                  {index < stageOrder.length - 1 && (
+                    <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </Panel>
+
+          <Panel
+            title="Workflow runs"
+            description="Inspect the processing history for individual support tickets."
+            action={
+              <span className="text-xs text-muted-foreground">
+                {totalRuns} runs
+              </span>
+            }
+            bodyClassName="p-3 sm:p-5"
+          >
+            {runsLoading ? (
+              <p className="p-5 text-sm text-muted-foreground">
+                Loading workflow runs…
+              </p>
+            ) : runsError ? (
+              <ErrorState message={runsError} onRetry={() => void loadRuns()} />
+            ) : runs.length === 0 ? (
+              <EmptyState
+                title="No workflow runs yet"
+                description="Runs will appear here when support tickets enter the resolution workflow."
+              />
+            ) : (
+              <ul className="space-y-2">
+                {runs.map((run) => {
+                  const expanded = expandedRun === run.id;
+                  const status = getStatus(getRunStatus(run));
+                  const Icon = status.icon;
+                  const stages: WorkflowStage[] = stageOrder.map(
+                    ([key, label]) =>
+                      run.stages.find((stage) => stage.key === key) ?? {
+                        key,
+                        label,
+                        status: "pending",
+                        description: "Stage data has not been recorded.",
+                      },
+                  );
+                  return (
+                    <li
+                      key={run.id}
+                      className="overflow-hidden rounded-xl border"
+                    >
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-3 p-4 text-left hover:bg-muted/30"
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedRun(expanded ? null : run.id)}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">
+                            {(run.ticket_id || run.id).slice(0, 8)} ·{" "}
+                            {run.ticket_subject || "Untitled ticket"}
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Run {run.id.slice(0, 8)} ·{" "}
+                            {dateTime(run.started_at || run.created_at)}
+                          </p>
+                        </div>
+                        <div className="hidden items-center gap-1 md:flex">
+                          {stages.map((stage) => {
+                            const stageStatus = getStatus(stage.status);
+                            const StageIcon = stageStatus.icon;
+                            return (
+                              <StageIcon
+                                key={stage.key}
+                                className={cn("h-4 w-4", stageStatus.iconClass)}
+                                aria-label={`${stage.label}: ${stageStatus.label}`}
+                              />
+                            );
+                          })}
+                        </div>
+                        <Badge className={status.badgeClass}>
+                          <Icon className="mr-1 h-3 w-3" />
+                          {status.label}
+                        </Badge>
+                        <ChevronDown
+                          className={cn(
+                            "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
+                            expanded && "rotate-180",
+                          )}
+                        />
+                      </button>
+                      {expanded && (
+                        <div className="border-t bg-muted/10 px-4 py-4">
+                          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span>
+                              {run.source || "Unknown source"} ·{" "}
+                              {run.priority || "—"} ·{" "}
+                              {run.category || "Uncategorized"}
+                            </span>
+                            <Link
+                              className="font-medium text-primary hover:underline"
+                              href={`/inbox/${encodeURIComponent(run.ticket_id)}`}
+                            >
+                              Open ticket{" "}
+                              <ArrowRight className="inline h-3 w-3" />
+                            </Link>
+                          </div>
+                          <ol className="space-y-4">
+                            {stages.map((stage) => {
+                              const stageStatus = getStatus(stage.status);
+                              const StageIcon = stageStatus.icon;
+                              return (
+                                <li key={stage.key} className="flex gap-3">
+                                  <StageIcon
+                                    className={cn(
+                                      "mt-0.5 h-5 w-5 shrink-0",
+                                      stageStatus.iconClass,
+                                    )}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <p className="text-sm font-medium">
+                                        {stage.label}
+                                      </p>
+                                      <Badge className={stageStatus.badgeClass}>
+                                        {stageStatus.label}
+                                      </Badge>
+                                      <span className="ml-auto text-xs text-muted-foreground">
+                                        {dateTime(
+                                          stage.completed_at ||
+                                            stage.started_at,
+                                        )}
+                                      </span>
+                                    </div>
+                                    {stage.description && (
+                                      <p className="mt-1 text-sm text-muted-foreground">
+                                        {stage.description}
+                                      </p>
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                          {run.error_message && (
+                            <p className="mt-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                              {run.error_message}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <div className="mt-4 flex justify-end border-t pt-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void loadRuns()}
+                disabled={runsLoading}
+              >
+                <RefreshCw className="mr-2 h-4 w-4" />
+                Refresh runs
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      )}
     </div>
   );
 }

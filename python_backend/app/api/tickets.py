@@ -45,8 +45,8 @@ def create_ticket(payload: TicketCreate, db: DbSession, user: CurrentUser):
         body=payload.body.strip(),
         source=payload.source,
         status="possible_duplicate" if duplicate else "triaged",
-        category=triage["category"],
-        priority=triage["priority"],
+        category=(payload.category.strip() if payload.category else triage["category"]),
+        priority=(payload.priority or triage["priority"]),
         triage={
             **triage,
             "customer_history": customer_history(
@@ -69,6 +69,11 @@ def create_ticket(payload: TicketCreate, db: DbSession, user: CurrentUser):
     from app.services.ticket_workflow_service import start_ticket_workflow
 
     start_ticket_workflow(db, ticket)
+    db.refresh(ticket)
+    from app.services.automation_service import dispatch_ticket_event_safely
+    dispatch_ticket_event_safely(db, ticket, "ticket_created")
+    if str(ticket.priority).lower() == "urgent":
+        dispatch_ticket_event_safely(db, ticket, "ticket_urgent")
     db.refresh(ticket)
     return ticket
 
@@ -390,6 +395,9 @@ def review_ticket(
         except (LookupError, PermissionError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    if decision in {"escalate", "resolve"}:
+        from app.services.automation_service import dispatch_ticket_event_safely
+        dispatch_ticket_event_safely(db, ticket, "ticket_escalated" if decision == "escalate" else "ticket_resolved")
     db.refresh(ticket)
     return ticket
 

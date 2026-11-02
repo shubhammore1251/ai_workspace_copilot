@@ -19,9 +19,12 @@ export const API_URLS = {
     list: "/conversations",
     create: "/conversations",
     detail: (conversationId: string) => `/conversations/${id(conversationId)}`,
-    files: (conversationId: string) => `/conversations/${id(conversationId)}/files`,
-    messages: (conversationId: string) => `/conversations/${id(conversationId)}/messages`,
-    executions: (conversationId: string) => `/conversations/${id(conversationId)}/executions`,
+    files: (conversationId: string) =>
+      `/conversations/${id(conversationId)}/files`,
+    messages: (conversationId: string) =>
+      `/conversations/${id(conversationId)}/messages`,
+    executions: (conversationId: string) =>
+      `/conversations/${id(conversationId)}/executions`,
     execution: (conversationId: string, executionId: string) =>
       `/conversations/${id(conversationId)}/executions/${id(executionId)}`,
   },
@@ -52,7 +55,8 @@ export const API_URLS = {
     disconnect: (connectionId: string) =>
       `/connectors/connections/${id(connectionId)}`,
     supportMailboxes: "/connectors/support-mailboxes",
-    supportMailbox: (mailboxId: string) => `/connectors/support-mailboxes/${id(mailboxId)}`,
+    supportMailbox: (mailboxId: string) =>
+      `/connectors/support-mailboxes/${id(mailboxId)}`,
   },
   integrations: {
     credentials: "/integrations/credentials",
@@ -68,6 +72,11 @@ export const API_URLS = {
     deny: (actionId: string) => `/pending-actions/${id(actionId)}/deny`,
   },
   automations: {
+    actions: "/automations/actions",
+    channels: "/automations/channels",
+    rules: "/automations/rules",
+    rule: (ruleId: string) => `/automations/rules/${id(ruleId)}`,
+    executions: "/automations/executions",
     runs: "/automations/runs",
     run: (runId: string) => `/automations/runs/${id(runId)}`,
   },

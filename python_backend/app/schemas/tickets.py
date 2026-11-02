@@ -8,6 +8,8 @@ class TicketCreate(BaseModel):
     subject: str = Field(min_length=3, max_length=300)
     body: str = Field(min_length=5, max_length=20000)
     source: Literal["portal", "email", "slack", "teams", "api"] = "portal"
+    category: str | None = Field(default=None, min_length=1, max_length=50)
+    priority: Literal["normal", "high", "urgent"] | None = None
 
 class TicketResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

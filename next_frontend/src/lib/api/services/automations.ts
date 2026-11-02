@@ -1,10 +1,17 @@
-import { apiGet } from "../request";
+import {
+  apiGet,
+  apiGetPaginated,
+  apiDelete,
+  apiPatch,
+  apiPost,
+} from "../request";
 import { API_URLS } from "../urls";
+import type { PaginatedResult } from "../types";
 
 export interface WorkflowStage {
   key: string;
   label: string;
-  status: "pending" | "running" | "completed" | "failed" | "awaiting_review" | "skipped" | string;
+  status: string;
   started_at?: string | null;
   completed_at?: string | null;
   description?: string | null;
@@ -27,16 +34,236 @@ export interface WorkflowRun {
   updated_at: string;
 }
 
-export interface WorkflowRunList {
-  items: WorkflowRun[];
-  total: number;
-  limit: number;
-  offset: number;
+export type AutomationEvent =
+  | "ticket_created"
+  | "ticket_urgent"
+  | "ticket_escalated"
+  | "ticket_resolved";
+
+export interface AutomationConditionRule {
+  field: "category" | "priority" | "status" | "source";
+  operator:
+    | "equals"
+    | "not_equals"
+    | "contains"
+    | "not_contains"
+    | "is_empty"
+    | "is_not_empty";
+  value?: string;
+}
+
+export interface AutomationConditions {
+  logic: "all" | "any";
+  rules: AutomationConditionRule[];
+}
+
+export interface AutomationChannel {
+  id: string;
+  name: string;
+}
+
+export interface AutomationAction {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown> | null;
+}
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  description: string | null;
+  trigger_event: AutomationEvent;
+  connection_id: string;
+  provider: string;
+  tool_name: string;
+  arguments_template: Record<string, unknown>;
+  conditions: AutomationConditions;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationExecution {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  ticket_id: string;
+  ticket_subject: string;
+  trigger_event: AutomationEvent;
+  pending_action_id: string | null;
+  status: string;
+  detail: string | null;
+  created_at: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function extractItems<T>(response: unknown, keys: string[]): T[] {
+  if (Array.isArray(response)) return response as T[];
+
+  const record = asRecord(response);
+  if (!record) return [];
+
+  for (const key of keys) {
+    if (Array.isArray(record[key])) return record[key] as T[];
+  }
+
+  const nested = asRecord(record.data);
+  if (nested) {
+    for (const key of keys) {
+      if (Array.isArray(nested[key])) return nested[key] as T[];
+    }
+  }
+
+  return [];
+}
+
+function extractTotal(response: unknown, fallback: number): number {
+  const record = asRecord(response);
+  if (!record) return fallback;
+
+  if (typeof record.total === "number") return record.total;
+
+  const nested = asRecord(record.data);
+  return typeof nested?.total === "number" ? nested.total : fallback;
 }
 
 export const automationsApi = {
-  runs: (params: { limit?: number; offset?: number; status?: string } = {}) =>
-    apiGet<WorkflowRunList>(API_URLS.automations.runs, { params }),
-  run: (runId: string) =>
-    apiGet<WorkflowRun>(API_URLS.automations.run(runId)),
+  runs: async (
+    params: { limit?: number; offset?: number; status?: string } = {},
+  ): Promise<PaginatedResult<WorkflowRun>> => {
+    const response = await apiGetPaginated<WorkflowRun>(
+      API_URLS.automations.runs,
+      params,
+    );
+
+    const data = Array.isArray(response?.data) ? response.data : [];
+
+    return {
+      ...response,
+      data: data
+        .filter((run): run is WorkflowRun =>
+          Boolean(run && typeof run === "object"),
+        )
+        .map((run) => ({
+          ...run,
+          stages: Array.isArray(run.stages) ? run.stages : [],
+        })),
+      pagination: response?.pagination ?? null,
+    };
+  },
+
+  run: (runId: string) => apiGet<WorkflowRun>(API_URLS.automations.run(runId)),
+};
+
+export const automationRulesApi = {
+  channels: async (connectionId: string): Promise<AutomationChannel[]> => {
+    const response = await apiGet<unknown>(API_URLS.automations.channels, {
+      params: { connection_id: connectionId },
+    });
+    const record = asRecord(response);
+    const nested = asRecord(record?.data);
+    const source = nested ?? record;
+    return Array.isArray(source?.channels)
+      ? source.channels.flatMap((item): AutomationChannel[] => {
+          const channel = asRecord(item);
+          return channel &&
+            typeof channel.id === "string" &&
+            typeof channel.name === "string"
+            ? [{ id: channel.id, name: channel.name }]
+            : [];
+        })
+      : [];
+  },
+
+  actions: async (connectionId: string) => {
+    const response = await apiGet<unknown>(API_URLS.automations.actions, {
+      params: { connection_id: connectionId },
+    });
+
+    const record = asRecord(response);
+    const nested = asRecord(record?.data);
+    const source = nested ?? record;
+
+    return {
+      provider: typeof source?.provider === "string" ? source.provider : "",
+      actions: Array.isArray(source?.actions)
+        ? source.actions.flatMap((action): AutomationAction[] => {
+            if (typeof action === "string") {
+              return [{ name: action, description: "", input_schema: null }];
+            }
+            const item = asRecord(action);
+            if (!item || typeof item.name !== "string") return [];
+            return [
+              {
+                name: item.name,
+                description:
+                  typeof item.description === "string" ? item.description : "",
+                input_schema: asRecord(item.input_schema),
+              },
+            ];
+          })
+        : [],
+    };
+  },
+
+  list: async () => {
+    const response = await apiGet<unknown>(API_URLS.automations.rules);
+
+    const items = extractItems<AutomationRule>(response, [
+      "items",
+      "rules",
+      "data",
+    ]);
+
+    const record = asRecord(response);
+    const nested = asRecord(record?.data);
+    const source = nested ?? record;
+
+    return {
+      items: items.filter((item) => Boolean(item && typeof item === "object")),
+      supported_events: Array.isArray(source?.supported_events)
+        ? (source.supported_events as AutomationEvent[])
+        : [],
+    };
+  },
+
+  create: (payload: Omit<AutomationRule, "id" | "created_at" | "updated_at">) =>
+    apiPost<AutomationRule>(API_URLS.automations.rules, payload),
+
+  update: (
+    ruleId: string,
+    payload: Partial<
+      Pick<
+        AutomationRule,
+        | "name"
+        | "description"
+        | "arguments_template"
+        | "conditions"
+        | "is_enabled"
+      >
+    >,
+  ) => apiPatch<AutomationRule>(API_URLS.automations.rule(ruleId), payload),
+
+  remove: (ruleId: string) =>
+    apiDelete<void>(API_URLS.automations.rule(ruleId)),
+
+  executions: async () => {
+    const response = await apiGet<unknown>(API_URLS.automations.executions);
+
+    const items = extractItems<AutomationExecution>(response, [
+      "items",
+      "executions",
+      "data",
+    ]);
+
+    return {
+      items: items.filter((item) => Boolean(item && typeof item === "object")),
+      total: extractTotal(response, items.length),
+    };
+  },
 };

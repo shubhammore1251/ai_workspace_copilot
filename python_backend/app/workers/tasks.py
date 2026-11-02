@@ -101,6 +101,100 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
             return {"status": "failed", "execution_id": execution_id}
 
 
+
+
+@celery_app.task(
+    bind=True,
+    name="awc.execute_automation",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def execute_automation(self, execution_id: str) -> dict[str, str]:
+    """Execute one persisted automation run and record its terminal outcome."""
+    from app.models.automation_rule import AutomationExecution, AutomationRule
+    from app.models.connector_connection import ConnectorConnection
+    from app.services.composio_tool_service import execute_composio_tool_for_connection
+    from app.tools.registry import classify_tool_name, provider_for_tool_name
+
+    execution_uuid = uuid.UUID(execution_id)
+    with SessionLocal() as db:
+        execution = db.scalar(
+            select(AutomationExecution)
+            .where(AutomationExecution.id == execution_uuid)
+            .with_for_update()
+        )
+        if execution is None:
+            return {"status": "missing", "execution_id": execution_id}
+        if execution.status in {"succeeded", "failed", "skipped"}:
+            return {"status": execution.status, "execution_id": execution_id}
+
+        rule = db.scalar(
+            select(AutomationRule).where(
+                AutomationRule.id == execution.rule_id,
+                AutomationRule.user_id == execution.user_id,
+            )
+        )
+        connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == execution.connection_id,
+                ConnectorConnection.user_id == execution.user_id,
+                ConnectorConnection.provider == (rule.provider if rule else None),
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id.is_not(None),
+                ConnectorConnection.purpose == "general",
+            )
+        )
+        if (
+            rule is None
+            or connection is None
+            or not execution.action_type
+            or provider_for_tool_name(execution.action_type) != connection.provider
+            or classify_tool_name(execution.action_type, connection.provider) != "write"
+        ):
+            execution.status = "failed"
+            execution.error = "Automation rule or connected account is no longer valid."
+            execution.detail = "Execution stopped before the external action."
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "failed", "execution_id": execution_id}
+
+        execution.status = "running"
+        execution.started_at = datetime.now(timezone.utc)
+        execution.celery_task_id = self.request.id
+        execution.detail = "Executing configured integration action."
+        db.commit()
+
+        try:
+            output = execute_composio_tool_for_connection(
+                db,
+                connection,
+                execution.action_type,
+                dict(execution.action_input or {}),
+                expected_access="write",
+            )
+            execution = db.get(AutomationExecution, execution_uuid)
+            if execution is None:
+                return {"status": "missing", "execution_id": execution_id}
+            execution.status = "succeeded"
+            execution.result = json.loads(json.dumps(output, default=str))
+            execution.error = None
+            execution.detail = "Integration action executed successfully."
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "succeeded", "execution_id": execution_id}
+        except Exception as exc:
+            db.rollback()
+            logger.exception("Automation execution %s failed", execution_id)
+            failed = db.get(AutomationExecution, execution_uuid)
+            if failed is not None:
+                failed.status = "failed"
+                failed.error = str(exc)[:4000]
+                failed.detail = "Integration action failed."
+                failed.completed_at = datetime.now(timezone.utc)
+                db.commit()
+            return {"status": "failed", "execution_id": execution_id}
+
+
 @celery_app.task(
     bind=True,
     name="awc.resolve_support_ticket",

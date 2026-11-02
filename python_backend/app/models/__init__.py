@@ -13,6 +13,7 @@ from app.models.support_mailbox import SupportMailbox
 from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.workspace import Workspace
 from app.models.email_otp import EmailOtp
+from app.models.automation_rule import AutomationRule, AutomationExecution
 
 __all__ = [
     "User",
@@ -31,4 +32,6 @@ __all__ = [
     "TicketWorkflowRun",
     "Workspace",
     "EmailOtp",
+    "AutomationRule",
+    "AutomationExecution",
 ]

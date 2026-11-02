@@ -1,19 +1,376 @@
+import logging
 import uuid
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user
+from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
+from app.models.automation_rule import AutomationExecution, AutomationRule
+from app.models.connector_connection import ConnectorConnection
 from app.models.support_ticket import SupportTicket
 from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.user import User
+from app.services.automation_service import SUPPORTED_EVENTS, validate_conditions
+from app.tools.registry import classify_tool_name, provider_for_tool_name
+from app.services.composio_client import get_composio_client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/automations", tags=["Automations"])
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+class AutomationRuleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    trigger_event: str
+    connection_id: uuid.UUID
+    provider: str = Field(min_length=2, max_length=50)
+    tool_name: str = Field(min_length=3, max_length=160)
+    arguments_template: dict[str, Any]
+    conditions: dict[str, Any] = Field(default_factory=lambda: {"logic": "all", "rules": []})
+    execution_mode: str = Field(default="auto", pattern="^(approval|auto)$")
+    is_enabled: bool = True
+
+    @field_validator("conditions")
+    @classmethod
+    def validate_rule_conditions(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_conditions(value)
+
+
+class AutomationRuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    arguments_template: dict[str, Any] | None = None
+    conditions: dict[str, Any] | None = None
+    execution_mode: str | None = Field(default=None, pattern="^(approval|auto)$")
+    is_enabled: bool | None = None
+
+    @field_validator("conditions")
+    @classmethod
+    def validate_rule_conditions(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return validate_conditions(value) if value is not None else None
+
+
+def _rule_payload(rule: AutomationRule) -> dict:
+    return {
+        "id": str(rule.id),
+        "name": rule.name,
+        "description": rule.description,
+        "trigger_event": rule.trigger_event,
+        "connection_id": str(rule.connection_id),
+        "provider": rule.provider,
+        "tool_name": rule.tool_name,
+        "arguments_template": rule.arguments_template,
+        "conditions": rule.conditions or {"logic": "all", "rules": []},
+        "execution_mode": "auto",
+        "is_enabled": rule.is_enabled,
+        "created_at": rule.created_at,
+        "updated_at": rule.updated_at,
+    }
+
+
+def _composio_tool_value(tool: Any, key: str) -> Any:
+    """Read metadata from either SDK model objects or dictionary responses."""
+    if isinstance(tool, dict):
+        return tool.get(key)
+    return getattr(tool, key, None)
+
+
+def _composio_input_schema(tool: Any) -> dict[str, Any] | None:
+    """Convert the schema exposed by Composio/LangChain into JSON Schema."""
+    args_schema = _composio_tool_value(tool, "args_schema")
+    if args_schema is not None:
+        for method_name in ("model_json_schema", "schema"):
+            method = getattr(args_schema, method_name, None)
+            if callable(method):
+                try:
+                    schema = method()
+                except Exception:
+                    logger.exception("Unable to serialize Composio args_schema")
+                    continue
+                if isinstance(schema, dict):
+                    return schema
+
+    # Older Composio SDK objects may expose the raw input schema instead.
+    for key in ("input_parameters", "input_schema", "parameters"):
+        schema = _composio_tool_value(tool, key)
+        if hasattr(schema, "model_dump"):
+            schema = schema.model_dump()
+        elif hasattr(schema, "dict"):
+            schema = schema.dict()
+        if isinstance(schema, dict):
+            return schema
+    return None
+
+
+@router.get("/actions")
+def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: CurrentUser):
+    """List safe, non-destructive write actions for one connected account."""
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+            ConnectorConnection.purpose == "general",
+        )
+    )
+    if connection is None:
+        raise HTTPException(404, "Connected general-purpose integration not found")
+
+    if not connection.composio_user_id:
+        raise HTTPException(409, "The integration is missing its Composio user identifier")
+
+    toolkit_slug = (connection.toolkit_slug or connection.provider).strip().lower()
+    if not toolkit_slug:
+        raise HTTPException(409, "The integration is missing its Composio toolkit identifier")
+
+    try:
+        # Use the persisted toolkit slug, not the app's provider display key.
+        # Composio tools.get returns LangChain tools whose input schema is
+        # exposed through args_schema in the installed integration.
+        discovered_tools = get_composio_client().tools.get(
+            connection.composio_user_id,
+            toolkits=[toolkit_slug],
+            limit=100,
+        )
+
+        action_map: dict[str, dict[str, Any]] = {}
+        for tool in discovered_tools or []:
+            name = _composio_tool_value(tool, "name") or _composio_tool_value(tool, "slug")
+            if not name:
+                continue
+
+            name = str(name).strip().upper()
+            if provider_for_tool_name(name) != connection.provider:
+                continue
+            if classify_tool_name(name, connection.provider) != "write":
+                continue
+
+            action_map[name] = {
+                "name": name,
+                "description": str(_composio_tool_value(tool, "description") or ""),
+                "input_schema": _composio_input_schema(tool),
+            }
+
+        actions = [action_map[name] for name in sorted(action_map)]
+        logger.info(
+            "Automation action discovery completed: connection_id=%s provider=%s toolkit=%s count=%d",
+            connection.id,
+            connection.provider,
+            toolkit_slug,
+            len(actions),
+        )
+        return {"provider": connection.provider, "actions": actions}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(
+            "Automation action discovery failed: connection_id=%s provider=%s toolkit=%s",
+            connection.id,
+            connection.provider,
+            toolkit_slug,
+        )
+        # Keep credentials and provider response bodies out of the API response;
+        # the full traceback is available in backend logs for diagnosis.
+        raise HTTPException(
+            status_code=502,
+            detail=f"Composio action discovery failed ({type(exc).__name__}). Check backend logs.",
+        ) from exc
+
+
+@router.get("/channels")
+def list_automation_channels(
+    connection_id: uuid.UUID, db: DbSession, user: CurrentUser
+):
+    """Discover selectable channels for supported messaging integrations."""
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+            ConnectorConnection.purpose == "general",
+        )
+    )
+    if connection is None:
+        raise HTTPException(404, "Connected general-purpose integration not found")
+
+    # Resource discovery is isolated behind provider adapters. Add adapters here
+    # without adding provider-specific state or logic to the frontend.
+    resource_tools = {"slack": "SLACK_LIST_CONVERSATIONS"}
+    tool_name = resource_tools.get(connection.provider.lower())
+    if not tool_name:
+        return {"provider": connection.provider, "channels": []}
+    try:
+        result = get_composio_client().tools.execute(
+            tool_name,
+            arguments={"types": "public_channel,private_channel", "exclude_archived": True},
+            user_id=connection.composio_user_id,
+            connected_account_id=str(connection.connected_account_id),
+            dangerously_skip_version_check=True,
+        )
+        payload = getattr(result, "data", None) or result
+        if isinstance(payload, dict):
+            rows = payload.get("channels") or payload.get("data", {}).get("channels", [])
+        else:
+            rows = []
+        channels = [
+            {"id": str(item.get("id") or item.get("channel_id")), "name": str(item.get("name") or "")}
+            for item in rows
+            if isinstance(item, dict) and (item.get("id") or item.get("channel_id")) and item.get("name")
+        ]
+        return {"provider": connection.provider, "channels": channels}
+    except Exception as exc:
+        raise HTTPException(502, "Unable to discover channels for this integration") from exc
+
+
+@router.get("/rules")
+def list_rules(db: DbSession, user: CurrentUser):
+    rules = db.scalars(
+        select(AutomationRule)
+        .where(AutomationRule.user_id == user.id)
+        .order_by(AutomationRule.created_at.desc())
+    ).all()
+    return {
+        "items": [_rule_payload(rule) for rule in rules],
+        "supported_events": sorted(SUPPORTED_EVENTS),
+    }
+
+
+@router.post("/rules", dependencies=[Depends(require_csrf)])
+def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser):
+    if payload.trigger_event not in SUPPORTED_EVENTS:
+        raise HTTPException(422, "Unsupported automation trigger")
+    try:
+        payload.conditions = validate_conditions(payload.conditions)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if (
+        provider_for_tool_name(payload.tool_name) != payload.provider
+        or classify_tool_name(payload.tool_name, payload.provider) != "write"
+    ):
+        raise HTTPException(
+            422,
+            "Automation actions must be recognized, non-destructive write actions for the selected provider",
+        )
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == payload.connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.provider == payload.provider,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+            ConnectorConnection.purpose == "general",
+        )
+    )
+    if connection is None:
+        raise HTTPException(
+            409, "Select an active general-purpose connection owned by this workspace"
+        )
+    rule = AutomationRule(user_id=user.id, **payload.model_dump())
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return _rule_payload(rule)
+
+
+@router.patch("/rules/{rule_id}", dependencies=[Depends(require_csrf)])
+def update_rule(
+    rule_id: uuid.UUID, payload: AutomationRuleUpdate, db: DbSession, user: CurrentUser
+):
+    rule = db.scalar(
+        select(AutomationRule).where(
+            AutomationRule.id == rule_id, AutomationRule.user_id == user.id
+        )
+    )
+    if rule is None:
+        raise HTTPException(404, "Automation rule not found")
+    changes = payload.model_dump(exclude_unset=True)
+    if "conditions" in changes:
+        try:
+            changes["conditions"] = validate_conditions(changes["conditions"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    for key, value in changes.items():
+        setattr(rule, key, value)
+    db.commit()
+    db.refresh(rule)
+    return _rule_payload(rule)
+
+
+@router.delete(
+    "/rules/{rule_id}", status_code=204, dependencies=[Depends(require_csrf)]
+)
+def delete_rule(rule_id: uuid.UUID, db: DbSession, user: CurrentUser):
+    rule = db.scalar(
+        select(AutomationRule).where(
+            AutomationRule.id == rule_id, AutomationRule.user_id == user.id
+        )
+    )
+    if rule is None:
+        raise HTTPException(404, "Automation rule not found")
+    db.delete(rule)
+    db.commit()
+
+
+@router.get("/executions")
+def list_executions(
+    db: DbSession,
+    user: CurrentUser,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    rows = db.execute(
+        select(AutomationExecution, AutomationRule, SupportTicket)
+        .join(AutomationRule, AutomationRule.id == AutomationExecution.rule_id)
+        .join(SupportTicket, SupportTicket.id == AutomationExecution.ticket_id)
+        .where(
+            AutomationExecution.user_id == user.id,
+            AutomationRule.user_id == user.id,
+            SupportTicket.user_id == user.id,
+        )
+        .order_by(AutomationExecution.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(AutomationExecution)
+            .where(AutomationExecution.user_id == user.id)
+        )
+        or 0
+    )
+    return {
+        "items": [
+            {
+                "id": str(ex.id),
+                "rule_id": str(rule.id),
+                "rule_name": rule.name,
+                "ticket_id": str(ticket.id),
+                "ticket_subject": ticket.subject,
+                "trigger_event": ex.trigger_event,
+                "pending_action_id": str(ex.pending_action_id)
+                if ex.pending_action_id
+                else None,
+                "status": ex.status,
+                "detail": ex.detail,
+                "created_at": ex.created_at,
+            }
+            for ex, rule, ticket in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/runs")
@@ -32,9 +389,7 @@ def list_workflow_runs(
     if status_filter:
         query = query.where(TicketWorkflowRun.status == status_filter)
     rows = db.execute(
-        query.order_by(TicketWorkflowRun.created_at.desc())
-        .offset(offset)
-        .limit(limit)
+        query.order_by(TicketWorkflowRun.created_at.desc()).offset(offset).limit(limit)
     ).all()
     return {
         "items": [
@@ -57,12 +412,14 @@ def list_workflow_runs(
             for run, ticket in rows
         ],
         "total": db.scalar(
-            select(func.count()).select_from(TicketWorkflowRun)
+            select(func.count())
+            .select_from(TicketWorkflowRun)
             .where(
                 TicketWorkflowRun.user_id == user.id,
                 *([TicketWorkflowRun.status == status_filter] if status_filter else []),
             )
-        ) or 0,
+        )
+        or 0,
         "limit": limit,
         "offset": offset,
     }
@@ -73,10 +430,14 @@ def get_workflow_run(run_id: uuid.UUID, db: DbSession, user: CurrentUser):
     row = db.execute(
         select(TicketWorkflowRun, SupportTicket)
         .join(SupportTicket, SupportTicket.id == TicketWorkflowRun.ticket_id)
-        .where(TicketWorkflowRun.id == run_id, TicketWorkflowRun.user_id == user.id, SupportTicket.user_id == user.id)
+        .where(
+            TicketWorkflowRun.id == run_id,
+            TicketWorkflowRun.user_id == user.id,
+            SupportTicket.user_id == user.id,
+        )
     ).first()
     if row is None:
-        raise HTTPException(status_code=404, detail="Workflow run not found")
+        raise HTTPException(404, "Workflow run not found")
     run, ticket = row
     return {
         "id": str(run.id),

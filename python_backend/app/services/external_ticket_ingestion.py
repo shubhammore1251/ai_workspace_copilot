@@ -152,6 +152,8 @@ def persist_external_ticket(
     subject_keywords: list[str] | None = None,
     email_labels: list[str] | None = None,
     email_delivery_metadata: dict | None = None,
+    category: str | None = None,
+    priority: str | None = None,
 ) -> tuple[str, SupportTicket | None, str | None]:
     """Idempotently persist an external event and its ticket in one DB transaction."""
     existing_event = db.scalar(
@@ -212,6 +214,12 @@ def persist_external_ticket(
             )
     duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
     triage = classify_ticket(subject, body)
+    # Trusted webhook/API metadata takes precedence over heuristic classification.
+    # Normalize priority to the canonical values used by ticket filters and rules.
+    resolved_category = category.strip()[:50] if category and category.strip() else triage["category"]
+    resolved_priority = priority.strip().lower() if priority else triage["priority"]
+    if resolved_priority not in {"normal", "high", "urgent"}:
+        resolved_priority = triage["priority"]
     history = customer_history(db, user_id, customer_email)
     ticket = SupportTicket(
         user_id=user_id,
@@ -225,8 +233,8 @@ def persist_external_ticket(
             else None
         ),
         status="possible_duplicate" if duplicate else "triaged",
-        category=triage["category"],
-        priority=triage["priority"],
+        category=resolved_category,
+        priority=resolved_priority,
         triage={
             **triage,
             "customer_history": history,
@@ -287,4 +295,9 @@ def persist_external_ticket(
     from app.services.ticket_workflow_service import start_ticket_workflow
 
     start_ticket_workflow(db, ticket)
+    from app.services.automation_service import dispatch_ticket_event_safely
+
+    dispatch_ticket_event_safely(db, ticket, "ticket_created")
+    if str(ticket.priority).lower() == "urgent":
+        dispatch_ticket_event_safely(db, ticket, "ticket_urgent")
     return "created", ticket, None

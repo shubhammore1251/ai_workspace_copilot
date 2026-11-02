@@ -29,6 +29,8 @@ class WebhookTicketPayload(BaseModel):
     subject: str = Field(min_length=3, max_length=300)
     body: str = Field(min_length=5, max_length=20000)
     source: str = Field(default="webhook", max_length=30)
+    category: str | None = Field(default=None, min_length=1, max_length=50)
+    priority: str | None = Field(default=None, pattern="^(normal|high|urgent)$")
 
 class WebhookIngestResponse(BaseModel):
     status: str
