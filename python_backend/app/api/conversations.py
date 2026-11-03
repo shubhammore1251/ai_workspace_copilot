@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models import AgentExecution, Conversation, Message, User
 from app.schemas.conversations import (
     ConversationCreate,
+    ConversationTitleUpdate,
     ConversationDetailResponse,
     ConversationListResponse,
     ConversationResponse,
@@ -40,32 +41,39 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-
-def _message_payloads(db: Session, messages, user_id: uuid.UUID, conversation_id: uuid.UUID) -> list[dict]:
+def _message_payloads(
+    db: Session, messages, user_id: uuid.UUID, conversation_id: uuid.UUID
+) -> list[dict]:
     """Attach files/artifacts from file_records to each message in a conversation."""
     messages = list(messages)
     if not messages:
         return []
     message_ids = [message.id for message in messages]
-    records = list(db.scalars(
-        select(FileRecord)
-        .where(
-            FileRecord.user_id == user_id,
-            FileRecord.conversation_id == conversation_id,
-            FileRecord.message_id.in_(message_ids),
-            FileRecord.deletion_status == "active",
-        )
-        .order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
-    ).all())
+    records = list(
+        db.scalars(
+            select(FileRecord)
+            .where(
+                FileRecord.user_id == user_id,
+                FileRecord.conversation_id == conversation_id,
+                FileRecord.message_id.in_(message_ids),
+                FileRecord.deletion_status == "active",
+            )
+            .order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
+        ).all()
+    )
     by_message: dict[uuid.UUID, list[dict]] = {}
     for record in records:
-        by_message.setdefault(record.message_id, []).append(serialize_file_record(record))
+        by_message.setdefault(record.message_id, []).append(
+            serialize_file_record(record)
+        )
     result = []
     for message in messages:
         payload = MessageResponse.model_validate(message).model_dump(mode="python")
         attached = by_message.get(message.id, [])
         payload["files"] = attached
-        payload["artifacts"] = [item for item in attached if item.get("file_role") == "generated_artifact"]
+        payload["artifacts"] = [
+            item for item in attached if item.get("file_role") == "generated_artifact"
+        ]
         result.append(payload)
     return result
 
@@ -91,10 +99,27 @@ def list_conversations_endpoint(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    items, total = list_conversations(
-        db, current_user.id, limit=limit, offset=offset
-    )
+    items, total = list_conversations(db, current_user.id, limit=limit, offset=offset)
     return {"items": items, "total": total}
+
+
+@router.patch(
+    "/{conversation_id}",
+    response_model=ConversationResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def update_conversation_title_endpoint(
+    conversation_id: uuid.UUID,
+    payload: ConversationTitleUpdate,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    conversation = get_conversation(db, current_user.id, conversation_id)
+    conversation.title = payload.title
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(conversation)
+    return conversation
 
 
 @router.get(
@@ -114,7 +139,9 @@ def get_conversation_endpoint(
         "title": conversation.title,
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
-        "messages": _message_payloads(db, conversation.messages, current_user.id, conversation_id),
+        "messages": _message_payloads(
+            db, conversation.messages, current_user.id, conversation_id
+        ),
     }
 
 
@@ -130,11 +157,13 @@ def list_conversation_files(
     get_owned_conversation(db, conversation_id, user.id)
 
     records = db.scalars(
-        select(FileRecord).where(
+        select(FileRecord)
+        .where(
             FileRecord.user_id == user.id,
             FileRecord.conversation_id == conversation_id,
             FileRecord.deletion_status == "active",
-        ).order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
+        )
+        .order_by(FileRecord.created_at.asc(), FileRecord.id.asc())
     ).all()
     return [serialize_file_record(record) for record in records]
 
@@ -171,9 +200,13 @@ def list_messages_endpoint(
             )
         )
 
-    rows = list(db.scalars(
-        statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit + 1)
-    ).all())
+    rows = list(
+        db.scalars(
+            statement.order_by(Message.created_at.desc(), Message.id.desc()).limit(
+                limit + 1
+            )
+        ).all()
+    )
     has_more = len(rows) > limit
     page = list(reversed(rows[:limit]))
     next_cursor = str(page[0].id) if has_more and page else None
@@ -181,12 +214,14 @@ def list_messages_endpoint(
         "success": True,
         "data": _message_payloads(db, page, current_user.id, conversation_id),
         "error": None,
-        "meta": {"pagination": {
-            "limit": limit,
-            "has_more": has_more,
-            "next_cursor": next_cursor,
-            "previous_cursor": None,
-        }},
+        "meta": {
+            "pagination": {
+                "limit": limit,
+                "has_more": has_more,
+                "next_cursor": next_cursor,
+                "previous_cursor": None,
+            }
+        },
         "status_code": 200,
     }
 
@@ -217,10 +252,12 @@ def add_message_endpoint(
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     active_execution = db.scalar(
-        select(AgentExecution.id).where(
+        select(AgentExecution.id)
+        .where(
             AgentExecution.conversation_id == conversation_id,
             AgentExecution.status.in_(["queued", "running"]),
-        ).limit(1)
+        )
+        .limit(1)
     )
     if active_execution is not None:
         raise HTTPException(
@@ -234,11 +271,6 @@ def add_message_endpoint(
         content=payload.content,
     )
     conversation.updated_at = datetime.now(timezone.utc)
-    if conversation.title == "New conversation":
-        conversation.title = (
-            payload.content[:197] + "..."
-            if len(payload.content) > 200 else payload.content
-        )
 
     db.add(user_message)
     db.flush()
@@ -265,7 +297,9 @@ def add_message_endpoint(
         failed = db.get(AgentExecution, execution.id)
         if failed is not None:
             failed.status = "failed"
-            failed.error_message = "The background worker could not be reached. Please retry."
+            failed.error_message = (
+                "The background worker could not be reached. Please retry."
+            )
             failed.completed_at = datetime.now(timezone.utc)
             db.commit()
             db.refresh(failed)
@@ -303,18 +337,25 @@ def list_chat_executions_endpoint(
         AgentExecution.user_id == current_user.id,
         AgentExecution.conversation_id == conversation_id,
     )
-    total = db.scalar(
-        select(func.count()).select_from(AgentExecution).where(
-            AgentExecution.user_id == current_user.id,
-            AgentExecution.conversation_id == conversation_id,
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(AgentExecution)
+            .where(
+                AgentExecution.user_id == current_user.id,
+                AgentExecution.conversation_id == conversation_id,
+            )
         )
-    ) or 0
+        or 0
+    )
     executions = list(
         db.scalars(
             statement.order_by(
                 AgentExecution.created_at.desc(),
                 AgentExecution.id.desc(),
-            ).limit(limit).offset(offset)
+            )
+            .limit(limit)
+            .offset(offset)
         ).all()
     )
 
@@ -323,27 +364,32 @@ def list_chat_executions_endpoint(
         user_message = db.get(Message, item.user_message_id)
         assistant_message = (
             db.get(Message, item.assistant_message_id)
-            if item.assistant_message_id else None
+            if item.assistant_message_id
+            else None
         )
-        items.append({
-            "execution_id": item.id,
-            "conversation_id": item.conversation_id,
-            "status": item.status,
-            "user_message": _message_payloads(
-                db, [user_message], current_user.id, conversation_id
-            )[0],
-            "assistant_message": (
-                _message_payloads(
-                    db, [assistant_message], current_user.id, conversation_id
-                )[0] if assistant_message else None
-            ),
-            "citations": item.citations or [],
-            "execution": item.execution_metadata,
-            "error": item.error_message,
-            "created_at": item.created_at,
-            "started_at": item.started_at,
-            "completed_at": item.completed_at,
-        })
+        items.append(
+            {
+                "execution_id": item.id,
+                "conversation_id": item.conversation_id,
+                "status": item.status,
+                "user_message": _message_payloads(
+                    db, [user_message], current_user.id, conversation_id
+                )[0],
+                "assistant_message": (
+                    _message_payloads(
+                        db, [assistant_message], current_user.id, conversation_id
+                    )[0]
+                    if assistant_message
+                    else None
+                ),
+                "citations": item.citations or [],
+                "execution": item.execution_metadata,
+                "error": item.error_message,
+                "created_at": item.created_at,
+                "started_at": item.started_at,
+                "completed_at": item.completed_at,
+            }
+        )
 
     return {"items": items, "total": total}
 
@@ -372,7 +418,8 @@ def get_chat_execution_endpoint(
     user_message = db.get(Message, execution.user_message_id)
     assistant_message = (
         db.get(Message, execution.assistant_message_id)
-        if execution.assistant_message_id else None
+        if execution.assistant_message_id
+        else None
     )
     return {
         "execution_id": execution.id,
@@ -384,7 +431,9 @@ def get_chat_execution_endpoint(
         "assistant_message": (
             _message_payloads(
                 db, [assistant_message], current_user.id, conversation_id
-            )[0] if assistant_message else None
+            )[0]
+            if assistant_message
+            else None
         ),
         "citations": execution.citations or [],
         "execution": execution.execution_metadata,

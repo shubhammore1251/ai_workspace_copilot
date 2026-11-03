@@ -18,7 +18,11 @@ MessageContent = Annotated[
 
 
 class ConversationCreate(BaseModel):
-    title: ConversationTitle = "New conversation"
+    title: ConversationTitle = "New chat"
+
+
+class ConversationTitleUpdate(BaseModel):
+    title: ConversationTitle
 
 
 class ConversationResponse(BaseModel):
