@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field, EmailStr, ConfigDict, computed_field
+from pydantic import BaseModel, Field, EmailStr, ConfigDict, computed_field, field_serializer
+from app.services.resolution_insights import public_resolution
 
 class TicketCreate(BaseModel):
     customer_email: EmailStr | None = None
@@ -35,6 +36,17 @@ class TicketResponse(BaseModel):
     priority: str
     triage: dict[str, Any] | None
     resolution: dict[str, Any] | None
+    @field_serializer("resolution")
+    def serialize_resolution(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return public_resolution(value)
+
+    @computed_field
+    @property
+    def resolution_insights(self) -> dict[str, Any] | None:
+        resolution = self.resolution or {}
+        insights = resolution.get("resolution_insights")
+        return insights if isinstance(insights, dict) else None
+
     # Used only to derive safe delivery details; never serialized to clients.
     source_metadata: dict[str, Any] | None = Field(default=None, exclude=True)
     duplicate_of: uuid.UUID | None

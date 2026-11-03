@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 
 from sqlalchemy import select
@@ -15,6 +16,29 @@ from app.services.retrieval.context import assemble_context
 from app.services.retrieval.hybrid import retrieve_hybrid
 from app.services.retrieval.reranking import rerank_hits
 from app.services.retrieval.vector import retrieve_vector
+
+
+def _hit_diagnostics(hits: list[RetrievalHit], *, limit: int = 32) -> list[dict]:
+    """Return content-free candidate diagnostics safe for persisted traces."""
+    items = []
+    for position, hit in enumerate(hits[:limit], start=1):
+        metadata = hit.document.metadata or {}
+        identity = "|".join((
+            str(metadata.get("file_id", "")),
+            str(metadata.get("chunk_index", "")),
+            hit.document.page_content or "",
+        ))
+        items.append({
+            "candidate_id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16],
+            "file_id": str(metadata.get("file_id", "")),
+            "chunk_index": metadata.get("chunk_index"),
+            "rank": hit.rank or position,
+            "score": round(float(hit.score), 8),
+            "method": hit.source_method,
+            "sources": list((hit.debug or {}).get("sources", [])),
+            "rerank_score_components": (hit.debug or {}).get("rerank_score_components"),
+        })
+    return items
 
 
 def eligible_file_ids(
@@ -115,13 +139,19 @@ def retrieve(
             store, query, str(user_id), scoped_conversation_id, files, k=candidate_k
         )
         hybrid_hits = retrieve_hybrid(vector_hits, bm25_hits, limit=candidate_k)
+        ranked_hits = rerank_hits(query, hybrid_hits, limit=result_k)
         search_diagnostics[scope] = {
             "eligible_file_count": len(files),
             "vector_hit_count": len(vector_hits),
             "bm25_hit_count": len(bm25_hits),
             "hybrid_hit_count": len(hybrid_hits),
+            "reranked_hit_count": len(ranked_hits),
+            "vector_candidates": _hit_diagnostics(vector_hits),
+            "bm25_candidates": _hit_diagnostics(bm25_hits),
+            "hybrid_candidates": _hit_diagnostics(hybrid_hits),
+            "reranked_candidates": _hit_diagnostics(ranked_hits),
         }
-        return rerank_hits(query, hybrid_hits, limit=result_k), files
+        return ranked_hits, files
 
     if summary_request and workspace_files:
         # Summaries need broad document coverage, not only the six chunks most
@@ -343,6 +373,11 @@ def retrieve_workspace(
                 "vector_hit_count": len(vector_hits),
                 "bm25_hit_count": len(bm25_hits),
                 "hybrid_hit_count": len(hybrid_hits),
+                "reranked_hit_count": len(ranked_hits),
+                    "vector_candidates": _hit_diagnostics(vector_hits),
+                "bm25_candidates": _hit_diagnostics(bm25_hits),
+                "hybrid_candidates": _hit_diagnostics(hybrid_hits),
+                "reranked_candidates": _hit_diagnostics(ranked_hits),
             }
         },
     }

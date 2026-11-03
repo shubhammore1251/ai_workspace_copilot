@@ -68,3 +68,19 @@ def test_context_sources_deduplicate_same_file_location_and_keep_best_score():
     assert "Second chunk" in result["context"]
     assert len(result["sources"]) == 1
     assert result["sources"][0]["score"] == 0.9
+
+
+def test_reranker_exposes_score_components_for_diagnostics():
+    results = rerank_hits(
+        "PostgreSQL indexes",
+        [hit("PostgreSQL indexes improve query performance", "hybrid", 1)],
+        limit=1,
+    )
+    components = results[0].debug["rerank_score_components"]
+    assert set(components) == {
+        "term_coverage",
+        "path_coverage",
+        "phrase_bonus",
+        "rrf_rank_score",
+    }
+    assert components["term_coverage"] == 1.0

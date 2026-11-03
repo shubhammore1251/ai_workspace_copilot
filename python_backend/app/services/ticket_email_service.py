@@ -16,6 +16,7 @@ from app.models.connector_connection import ConnectorConnection
 from app.models.support_ticket import SupportTicket
 from app.models.support_mailbox import SupportMailbox
 from app.services.composio_client import get_composio_client
+from app.services.customer_response_formatter import format_customer_response
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,10 @@ def send_ticket_reply(
 
     recipient = str(ticket.customer_email or "").strip()
     draft = str(resolution.get("draft_response") or "").strip()
+    if draft:
+        # Normalize at the final delivery boundary as well as during generation.
+        # This preserves the greeting/signature for legacy drafts and edited replies.
+        draft = format_customer_response(draft, max_length=600)
     callback_url = str(delivery.get("callback_url") or "").strip()
     ticket_source = str(getattr(ticket, "source", "email") or "").lower()
     is_api_ticket = ticket_source in {"webhook", "api"}

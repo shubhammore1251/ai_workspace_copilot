@@ -24,7 +24,9 @@ The product's primary workflow helps support staff classify incoming requests, f
 
 ## Resolution flow
 
-`ticket created → triage → customer history / duplicate detection → workspace knowledge retrieval → prepare context and policy decision → optional operator-requested tools → draft or safe fallback → human review`
+`ticket created → understand ticket / triage → customer history and duplicate detection → query decomposition → workspace-first knowledge retrieval → query-level fusion → evidence processing → bounded context construction → read-only operational lookup (when explicitly requested or identifier-gated) → grounded draft → deterministic response evaluation → human review`
+
+The implementation is modularized under `app/agents/support_resolution/`. See `docs/SUPPORT_RESOLUTION_ARCHITECTURE.md` for the node/service responsibilities and evaluation limitations.
 
 The resolution API runs this graph through the main Supervisor graph. The final `resolution` payload includes `draft_response`, `draft_status`, `recommended_action`, `evidence`, `evidence_note`, `customer_history`, `execution_trace`, `review_status`, and `external_action_executed`.
 
@@ -66,3 +68,7 @@ Supported decisions are `approve`, `edit`, `reject`, `escalate`, and `resolve`. 
 ## Retrieval evaluation required
 
 Do not assume hybrid retrieval is better merely because it combines methods. Compare vector-only, BM25-only, hybrid RRF, and hybrid plus reranking using a fixed set of questions and labeled relevant passages. Record Recall@k and MRR/nDCG, p50/p95 latency, candidate counts, and context size. The project currently contains the implementation, not a claimed benchmark result.
+
+## Retrieval and generation diagnostics
+
+The retrieval service is the single owner of hybrid fusion and reranking. Support resolution consumes its final ranked results and must not rerank them a second time. Retrieval diagnostics record content-free candidate identifiers, file/chunk identity, ranks, scores, retrieval methods, RRF source methods, and reranker score components for vector, BM25, hybrid, and final candidate sets. The support-resolution trace records the selected evidence manifest and knowledge-context character budget/truncation status. It does not copy raw retrieved passages or prompts into diagnostic events. Provider-reported token usage is recorded for initial generation and each refinement attempt when available from the model response metadata.

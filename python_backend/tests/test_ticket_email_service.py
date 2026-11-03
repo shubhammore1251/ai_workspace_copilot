@@ -487,7 +487,10 @@ def test_webhook_reply_uses_callback_for_manual_and_automatic_delivery(monkeypat
     assert len(calls) == 1
     assert calls[0][0] == "https://customer.example.com/awc/reply"
     assert calls[0][1]["external_ticket_id"] == "EXT-100"
-    assert calls[0][1]["response"] == ticket.resolution["draft_response"]
+    assert calls[0][1]["response"] == (
+        "Hi,\n\nEligible cancellations are reviewed under our refund policy."
+        "\n\nRegards,\nSupport Team"
+    )
     assert calls[0][2] == ticket.id
     assert ticket.resolution["email_send_status"] == "sent"
     assert ticket.status == "awaiting_customer"

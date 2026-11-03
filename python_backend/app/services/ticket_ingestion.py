@@ -17,9 +17,11 @@ URGENT_TERMS = (
 )
 CATEGORY_TERMS = {
     "reporting": ("report", "export", "dashboard", "analytics", "csv download", "pdf export"),
-    "shipping": ("shipping", "shipment", "delivery", "tracking number", "package"),
+    "shipping": ("shipping", "shipment", "delivery", "delivered", "tracking number", "package"),
+    # Billing precedes generic order terms so payment/refund tickets are not
+    # misrouted merely because the customer mentions an order.
+    "billing": ("invoice", "billing", "charged", "payment", "refund", "subscription", "transaction", "debited", "deducted"),
     "order": ("order", "purchase", "order number"),
-    "billing": ("invoice", "billing", "charged", "payment", "refund", "subscription"),
     "account_access": (
         "login",
         "log in",
@@ -37,6 +39,54 @@ CATEGORY_TERMS = {
 def _norm(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
+
+
+def is_general_policy_question(subject: str, body: str) -> bool:
+    """Return True when the customer asks about a general policy, not a personal case status."""
+    text = _norm(f"{subject} {body}")
+    if any(phrase in text for phrase in (
+        "my refund status", "where is my refund", "has my refund",
+        "my order status", "track my order", "payment status",
+        "was my payment", "has my payment",
+    )):
+        return False
+    has_policy_topic = any(
+        term in text
+        for term in (
+            "refund", "return", "cancellation", "cancel", "exchange",
+            "warranty", "subscription", "billing", "payment",
+        )
+    )
+    asks_general_rule = any(
+        phrase in text
+        for phrase in (
+            "policy", "policies", "timeline", "timeframe", "time frame",
+            "how long", "how many days", "what are your", "what is your",
+            "could you explain", "can you explain", "please explain",
+            "explain your", "what happens if", "when can i",
+        )
+    )
+    return has_policy_topic and asks_general_rule
+
+
+def has_payment_or_transaction_reference(subject: str, body: str) -> bool:
+    """Recognize customer-provided payment/transaction references for safe lookup."""
+    text = f"{subject}\n{body}"
+    return bool(re.search(
+        r"\b(?:payment|transaction|txn)\s*(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
+        text,
+        flags=re.IGNORECASE,
+    ))
+
+
+def has_order_or_invoice_reference(subject: str, body: str) -> bool:
+    """Recognize actual order/invoice identifiers, not generic mentions of them."""
+    text = f"{subject}\n{body}"
+    return bool(re.search(
+        r"\b(?:order|invoice)\s+(?:(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
+        text,
+        flags=re.IGNORECASE,
+    ))
 
 def classify_ticket(subject: str, body: str) -> dict:
     text = _norm(subject + " " + body)
@@ -90,9 +140,12 @@ def classify_ticket(subject: str, body: str) -> dict:
     if len(body.strip()) < 20:
         missing.append("steps_to_reproduce_or_more_detail")
 
-    if category == "billing" and not any(
-        term in text
-        for term in ("invoice", "order", "transaction", "last four")
+    if (
+        category == "billing"
+        and not is_general_policy_question(subject, body)
+        and not has_order_or_invoice_reference(subject, body)
+        and not has_payment_or_transaction_reference(subject, body)
+        and "last four" not in text
     ):
         missing.append("invoice_or_transaction_reference")
 

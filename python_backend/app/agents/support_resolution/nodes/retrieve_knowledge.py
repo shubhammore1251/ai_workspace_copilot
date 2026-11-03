@@ -1,0 +1,18 @@
+from __future__ import annotations
+from typing import Any
+from app.agents.support_resolution.services.query_rewriter import build_ticket_queries
+from app.agents.support_resolution.services.retrieval_service import retrieve_ticket_knowledge
+
+def run(state: dict[str, Any]) -> dict[str, Any]:
+    """Create deterministic ticket queries and retrieve owner-scoped policy evidence."""
+    queries = build_ticket_queries(state.get("ticket") or {})
+    result = retrieve_ticket_knowledge({**state, "retrieval_queries": queries})
+    return {
+        **result,
+        "retrieval_queries": queries,
+        "execution_trace": [
+            {"node": "query_rewrite", "status": "completed", "query_count": len(queries),
+             "query_character_counts": [len(query) for query in queries]},
+            *result.get("execution_trace", []),
+        ],
+    }

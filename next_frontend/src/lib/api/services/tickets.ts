@@ -14,6 +14,17 @@ export interface TicketDeliveryInfo {
   delivered_at: string | null;
 }
 
+export interface ResolutionInsights {
+  schema_version: string;
+  issue: { summary: string; category: string; priority: string; signals: string[] };
+  policy: { references: string[]; evidence_available: boolean };
+  knowledge_sources: { source: string; reference: string | null; excerpt: string | null }[];
+  recommended_next_action: string;
+  verification_requirements: string[];
+  draft: { status: string; quality_passed: boolean | null; quality_issue_categories: string[]; review_status: string; human_review_required: boolean };
+  analytics: { issue_category: string; policy_references: string[]; resolution_outcome: string; evidence_count: number; evidence_coverage: string; processing_duration_ms: number };
+}
+
 export interface BackendTicket {
   id: string;
   customer_email: string | null;
@@ -25,6 +36,7 @@ export interface BackendTicket {
   priority: string;
   triage: Record<string, unknown> | null;
   resolution: Record<string, unknown> | null;
+  resolution_insights: ResolutionInsights | null;
   delivery: TicketDeliveryInfo;
   duplicate_of: string | null;
   created_at: string;

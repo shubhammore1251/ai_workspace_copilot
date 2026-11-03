@@ -297,6 +297,18 @@ def review_ticket(
         }[decision],
         "review_decision": decision,
     }
+    insights = (ticket.resolution or {}).get("resolution_insights")
+    if isinstance(insights, dict):
+        insights = {**insights}
+        draft_insights = dict(insights.get("draft") or {})
+        analytics_insights = dict(insights.get("analytics") or {})
+        draft_insights["review_status"] = ticket.resolution.get("review_status", "pending_human_review")
+        draft_insights["human_review_required"] = decision not in {"approve", "resolve"}
+        analytics_insights["resolution_outcome"] = ticket.resolution.get("review_status", "pending_human_review")
+        insights["draft"] = draft_insights
+        insights["analytics"] = analytics_insights
+        ticket.resolution = {**ticket.resolution, "resolution_insights": insights}
+
     if decision == "escalate":
         ticket.status = "escalated"
     elif decision == "resolve":

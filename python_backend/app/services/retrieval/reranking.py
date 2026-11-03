@@ -49,18 +49,24 @@ def rerank_hits(
 
         rank = hit.rank or original_rank
         rank_score = 1.0 / (60 + rank)
+        score_components = {
+            "term_coverage": round(coverage, 6),
+            "path_coverage": round(path_coverage, 6),
+            "phrase_bonus": round(phrase_bonus, 6),
+            "rrf_rank_score": round(rank_score, 6),
+        }
         score = (
             (0.55 * coverage)
             + (0.25 * path_coverage)
             + phrase_bonus
             + (0.20 * rank_score)
         )
-        rescored.append((score, original_rank, hit))
+        rescored.append((score, original_rank, hit, score_components))
 
     rescored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
 
     reranked: list[RetrievalHit] = []
-    for rank, (score, _, hit) in enumerate(rescored, start=1):
+    for rank, (score, original_rank, hit, score_components) in enumerate(rescored, start=1):
         reranked.append(
             RetrievalHit(
                 document=hit.document,
@@ -70,6 +76,8 @@ def rerank_hits(
                 debug={
                     **hit.debug,
                     "prior_method": hit.source_method,
+                    "prior_rank": hit.rank or original_rank,
+                    "rerank_score_components": score_components,
                 },
             )
         )

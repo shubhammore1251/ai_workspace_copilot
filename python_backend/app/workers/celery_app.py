@@ -2,6 +2,9 @@ from celery import Celery
 
 from app.core.config import settings
 
+# Register structured task lifecycle signal handlers before workers start.
+from app.workers import celery_logging as _celery_logging  # noqa: F401
+
 celery_app = Celery(
     "ai_workspace_copilot",
     broker=settings.redis_url,

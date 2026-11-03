@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Send,
   Loader2,
+  Lightbulb,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -396,6 +397,21 @@ export default function TicketDetailPage() {
                 </Button>
               </div>
             )}
+            {draftAvailable &&
+              reviewStatus.toLowerCase().includes("pending") &&
+              /\b(order|payment|transaction|refund|dispatch|delivery)\b/i.test(
+                `${ticket.subject} ${ticket.body}`,
+              ) && (
+                <div className="mt-3 flex gap-3 rounded-lg border border-amber-200/70 bg-amber-50/70 px-3.5 py-3 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-100">
+                  <Lightbulb className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    <p className="font-medium">Reviewer tip</p>
+                    <p className="mt-1 text-xs leading-5 text-amber-900/80 dark:text-amber-100/80">
+                      Before sending, you can add verified live details such as the current order or dispatch status, payment confirmation, or whether the refund has actually been initiated. Include only information you have checked.
+                    </p>
+                  </div>
+                </div>
+              )}
             {draftAvailable && (
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
@@ -494,12 +510,67 @@ export default function TicketDetailPage() {
           </Panel>
 
           <Panel
-            title="Retrieved knowledge"
-            description="Evidence passages are not included in the current ticket detail API."
+            title="AI Resolution Insights"
+            description="Evidence-backed context and review guidance for this ticket."
+            action={
+              <Pill tone={ticket.resolution_insights?.policy.evidence_available ? "success" : "warning"}>
+                {ticket.resolution_insights?.analytics.evidence_count ?? 0} sources
+              </Pill>
+            }
           >
-            <p className="text-sm text-muted-foreground">
-              No passage data is available from this endpoint.
-            </p>
+            {ticket.resolution_insights ? (
+              <div className="space-y-5">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">Issue category</p>
+                    <p className="mt-1 text-sm font-semibold">{label(ticket.resolution_insights.issue.category)}</p>
+                  </div>
+                  <div className="rounded-lg border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">Draft quality</p>
+                    <p className="mt-1 text-sm font-semibold">{ticket.resolution_insights.draft.quality_passed === null ? "Not evaluated" : ticket.resolution_insights.draft.quality_passed ? "Passed" : "Needs review"}</p>
+                  </div>
+                  <div className="rounded-lg border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">Processing time</p>
+                    <p className="mt-1 text-sm font-semibold">{(ticket.resolution_insights.analytics.processing_duration_ms / 1000).toFixed(1)}s</p>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recommended next action</p>
+                  <p className="mt-2 text-sm leading-6">{ticket.resolution_insights.recommended_next_action}</p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Policy references</p>
+                  {ticket.resolution_insights.policy.references.length ? (
+                    <ul className="mt-2 space-y-1.5 text-sm">{ticket.resolution_insights.policy.references.map((reference) => <li key={reference} className="rounded-md border px-3 py-2">{reference}</li>)}</ul>
+                  ) : <p className="mt-2 text-sm text-muted-foreground">No policy references were recorded.</p>}
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Retrieved knowledge</p>
+                  {ticket.resolution_insights.knowledge_sources.length ? (
+                    <div className="mt-2 space-y-3">{ticket.resolution_insights.knowledge_sources.map((source, index) => (
+                      <div key={`${source.source}-${source.reference || index}`} className="rounded-lg border p-3">
+                        <p className="text-sm font-medium">{source.source}</p>
+                        {source.reference && <p className="mt-1 text-xs text-muted-foreground">{source.reference}</p>}
+                        {source.excerpt && <p className="mt-2 whitespace-pre-line text-sm leading-6 text-muted-foreground">{source.excerpt}</p>}
+                      </div>
+                    ))}</div>
+                  ) : <p className="mt-2 text-sm text-muted-foreground">No relevant knowledge sources were retrieved.</p>}
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Verification requirements</p>
+                  {ticket.resolution_insights.verification_requirements.length ? (
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{ticket.resolution_insights.verification_requirements.map((item) => <li key={item}>{item}</li>)}</ul>
+                  ) : <p className="mt-2 text-sm text-muted-foreground">No additional verification requirements recorded.</p>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs text-muted-foreground">
+                  <Pill tone={ticket.resolution_insights.draft.human_review_required ? "warning" : "success"}>{ticket.resolution_insights.draft.human_review_required ? "Human review required" : "Review gate passed"}</Pill>
+                  <span>Evidence coverage: {label(ticket.resolution_insights.analytics.evidence_coverage)}</span>
+                  <span>·</span><span>Schema v{ticket.resolution_insights.schema_version}</span>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">Insights will appear after the resolution workflow completes.</p>
+            )}
           </Panel>
         </div>
 

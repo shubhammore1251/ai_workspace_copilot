@@ -61,6 +61,10 @@ class _ExecutionFileHandler(logging.Handler):
                 "user_id": context.get("user_id"),
                 "conversation_id": context.get("conversation_id"),
                 "ticket_id": context.get("ticket_id"),
+                "task_name": context.get("task_name"),
+                "task_id": context.get("task_id"),
+                "entity_type": context.get("entity_type"),
+                "entity_id": context.get("entity_id"),
             }
             if record.exc_info:
                 entry["exception"] = logging.Formatter().formatException(record.exc_info)
@@ -121,6 +125,84 @@ def execution_log_context(
         yield
     finally:
         _CONTEXT.reset(token)
+
+
+
+
+def bind_celery_task_context(
+    *, task_name: str, task_id: str, entity_type: str = "task",
+    entity_id: Any = None, user_id: Any = None,
+    conversation_id: Any = None, ticket_id: Any = None,
+):
+    """Set task context for the lifetime of a Celery task; returns reset token."""
+    _ensure_handler()
+    context = {
+        "user_id": str(user_id) if user_id is not None else "system",
+        "conversation_id": str(conversation_id) if conversation_id is not None else "",
+        "ticket_id": str(ticket_id) if ticket_id is not None else "",
+        "workflow": _safe_component(task_name.replace("awc.", ""), "celery_task"),
+        "execution_id": str(task_id or "unknown"),
+        "task_name": str(task_name),
+        "task_id": str(task_id),
+        "entity_type": str(entity_type),
+        "entity_id": str(entity_id) if entity_id is not None else "",
+    }
+    return _CONTEXT.set(context)
+
+
+
+@contextmanager
+def celery_task_log_context(
+    *, task_name: str, task_id: str, entity_type: str = "task",
+    entity_id: Any = None, user_id: Any = None,
+    conversation_id: Any = None, ticket_id: Any = None,
+) -> Iterator[None]:
+    """Bind one Celery task to its own structured execution log context."""
+    _ensure_handler()
+    context = {
+        "user_id": str(user_id) if user_id is not None else "system",
+        "conversation_id": str(conversation_id) if conversation_id is not None else "",
+        "ticket_id": str(ticket_id) if ticket_id is not None else "",
+        "workflow": _safe_component(task_name.replace("awc.", ""), "celery_task"),
+        "execution_id": str(task_id or "unknown"),
+        "task_name": str(task_name),
+        "task_id": str(task_id),
+        "entity_type": str(entity_type),
+        "entity_id": str(entity_id) if entity_id is not None else "",
+    }
+    token = _CONTEXT.set(context)
+    try:
+        yield
+    finally:
+        _CONTEXT.reset(token)
+
+
+def log_task_event(event: str, *, task_name: str, task_id: str,
+                   entity_type: str = "task", entity_id: Any = None,
+                   status: str = "info", elapsed_ms: float | None = None,
+                   details: dict[str, Any] | None = None) -> None:
+    """Emit a consistent, privacy-conscious Celery lifecycle event."""
+    safe = {
+        key: value for key, value in (details or {}).items()
+        if key not in {"query", "prompt", "content", "document_text", "response_text",
+                       "email", "body", "arguments", "action_input"}
+    }
+    fields = [
+        f"event={_safe_component(event, 'event')}",
+        f"task={_safe_component(task_name, 'unknown')}",
+        f"task_id={_safe_component(task_id, 'unknown')}",
+        f"entity_type={_safe_component(entity_type, 'task')}",
+    ]
+    if entity_id is not None:
+        fields.append(f"entity_id={_safe_component(entity_id, 'unknown')}")
+    fields.append(f"status={_safe_component(status, 'info')}")
+    if elapsed_ms is not None:
+        fields.append(f"elapsed_ms={elapsed_ms:.2f}")
+    if safe:
+        fields.append("details=" + json.dumps(safe, ensure_ascii=False, default=str, separators=(",", ":")))
+    logger = logging.getLogger("app.celery")
+    level = logging.ERROR if status == "failed" else logging.INFO
+    logger.log(level, " ".join(fields))
 
 
 def log_execution_event(
