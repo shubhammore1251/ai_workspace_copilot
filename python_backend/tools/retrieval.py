@@ -3,8 +3,14 @@ from langchain_core.tools import StructuredTool
 from app.services.retrieval_service import retrieve
 
 
-def search_workspace(db, user_id, conversation_id, query: str) -> dict:
-    return retrieve(db=db, user_id=user_id, conversation_id=conversation_id, query=query)
+def search_workspace(db, user_id, conversation_id, query: str, attachment_file_ids=None) -> dict:
+    return retrieve(
+        db=db,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        query=query,
+        attachment_file_ids=attachment_file_ids,
+    )
 
 
 def build_retrieval_tools(db, user_id):

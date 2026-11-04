@@ -114,6 +114,7 @@ def prepare_resolution_context(state: ResolutionState) -> dict[str, Any]:
 
     context = {
         "company_name": company_name,
+        "operator_request": str(state.get("operator_query") or "")[:2000],
         "ticket": {
             "id": str(ticket.get("id", "")),
             "subject": str(ticket.get("subject", ""))[:300],

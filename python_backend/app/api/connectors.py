@@ -26,6 +26,7 @@ from app.schemas.connectors import (
     SupportMailboxResponse,
 )
 from app.services.composio_client import get_composio_client
+from app.tools.registry import PROVIDER_REGISTRY
 
 
 logger = logging.getLogger(__name__)
@@ -145,78 +146,13 @@ def delete_support_mailbox(mailbox_id: uuid.UUID, user: CurrentUser, db: DbSessi
 
 
 CONNECTORS = {
-    "gmail": {
-        "name": "Gmail",
-        "logo_url": "logos:google-gmail",
-        "toolkit_slug": "gmail",
-        "setting": "composio_gmail_auth_config_id",
-    },
-    "googlesheets": {
-        "name": "Google Sheets",
-        "logo_url": "thesvg-color:google-sheets-2026",
-        "toolkit_slug": "googlesheets",
-        "setting": "composio_google_sheets_auth_config_id",
-    },
-    "googledrive": {
-        "name": "Google Drive",
-        "logo_url": "logos:google-drive",
-        "toolkit_slug": "googledrive",
-        "setting": "composio_google_drive_auth_config_id",
-    },
-    "trello": {
-        "name": "Trello",
-        "logo_url": "devicon:trello",
-        "toolkit_slug": "trello",
-        "setting": "composio_trello_auth_config_id",
-    },
-    "microsoft_teams": {
-        "name": "Microsoft Teams",
-        "logo_url": "selfhst:microsoft-teams",
-        "toolkit_slug": "microsoft_teams",
-        "setting": "composio_microsoft_teams_auth_config_id",
-    },
-    "jira": {
-        "name": "Jira",
-        "logo_url": "logos:jira",
-        "toolkit_slug": "jira",
-        "setting": "composio_jira_auth_config_id",
-    },
-    "googlecalendar": {
-        "name": "Google Calendar",
-        "logo_url": "logos:google-calendar",
-        "toolkit_slug": "googlecalendar",
-        "setting": "composio_google_calendar_auth_config_id",
-    },
-    "slack": {
-        "name": "Slack",
-        "logo_url": "devicon:slack",
-        "toolkit_slug": "slack",
-        "setting": "composio_slack_auth_config_id",
-    },
-    "outlook": {
-        "name": "Outlook",
-        "logo_url": "thesvg-color:microsoft-outlook",
-        "toolkit_slug": "outlook",
-        "setting": "composio_outlook_auth_config_id",
-    },
-    "notion": {
-        "name": "Notion",
-        "logo_url": "devicon:notion",
-        "toolkit_slug": "notion",
-        "setting": "composio_notion_auth_config_id",
-    },
-    "hubspot": {
-        "name": "HubSpot",
-        "logo_url": "thesvg-color:hubspot",
-        "toolkit_slug": "hubspot",
-        "setting": "composio_hubspot_auth_config_id",
-    },
-    "zendesk": {
-        "name": "Zendesk",
-        "logo_url": "thesvg-color:zendesk",
-        "toolkit_slug": "zendesk",
-        "setting": "composio_zendesk_auth_config_id",
-    },
+    provider: {
+        "name": metadata["name"],
+        "logo_url": metadata["logo_url"],
+        "toolkit_slug": provider,
+        "setting": metadata["setting"],
+    }
+    for provider, metadata in PROVIDER_REGISTRY.items()
 }
 
 ACTIVE_COMPOSIO_STATUSES = {"ACTIVE"}

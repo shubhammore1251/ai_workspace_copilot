@@ -20,9 +20,14 @@ export const integrationsApi = {
   credentials: () =>
     apiGet<IntegrationCredential[]>(API_URLS.integrations.credentials),
   createCredential: (payload: { name: string }) =>
-    apiPost<IntegrationCredentialCreated>(API_URLS.integrations.credentials, payload),
+    apiPost<IntegrationCredentialCreated>(
+      API_URLS.integrations.credentials,
+      payload,
+    ),
   rotateCredential: (credentialId: string) =>
-    apiPost<IntegrationCredentialCreated>(API_URLS.integrations.rotateCredential(credentialId)),
+    apiPost<IntegrationCredentialCreated>(
+      API_URLS.integrations.rotateCredential(credentialId),
+    ),
   revokeCredential: (credentialId: string) =>
     apiDelete<void>(API_URLS.integrations.revokeCredential(credentialId)),
 };

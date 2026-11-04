@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.connector_connection import ConnectorConnection
 from app.services.composio_client import get_composio_client
-from app.tools.registry import PROVIDERS, classify_tool_name, provider_for_tool_name
+from app.tools.registry import PROVIDERS, PROVIDER_REGISTRY, classify_tool_name, provider_for_tool_name
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,46 @@ def get_connected_providers(db: Session, user_id: uuid.UUID) -> list[str]:
     return list(
         dict.fromkeys(row.provider for row in rows if row.provider in PROVIDERS)
     )
+
+
+
+def get_integration_registry(db: Session, user_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Return authoritative provider registration and user connection state."""
+    rows = db.scalars(
+        select(ConnectorConnection).where(ConnectorConnection.user_id == user_id)
+    ).all()
+    connected_rows: dict[str, list[ConnectorConnection]] = {}
+    for row in rows:
+        if (
+            row.provider in PROVIDER_REGISTRY
+            and row.status == "connected"
+            and row.connected_account_id
+        ):
+            connected_rows.setdefault(row.provider, []).append(row)
+    return [
+        {
+            "provider": provider,
+            "name": metadata["name"],
+            "aliases": list(metadata.get("aliases", ())),
+            "category": metadata.get("category", "other"),
+            "supported": True,
+            "connected": provider in connected_rows,
+            "connections": [
+                {
+                    "display_name": row.display_name,
+                    "purpose": row.purpose,
+                }
+                for row in connected_rows.get(provider, [])
+            ],
+            "capabilities": {
+                "tool_schemas": "discovered_dynamically_after_intent_resolution",
+                "reads": "execute_immediately",
+                "mutations": "persisted_approval_required",
+                "destructive": "blocked_by_policy",
+            },
+        }
+        for provider, metadata in PROVIDER_REGISTRY.items()
+    ]
 
 
 def _tool_name(tool: Any) -> str:
@@ -209,11 +249,11 @@ def discover_composio_tools(
     providers: list[str] | None = None,
     include_writes: bool = False,
 ) -> list[Any]:
-    """Discover tools for the user's connected accounts.
+    """Discover account-scoped Composio tools with one remote lookup per user/provider.
 
-    Reads are included by default. Non-destructive writes are included only
-    when include_writes=True. Destructive, permission-changing, and unknown
-    tools are not exposed by this discovery path.
+    Gmail support-inbound connections are read-only. General connections may
+    expose reads and, when requested, non-destructive writes for approval.
+    Destructive, permission-changing, and unknown actions remain hidden.
     """
     if not settings.composio_api_key.strip():
         return []
@@ -222,108 +262,83 @@ def discover_composio_tools(
     result: list[Any] = []
     seen: set[tuple[str, str]] = set()
 
-    access_modes = ("read", "write") if include_writes else ("read",)
-
     for provider in providers or PROVIDERS:
         if provider not in PROVIDERS:
             continue
 
+        connection_access: dict[str, tuple[ConnectorConnection, set[str]]] = {}
+        access_modes = ("read", "write") if include_writes else ("read",)
         for access in access_modes:
-            connections = _connections_for_action(
-                db,
-                user_id,
-                provider,
-                access,
-            )
+            for connection in _connections_for_action(db, user_id, provider, access):
+                key = str(connection.id)
+                if key not in connection_access:
+                    connection_access[key] = (connection, set())
+                connection_access[key][1].add(access)
 
-            if not connections:
+        if not connection_access:
+            continue
+
+        tools_by_composio_user: dict[str, list[Any]] = {}
+        for connection, _allowed_access in connection_access.values():
+            composio_user_id = connection.composio_user_id
+            if composio_user_id in tools_by_composio_user:
                 continue
+            try:
+                tools_by_composio_user[composio_user_id] = list(
+                    client.tools.get(
+                        composio_user_id,
+                        toolkits=[provider],
+                        limit=100,
+                    )
+                )
+                logger.info(
+                    "Composio discovery provider=%s user_id=%s tool_count=%d",
+                    provider,
+                    composio_user_id,
+                    len(tools_by_composio_user[composio_user_id]),
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to discover Composio tools for provider %s",
+                    provider,
+                )
+                tools_by_composio_user[composio_user_id] = []
 
-            tools_by_composio_user: dict[str, list[Any]] = {}
-
-            for connection in connections:
-                composio_user_id = connection.composio_user_id
-
-                if composio_user_id in tools_by_composio_user:
+        for connection, allowed_access in connection_access.values():
+            for tool in tools_by_composio_user.get(connection.composio_user_id, []):
+                name = _tool_name(tool)
+                access = classify_tool_name(name, provider)
+                if access not in allowed_access:
                     continue
 
+                key = (name, str(connection.connected_account_id))
+                if key in seen:
+                    continue
                 try:
-                    discovered = list(
-                        client.tools.get(
-                            composio_user_id,
-                            toolkits=[provider],
-                            limit=100,
-                        )
-                    )
-                    tools_by_composio_user[composio_user_id] = discovered
-
-                    logger.info(
-                        "Composio discovery provider=%s access=%s "
-                        "user_id=%s tool_count=%d",
-                        provider,
-                        access,
-                        composio_user_id,
-                        len(discovered),
-                    )
+                    scoped_tool = _wrap_tool_for_connection(client, tool, connection)
                 except Exception:
                     logger.exception(
-                        "Failed to discover Composio tools for provider %s",
-                        provider,
+                        "Failed to create account-scoped wrapper for %s on connection %s",
+                        name,
+                        connection.id,
                     )
-                    tools_by_composio_user[composio_user_id] = []
+                    continue
+                seen.add(key)
+                result.append(scoped_tool)
 
-            for connection in connections:
-                connection_tools = tools_by_composio_user.get(
-                    connection.composio_user_id,
-                    [],
-                )
-
-                for tool in connection_tools:
-                    name = _tool_name(tool)
-
-                    if classify_tool_name(name, provider) != access:
-                        continue
-
-                    key = (name, str(connection.connected_account_id))
-
-                    if key in seen:
-                        continue
-
-                    try:
-                        scoped_tool = _wrap_tool_for_connection(
-                            client,
-                            tool,
-                            connection,
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Failed to create account-scoped wrapper for %s "
-                            "on connection %s",
-                            name,
-                            connection.id,
-                        )
-                        continue
-
-                    seen.add(key)
-                    result.append(scoped_tool)
-
-    # LangChain requires unique tool names. Hide actions available on multiple
-    # accounts rather than allowing the model to choose an account ambiguously.
+    # LangChain tool names must be unique. Never let the model select an
+    # account implicitly when the same action is connected more than once.
     name_counts: dict[str, int] = {}
-
     for tool in result:
         name = _tool_name(tool)
         name_counts[name] = name_counts.get(name, 0) + 1
 
     ambiguous = {name for name, count in name_counts.items() if count > 1}
-
     if ambiguous:
         logger.warning(
-            "Hiding ambiguous Composio actions available on multiple "
-            "connected accounts: %s",
+            "Hiding ambiguous Composio actions available on multiple connected accounts: %s",
             sorted(ambiguous),
         )
-
     return [tool for tool in result if _tool_name(tool) not in ambiguous]
 
 

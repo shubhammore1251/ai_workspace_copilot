@@ -28,7 +28,9 @@ from app.services.conversation_service import (
     list_conversations,
 )
 
-from app.workers.tasks import process_chat_execution
+from celery import chain
+
+from app.workers.tasks import ingest_document, process_chat_execution
 from app.schemas.files import FileMetadataResponse
 from app.models.file_record import FileRecord
 
@@ -275,6 +277,35 @@ def add_message_endpoint(
     db.add(user_message)
     db.flush()
 
+    # Attach only explicitly supplied staged uploads to this exact message.
+    # This avoids accidentally associating files from a previous/parallel turn.
+    attached_files: list[FileRecord] = []
+    if payload.file_ids:
+        if len(set(payload.file_ids)) != len(payload.file_ids):
+            raise HTTPException(status_code=422, detail="Duplicate file IDs are not allowed")
+        attached_files = list(
+            db.scalars(
+                select(FileRecord)
+                .where(
+                    FileRecord.id.in_(payload.file_ids),
+                    FileRecord.user_id == current_user.id,
+                    FileRecord.conversation_id == conversation_id,
+                    FileRecord.file_role == "upload",
+                    FileRecord.message_id.is_(None),
+                    FileRecord.deletion_status == "active",
+                )
+                .with_for_update()
+            ).all()
+        )
+        if {record.id for record in attached_files} != set(payload.file_ids):
+            db.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail="One or more uploaded files are unavailable for this conversation",
+            )
+        for record in attached_files:
+            record.message_id = user_message.id
+
     execution = AgentExecution(
         user_id=current_user.id,
         conversation_id=conversation_id,
@@ -288,10 +319,14 @@ def add_message_endpoint(
     db.refresh(execution)
 
     try:
-        process_chat_execution.apply_async(
-            args=[str(execution.id)],
-            task_id=str(execution.id),
-        )
+        # Ingest attached documents before running the chat agent so the
+        # conversation retrieval step can see their completed chunks.
+        task_signatures = [
+            ingest_document.si(str(record.id), str(current_user.id))
+            for record in attached_files
+        ]
+        task_signatures.append(process_chat_execution.si(str(execution.id)))
+        chain(*task_signatures).apply_async(task_id=str(execution.id))
     except Exception as exc:
         db.rollback()
         failed = db.get(AgentExecution, execution.id)

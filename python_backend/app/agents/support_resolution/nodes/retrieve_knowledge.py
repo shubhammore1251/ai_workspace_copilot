@@ -6,6 +6,9 @@ from app.agents.support_resolution.services.retrieval_service import retrieve_ti
 def run(state: dict[str, Any]) -> dict[str, Any]:
     """Create deterministic ticket queries and retrieve owner-scoped policy evidence."""
     queries = build_ticket_queries(state.get("ticket") or {})
+    operator_query = str(state.get("operator_query") or "").strip()
+    if operator_query and operator_query.lower() not in {item.lower() for item in queries}:
+        queries = [*queries[:2], operator_query[:1000]][:3]
     result = retrieve_ticket_knowledge({**state, "retrieval_queries": queries})
     return {
         **result,

@@ -231,3 +231,30 @@ def test_discovered_write_tool_cannot_execute_without_approval(monkeypatch):
         tools[0].invoke({"to": "person@example.com", "subject": "Hello"})
 
     assert client.tools.execution_calls == []
+
+
+
+def test_write_discovery_fetches_toolkit_once_and_exposes_read_and_write(monkeypatch):
+    class FakeSendEmailTool(FakeDiscoveredTool):
+        name = "GMAIL_SEND_EMAIL"
+        description = "Send an email"
+        args_schema = {"type": "object", "properties": {"to": {"type": "string"}}}
+
+    user_id = uuid.uuid4()
+    connection = FakeConnection()
+    db = FakeDB([connection])
+    client = FakeComposioClient()
+    client.tools.discovered_tools = [FakeDiscoveredTool(), FakeSendEmailTool()]
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(service, "get_composio_client", lambda: client)
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db, user_id, providers=["gmail"], include_writes=True
+    )
+
+    assert {tool.name for tool in tools} == {
+        "GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"
+    }
+    assert len(client.tools.discovery_calls) == 1

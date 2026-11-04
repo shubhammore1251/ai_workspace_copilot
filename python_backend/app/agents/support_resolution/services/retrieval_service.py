@@ -97,21 +97,27 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
         )
         errors.append(type(exc).__name__)
 
-    # Existing behavior is preserved: conversation attachments are searched only
-    # when no workspace policy/document produced a relevant result.
-    if not candidates:
-        selected_scope = "conversation"
-        conversation_ids = db.scalars(
-            select(FileRecord.conversation_id)
-            .where(
-                FileRecord.user_id == user_id,
-                FileRecord.conversation_id.is_not(None),
-                FileRecord.ingestion_status == "completed",
-                FileRecord.deletion_status == "active",
-            )
-            .distinct()
-            .limit(100)
-        ).all()
+    # In a live chat investigation, search that conversation's own attachments
+    # as well as workspace documents. Background ticket workflows retain the
+    # historical fallback across the user's conversations when workspace evidence
+    # is unavailable.
+    current_conversation_id = state.get("conversation_id")
+    if current_conversation_id is not None or not candidates:
+        selected_scope = "workspace_and_conversation" if candidates else "conversation"
+        if current_conversation_id is not None:
+            conversation_ids = [current_conversation_id]
+        else:
+            conversation_ids = db.scalars(
+                select(FileRecord.conversation_id)
+                .where(
+                    FileRecord.user_id == user_id,
+                    FileRecord.conversation_id.is_not(None),
+                    FileRecord.ingestion_status == "completed",
+                    FileRecord.deletion_status == "active",
+                )
+                .distinct()
+                .limit(100)
+            ).all()
         for conversation_id in conversation_ids:
             try:
                 # Keep the attachment fallback to the original full ticket query;

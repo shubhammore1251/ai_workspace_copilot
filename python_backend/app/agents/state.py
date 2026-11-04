@@ -18,6 +18,7 @@ class AgentState(TypedDict, total=False):
     conversation_id: uuid.UUID
     answer_general: bool
     query: str
+    attachment_file_ids: list[str]
     recent_conversation_context: str
     db: Session
     route: AgentRoute
@@ -29,6 +30,7 @@ class AgentState(TypedDict, total=False):
     support_customer_history: dict[str, Any]
     support_duplicate_of: Any
     support_tool_query: str | None
+    support_operator_query: str | None
     support_resolution: dict[str, Any]
 
     retrieval: dict[str, Any]

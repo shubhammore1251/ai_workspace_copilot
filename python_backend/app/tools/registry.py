@@ -35,20 +35,46 @@ ALLOWLIST: tuple[ToolCapability, ...] = (
 
 # These are the stable Composio toolkit slugs used by connected_accounts and
 # tools.get(). Action names use the corresponding uppercase action prefix.
-PROVIDERS = (
-    "gmail",
-    "googlesheets",
-    "googledrive",
-    "trello",
-    "microsoft_teams",
-    "jira",
-    "googlecalendar",
-    "slack",
-    "outlook",
-    "notion",
-    "hubspot",
-    "zendesk",
-)
+PROVIDER_REGISTRY: dict[str, dict[str, object]] = {
+    "gmail": {"name": "Gmail", "aliases": ("gmail",), "category": "email", "logo_url": "logos:google-gmail", "setting": "composio_gmail_auth_config_id"},
+    "googlesheets": {"name": "Google Sheets", "aliases": ("google sheets", "google sheet", "sheets", "spreadsheet"), "category": "productivity", "logo_url": "thesvg-color:google-sheets-2026", "setting": "composio_google_sheets_auth_config_id"},
+    "googledrive": {"name": "Google Drive", "aliases": ("google drive", "drive"), "category": "storage", "logo_url": "logos:google-drive", "setting": "composio_google_drive_auth_config_id"},
+    "trello": {"name": "Trello", "aliases": ("trello",), "category": "project_management", "logo_url": "devicon:trello", "setting": "composio_trello_auth_config_id"},
+    "microsoft_teams": {"name": "Microsoft Teams", "aliases": ("microsoft teams", "teams"), "category": "communication", "logo_url": "selfhst:microsoft-teams", "setting": "composio_microsoft_teams_auth_config_id"},
+    "jira": {"name": "Jira", "aliases": ("jira",), "category": "project_management", "logo_url": "logos:jira", "setting": "composio_jira_auth_config_id"},
+    "googlecalendar": {"name": "Google Calendar", "aliases": ("google calendar",), "category": "calendar", "logo_url": "logos:google-calendar", "setting": "composio_google_calendar_auth_config_id"},
+    "slack": {"name": "Slack", "aliases": ("slack",), "category": "communication", "logo_url": "devicon:slack", "setting": "composio_slack_auth_config_id"},
+    "outlook": {"name": "Outlook", "aliases": ("microsoft outlook", "outlook"), "category": "email", "logo_url": "thesvg-color:microsoft-outlook", "setting": "composio_outlook_auth_config_id"},
+    "notion": {"name": "Notion", "aliases": ("notion",), "category": "productivity", "logo_url": "devicon:notion", "setting": "composio_notion_auth_config_id"},
+    "hubspot": {"name": "HubSpot", "aliases": ("hubspot",), "category": "crm", "logo_url": "thesvg-color:hubspot", "setting": "composio_hubspot_auth_config_id"},
+    "zendesk": {"name": "Zendesk", "aliases": ("zendesk",), "category": "support", "logo_url": "thesvg-color:zendesk", "setting": "composio_zendesk_auth_config_id"},
+}
+
+# Keep the existing public constant for callers; new integrations are registered
+# once in PROVIDER_REGISTRY and automatically participate in routing/discovery.
+PROVIDERS = tuple(PROVIDER_REGISTRY)
+
+
+def resolve_provider_mentions(query: str) -> list[str]:
+    """Resolve provider names from registration metadata, longest aliases first."""
+    lowered = " ".join(str(query).casefold().split())
+    matches: list[tuple[int, str]] = []
+    for provider, metadata in PROVIDER_REGISTRY.items():
+        aliases = metadata.get("aliases", ())
+        if any(re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", lowered)
+               for alias in aliases):
+            matches.append((max((len(alias) for alias in aliases
+                                 if re.search(r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", lowered)),
+                                default=0), provider))
+    matches.sort(reverse=True)
+    return list(dict.fromkeys(provider for _, provider in matches))
+
+
+def providers_by_category(category: str) -> list[str]:
+    return [
+        provider for provider, metadata in PROVIDER_REGISTRY.items()
+        if metadata.get("category") == category
+    ]
 
 PROVIDER_ACTION_PREFIXES: dict[str, str] = {
     provider: provider.upper() for provider in PROVIDERS

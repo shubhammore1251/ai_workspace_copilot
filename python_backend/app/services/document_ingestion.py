@@ -81,17 +81,21 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
             text = (page.extract_text() or "").strip()
 
             if text:
-                sections.append({
-                    "text": text,
-                    "source": f"page {page_number}",
-                    "page": page_number,
-                })
+                sections.append(
+                    {
+                        "text": text,
+                        "source": f"page {page_number}",
+                        "page": page_number,
+                    }
+                )
 
     elif extension == ".docx":
         document = DocxDocument(str(path))
         paragraph_text = [p.text.strip() for p in document.paragraphs if p.text.strip()]
         if paragraph_text:
-            sections.append({"text": "\n".join(paragraph_text), "source": "Document text"})
+            sections.append(
+                {"text": "\n".join(paragraph_text), "source": "Document text"}
+            )
         for table_index, table in enumerate(document.tables, start=1):
             lines = []
             for row in table.rows:
@@ -99,7 +103,9 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                 if any(values):
                     lines.append(" | ".join(values))
             if lines:
-                sections.append({"text": "\n".join(lines), "source": f"Table {table_index}"})
+                sections.append(
+                    {"text": "\n".join(lines), "source": f"Table {table_index}"}
+                )
 
     elif extension == ".txt":
         text = path.read_text(encoding="utf-8", errors="replace").strip()
@@ -126,25 +132,42 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                     lines.append(f"Row {row_number}: " + " | ".join(values))
 
             if lines:
-                sections.append({
-                    "text": "\n".join(lines),
-                    "source": "CSV rows",
-                })
+                sections.append(
+                    {
+                        "text": "\n".join(lines),
+                        "source": "CSV rows",
+                    }
+                )
 
     elif extension == ".xls":
         # Legacy Excel support uses xlrd (declared in pyproject.toml).
         workbook = pd.ExcelFile(path, engine="xlrd")
         try:
             for sheet_name in workbook.sheet_names:
-                frame = pd.read_excel(workbook, sheet_name=sheet_name, header=None, nrows=10_000)
+                frame = pd.read_excel(
+                    workbook, sheet_name=sheet_name, header=None, nrows=10_000
+                )
                 lines = []
-                for row_number, row in enumerate(frame.itertuples(index=False, name=None), start=1):
-                    values = [f"Column {index + 1}: {value}" for index, value in enumerate(row)
-                              if value is not None and str(value).strip() and not pd.isna(value)]
+                for row_number, row in enumerate(
+                    frame.itertuples(index=False, name=None), start=1
+                ):
+                    values = [
+                        f"Column {index + 1}: {value}"
+                        for index, value in enumerate(row)
+                        if value is not None
+                        and str(value).strip()
+                        and not pd.isna(value)
+                    ]
                     if values:
                         lines.append(f"Row {row_number}: " + " | ".join(values))
                 if lines:
-                    sections.append({"text": "\n".join(lines), "source": f"Sheet: {sheet_name}", "sheet": sheet_name})
+                    sections.append(
+                        {
+                            "text": "\n".join(lines),
+                            "source": f"Sheet: {sheet_name}",
+                            "sheet": sheet_name,
+                        }
+                    )
         finally:
             workbook.close()
 
@@ -158,7 +181,9 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
         try:
             for worksheet in workbook.worksheets:
                 lines = []
-                for row_number, row in enumerate(worksheet.iter_rows(values_only=True), start=1):
+                for row_number, row in enumerate(
+                    worksheet.iter_rows(values_only=True), start=1
+                ):
                     values = [
                         f"Column {index + 1}: {value}"
                         for index, value in enumerate(row)
@@ -167,14 +192,18 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                     if values:
                         lines.append(f"Row {row_number}: " + " | ".join(values))
                 if lines:
-                    sections.append({"text": "\n".join(lines), "source": f"Sheet: {worksheet.title}", "sheet": worksheet.title})
+                    sections.append(
+                        {
+                            "text": "\n".join(lines),
+                            "source": f"Sheet: {worksheet.title}",
+                            "sheet": worksheet.title,
+                        }
+                    )
         finally:
             workbook.close()
 
     else:
-        raise ValueError(
-            f"Text ingestion is not supported for {extension}"
-        )
+        raise ValueError(f"Text ingestion is not supported for {extension}")
 
     return sections
 
@@ -218,7 +247,11 @@ def build_documents_from_sections(
 ) -> list[Document]:
     """Build document chunks with owner, workspace/conversation, and file scope."""
 
-    scope_id = str(file_record.conversation_id) if file_record.conversation_id else "__workspace__"
+    scope_id = (
+        str(file_record.conversation_id)
+        if file_record.conversation_id
+        else "__workspace__"
+    )
     documents = []
     chunk_index = 0
 
@@ -233,6 +266,10 @@ def build_documents_from_sections(
                 "source": section["source"],
                 "chunk_index": chunk_index,
             }
+
+            message_id = getattr(file_record, "message_id", None)
+            if message_id is not None:
+                metadata["message_id"] = str(message_id)
 
             if "page" in section:
                 metadata["page"] = section["page"]
@@ -268,7 +305,6 @@ def delete_file_vectors(file_id: uuid.UUID) -> None:
     delete_file_bm25(str(file_id))
 
 
-
 def update_ingestion_progress(
     db: Session,
     file_id: uuid.UUID,
@@ -292,6 +328,7 @@ def update_ingestion_progress(
     record.artifact_metadata = metadata
     record.ingestion_status = status
     db.commit()
+
 
 def ingest_file(db: Session, file_record: FileRecord) -> int:
     """Index a workspace document or conversation attachment atomically."""
@@ -320,7 +357,11 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             )
 
     # Reload with owner and correct scope enforced.
-    scope_predicate = FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id
+    scope_predicate = (
+        FileRecord.conversation_id.is_(None)
+        if is_workspace_file
+        else FileRecord.conversation_id == conversation_id
+    )
     current_record = db.scalar(
         select(FileRecord).where(
             FileRecord.id == file_id,
@@ -342,9 +383,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
     generation = str(uuid.uuid4())
 
-    update_ingestion_progress(
-        db, file_id, stage="extracting", progress=10
-    )
+    update_ingestion_progress(db, file_id, stage="extracting", progress=10)
 
     store = None
     new_ids: list[str] = []
@@ -380,11 +419,9 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 )
                 db.commit()
 
-                extracted_text, extraction_type, model_name = (
-                    extract_media_content(
-                        path,
-                        file_record.extension,
-                    )
+                extracted_text, extraction_type, model_name = extract_media_content(
+                    path,
+                    file_record.extension,
                 )
 
                 save_extraction(
@@ -410,14 +447,10 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             else:
                 documents = build_documents(file_record, path)
 
-        update_ingestion_progress(
-            db, file_id, stage="chunking", progress=35
-        )
+        update_ingestion_progress(db, file_id, stage="chunking", progress=35)
 
         if not documents:
-            raise ValueError(
-                "No extractable text was found in this document."
-            )
+            raise ValueError("No extractable text was found in this document.")
 
         # Verify that the same file still belongs to this conversation
         # before writing the new index.
@@ -425,7 +458,11 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                (FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id),
+                (
+                    FileRecord.conversation_id.is_(None)
+                    if is_workspace_file
+                    else FileRecord.conversation_id == conversation_id
+                ),
                 FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )
@@ -469,7 +506,11 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                (FileRecord.conversation_id.is_(None) if is_workspace_file else FileRecord.conversation_id == conversation_id),
+                (
+                    FileRecord.conversation_id.is_(None)
+                    if is_workspace_file
+                    else FileRecord.conversation_id == conversation_id
+                ),
                 FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )
@@ -480,9 +521,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 "The file was removed or changed conversation during ingestion."
             )
 
-        update_ingestion_progress(
-            db, file_id, stage="indexing", progress=85
-        )
+        update_ingestion_progress(db, file_id, stage="indexing", progress=85)
 
         # Stage lexical chunks. stage_file_chunks stores document metadata,
         # including conversation_id, in metadata_json.
@@ -508,11 +547,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         )
 
         # Remove stale vectors on a best-effort basis.
-        stale_ids = [
-            item_id
-            for item_id in old_ids
-            if item_id not in new_ids
-        ]
+        stale_ids = [item_id for item_id in old_ids if item_id not in new_ids]
 
         if stale_ids:
             try:
@@ -547,8 +582,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 store.delete(ids=new_ids)
             except Exception:
                 logger.exception(
-                    "Failed to clean up incomplete vector generation "
-                    "for file %s",
+                    "Failed to clean up incomplete vector generation for file %s",
                     file_id,
                 )
 
@@ -563,9 +597,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
             if extraction is not None:
                 extraction.status = "failed"
-                extraction.error_message = (
-                    str(exc)[:2000] or type(exc).__name__
-                )
+                extraction.error_message = str(exc)[:2000] or type(exc).__name__
 
             current_record = db.get(FileRecord, file_id)
 
@@ -573,7 +605,9 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 metadata = dict(current_record.artifact_metadata or {})
                 metadata["ingestion"] = {
                     "stage": "failed",
-                    "progress": int((metadata.get("ingestion") or {}).get("progress", 0)),
+                    "progress": int(
+                        (metadata.get("ingestion") or {}).get("progress", 0)
+                    ),
                     "error": str(exc)[:500] or type(exc).__name__,
                 }
                 current_record.artifact_metadata = metadata

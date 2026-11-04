@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 class ResolutionState(TypedDict, total=False):
     db: Session | None
     user_id: Any
+    conversation_id: Any
+    operator_query: str | None
     ticket: dict[str, Any]
     triage: dict[str, Any]
     customer_history: dict[str, Any]

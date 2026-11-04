@@ -1,11 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import Link from "next/link";
 import {
   Bot,
+  Copy,
+  Download,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronUp,
   FileSearch,
   Loader2,
@@ -16,6 +25,12 @@ import {
   X,
   Pencil,
   Trash2,
+  Wrench,
+  ChevronDown as ChevronDownIcon,
+  PlugZap,
+  Search,
+  Paperclip,
+  FileText,
 } from "lucide-react";
 import {
   CitationChips,
@@ -24,18 +39,34 @@ import {
 } from "@/components/SourceCitations";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@/components/ui/badge";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   chatApi,
   type ChatCitation,
   type ChatConversation,
   type ChatExecutionStatus,
   type ChatMessage,
+  type ChatMessageFile,
 } from "@/lib/api/services/chat";
 import {
   pendingActionsApi,
   type PendingAction,
 } from "@/lib/api/services/pending-actions";
+import {
+  connectorsApi,
+  type ConnectorConnection,
+} from "@/lib/api/services/connectors";
+import {
+  automationRulesApi,
+  type AutomationAction,
+} from "@/lib/api/services/automations";
 import { currentUser } from "@/lib/mock-data";
+import { filesApi, type KnowledgeFile } from "@/lib/api/services/files";
 import { cn } from "@/lib/utils";
 
 type UiMessage = {
@@ -44,6 +75,7 @@ type UiMessage = {
   text: string;
   sources: Citation[];
   error?: boolean;
+  files?: ChatMessageFile[];
 };
 type Phase =
   | "queued"
@@ -66,18 +98,68 @@ function toCitation(source: ChatCitation): Citation {
       source.filename || source.title || source.source || "Knowledge source",
     excerpt: source.citation || source.location || "Retrieved source",
     reference: source.location || source.url || "Workspace knowledge",
+    ...(source.url ? { url: source.url } : {}),
     ...(typeof source.score === "number" ? { score: source.score } : {}),
   };
 }
+function extractInlineWebCitations(content: string): {
+  text: string;
+  citations: Citation[];
+} {
+  const citations: Citation[] = [];
+  const pattern = /\[\s*Web:\s*(.*?)\s*\((https?:\/\/[^\s)]+)\)\s*\]/gi;
+  const text = content
+    .replace(pattern, (_match, title: string, url: string) => {
+      const normalizedUrl = url.replace(/[.,!?;:]+$/, "");
+      citations.push({
+        document:
+          title
+            .trim()
+            .replace(/[|–—-]\s*$/, "")
+            .trim() || new URL(normalizedUrl).hostname,
+        excerpt: "Web source",
+        reference: normalizedUrl,
+        url: normalizedUrl,
+      });
+      return "";
+    })
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n");
+  return { text: text.trim(), citations };
+}
+
+function mergeCitations(primary: Citation[], inline: Citation[]) {
+  const merged = [...primary];
+  const seen = new Set(primary.map((source) => source.url || source.reference));
+  for (const source of inline) {
+    const key = source.url || source.reference;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(source);
+    }
+  }
+  return merged;
+}
+
 function mapMessage(
   message: ChatMessage,
   citations: Citation[] = [],
 ): UiMessage {
+  const inline = extractInlineWebCitations(message.content);
   return {
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
-    text: message.content,
-    sources: citations,
+    text: inline.text,
+    sources: mergeCitations(citations, inline.citations),
+    files: Array.isArray(message.files)
+      ? message.files.map((file) => ({
+          id: file.id,
+          original_filename: file.original_filename || "Uploaded file",
+          size_bytes: file.size_bytes || 0,
+          ingestion_status: file.ingestion_status || "pending",
+          download_url: file.download_url,
+        }))
+      : [],
   };
 }
 function errorText(error: unknown) {
@@ -88,16 +170,18 @@ function errorText(error: unknown) {
 function renderMessageContent(content: string) {
   const pattern = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>]+)/g;
   const parts = content.split(pattern);
+  const trimUrl = (value: string) =>
+    value.replace(/[.,!?;:]+$/, "").replace(/[)\]}>]+$/, "");
 
   return parts.map((part, index) => {
     if (!part) return null;
-
     const markdownLink = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
     if (markdownLink) {
+      const url = trimUrl(markdownLink[2]);
       return (
         <a
           key={index}
-          href={markdownLink[2]}
+          href={url}
           target="_blank"
           rel="noopener noreferrer"
           className="font-medium text-primary underline decoration-primary/50 underline-offset-2 break-all hover:decoration-primary"
@@ -106,10 +190,9 @@ function renderMessageContent(content: string) {
         </a>
       );
     }
-
     if (/^https?:\/\//i.test(part)) {
-      const trailing = part.match(/[.,!?;:]+$/)?.[0] ?? "";
-      const url = trailing ? part.slice(0, -trailing.length) : part;
+      const url = trimUrl(part);
+      const trailing = part.slice(url.length);
       return (
         <span key={index}>
           <a
@@ -124,7 +207,6 @@ function renderMessageContent(content: string) {
         </span>
       );
     }
-
     return <span key={index}>{part}</span>;
   });
 }
@@ -157,6 +239,35 @@ function buildConversationTitle(question: string, answer: string) {
     : combined || "New chat";
 }
 
+function friendlyProviderName(provider: string) {
+  const names: Record<string, string> = {
+    gmail: "Gmail",
+    googlesheets: "Google Sheets",
+    googledrive: "Google Drive",
+    trello: "Trello",
+    microsoft_teams: "Microsoft Teams",
+    jira: "Jira",
+    googlecalendar: "Google Calendar",
+    slack: "Slack",
+    outlook: "Outlook",
+    notion: "Notion",
+    hubspot: "HubSpot",
+    zendesk: "Zendesk",
+  };
+  return (
+    names[provider] ||
+    provider.replace(/[_-]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+  );
+}
+
+function friendlyActionName(name: string) {
+  return name
+    .replace(/^[A-Z0-9]+_/, "")
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
 export default function ChatPage() {
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [conversationOffset, setConversationOffset] = useState(0);
@@ -175,6 +286,23 @@ export default function ChatPage() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [availableTools, setAvailableTools] = useState<ConnectorConnection[]>(
+    [],
+  );
+  const [toolsLoading, setToolsLoading] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [selectedTool, setSelectedTool] = useState<ConnectorConnection | null>(
+    null,
+  );
+  const [availableActions, setAvailableActions] = useState<AutomationAction[]>(
+    [],
+  );
+  const [actionsLoading, setActionsLoading] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<AutomationAction | null>(
+    null,
+  );
   const [phase, setPhase] = useState<Phase>(null);
   const [phaseIndex, setPhaseIndex] = useState(0);
   const [activeSources, setActiveSources] = useState<Citation[]>([]);
@@ -187,6 +315,12 @@ export default function ChatPage() {
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [messageMenu, setMessageMenu] = useState<{
+    x: number;
+    y: number;
+    text: string;
+  } | null>(null);
+  const longPressTimer = useRef<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const busyRef = useRef(false);
@@ -363,6 +497,68 @@ export default function ChatPage() {
   }, []); // initial load only
 
   useEffect(() => {
+    let cancelled = false;
+    setToolsLoading(true);
+    connectorsApi
+      .connections()
+      .then(async ({ connections }) => {
+        const general = (connections ?? []).filter(
+          (connection) => connection.purpose === "general",
+        );
+        const verified = await Promise.all(
+          general.map(async (connection) => {
+            try {
+              return await connectorsApi.connectionStatus(connection.id);
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (!cancelled)
+          setAvailableTools(
+            verified.filter((connection): connection is ConnectorConnection =>
+              Boolean(connection && connection.status === "connected"),
+            ),
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableTools([]);
+      })
+      .finally(() => {
+        if (!cancelled) setToolsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedTool) {
+      setAvailableActions([]);
+      setSelectedAction(null);
+      return;
+    }
+    setActionsLoading(true);
+    setAvailableActions([]);
+    setSelectedAction(null);
+    automationRulesApi
+      .actions(selectedTool.id)
+      .then((result) => {
+        if (!cancelled) setAvailableActions(result.actions);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableActions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setActionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTool]);
+
+  useEffect(() => {
     if (phase) {
       const timer = window.setInterval(
         () => setPhaseIndex((value) => (value + 1) % 4),
@@ -492,6 +688,7 @@ export default function ChatPage() {
           );
         return {
           message: status.assistant_message,
+          userMessage: status.user_message,
           citations: (status.citations ?? []).map(toCitation),
         };
       }
@@ -507,63 +704,141 @@ export default function ChatPage() {
   };
 
   const ask = async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text || busyRef.current) return;
+    const requestText = rawText.trim();
+    const filesToUpload = [...selectedFiles];
+    if ((!requestText && !filesToUpload.length) || busyRef.current) return;
+
+    const messageText =
+      requestText ||
+      `Uploaded ${filesToUpload.map((file) => file.name).join(", ")}`;
+    const text = selectedTool
+      ? `Use my ${friendlyProviderName(selectedTool.provider)} integration${
+          selectedAction
+            ? ` for the “${friendlyActionName(selectedAction.name)}” operation`
+            : ""
+        }. ${messageText}`
+      : messageText;
+
     busyRef.current = true;
     setPageError(null);
     setInput("");
+    if (inputRef.current) {
+      inputRef.current.style.height = "44px";
+      inputRef.current.style.overflowY = "hidden";
+    }
+
+    const localMessageId = `local-${Date.now()}`;
     setMessages((current) => [
       ...current,
-      { id: `local-${Date.now()}`, role: "user", text, sources: [] },
+      {
+        id: localMessageId,
+        role: "user",
+        text,
+        sources: [],
+        files: filesToUpload.map((file, index) => ({
+          id: `local-file-${index}`,
+          original_filename: file.name,
+          size_bytes: file.size,
+          ingestion_status: "pending",
+        })),
+      },
     ]);
     setPhase("planning");
+
+    let conversation = conversationId;
+    let uploadedFiles: KnowledgeFile[] = [];
+    let messageAccepted = false;
+
     try {
-      let id = conversationId;
-      if (!id) {
+      if (!conversation) {
         const created = await chatApi.createConversation({ title: "New chat" });
-        id = created.id;
-        setConversationId(id);
+        conversation = created.id;
+        setConversationId(conversation);
         setConversations((current) => [
           { ...created, title: "New chat" },
           ...current.filter((item) => item.id !== created.id),
         ]);
       }
-      const accepted = await chatApi.sendMessage(id, text);
-      setMessages((current) => [
-        ...current.filter(
-          (item) => !item.id.startsWith("local-") || item.text !== text,
-        ),
-        mapMessage(accepted.user_message),
-      ]);
-      setPhase("retrieving");
-      const result = await waitForExecution(id, accepted.execution_id);
-      setPhase("finalizing");
-      setMessages((current) => [
-        ...current,
-        mapMessage(result.message, result.citations),
-      ]);
-      setActiveSources(result.citations);
-      const generatedTitle = buildConversationTitle(
-        text,
-        result.message.content,
-      );
-      setTypingTitleId(id);
-      setConversations((current) =>
-        current.map((item) => (item.id === id ? { ...item, title: "" } : item)),
-      );
-      for (let index = 1; index <= generatedTitle.length; index += 1) {
-        const partialTitle = generatedTitle.slice(0, index);
+
+      try {
+        for (const file of filesToUpload) {
+          const form = new FormData();
+          form.append("file", file);
+          form.append("scope", "conversation");
+          form.append("conversation_id", conversation);
+          uploadedFiles.push(await filesApi.upload(form));
+        }
+
+        const accepted = await chatApi.sendMessage(
+          conversation,
+          text,
+          uploadedFiles.map((file) => file.id),
+        );
+        messageAccepted = true;
+        setSelectedFiles([]);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+
+        setMessages((current) => [
+          ...current.filter((item) => item.id !== localMessageId),
+          mapMessage(accepted.user_message),
+        ]);
+
+        setPhase("retrieving");
+        const result = await waitForExecution(
+          conversation,
+          accepted.execution_id,
+        );
+        setPhase("finalizing");
+        const assistantUiMessage = mapMessage(result.message, result.citations);
+        setMessages((current) => [
+          ...current.map((item) =>
+            item.id === accepted.user_message.id
+              ? mapMessage(result.userMessage)
+              : item,
+          ),
+          assistantUiMessage,
+        ]);
+        setActiveSources(assistantUiMessage.sources);
+
+        const generatedTitle = buildConversationTitle(
+          text,
+          result.message.content,
+        );
+        setTypingTitleId(conversation);
         setConversations((current) =>
           current.map((item) =>
-            item.id === id ? { ...item, title: partialTitle } : item,
+            item.id === conversation ? { ...item, title: "" } : item,
           ),
         );
-        await new Promise((resolve) => window.setTimeout(resolve, 28));
+        for (let index = 1; index <= generatedTitle.length; index += 1) {
+          const partialTitle = generatedTitle.slice(0, index);
+          setConversations((current) =>
+            current.map((item) =>
+              item.id === conversation
+                ? { ...item, title: partialTitle }
+                : item,
+            ),
+          );
+          await new Promise((resolve) => window.setTimeout(resolve, 28));
+        }
+        await chatApi.updateConversationTitle(conversation, generatedTitle);
+        setTypingTitleId(null);
+        await loadActions(conversation);
+        void refreshConversations(true);
+      } catch (error) {
+        // Clean up staged uploads only if the chat message was not accepted.
+        // Once accepted, the message owns the files even if AI execution fails.
+        if (!messageAccepted) {
+          await Promise.all(
+            uploadedFiles.map((file) =>
+              filesApi
+                .delete(file.id, { conversation_id: conversation })
+                .catch(() => null),
+            ),
+          );
+        }
+        throw error;
       }
-      await chatApi.updateConversationTitle(id, generatedTitle);
-      setTypingTitleId(null);
-      await loadActions(id);
-      void refreshConversations(true);
     } catch (error) {
       setMessages((current) => [
         ...current,
@@ -618,6 +893,51 @@ export default function ChatPage() {
       await loadActions(action.conversation_id || conversationId || "");
     } finally {
       setActionBusy(null);
+    }
+  };
+
+  const exportConversation = () => {
+    const title =
+      conversations.find((item) => item.id === conversationId)?.title ||
+      "Chat export";
+    const content = [
+      `# ${title}`,
+      "",
+      ...messages.map(
+        (message) =>
+          `## ${message.role === "user" ? "You" : "Assistant"}\n\n${message.text}${message.sources.length ? `\n\nSources:\n${message.sources.map((source, index) => `${index + 1}. ${source.document} — ${source.url || source.reference}`).join("\n")}` : ""}`,
+      ),
+    ].join("\n\n---\n\n");
+    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${title.replace(/[^a-z0-9-_]+/gi, "-").replace(/^-|-$/g, "") || "chat"}.md`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const showMessageMenu = (event: MouseEvent, message: UiMessage) => {
+    event.preventDefault();
+    setMessageMenu({
+      x: Math.min(event.clientX, window.innerWidth - 190),
+      y: Math.min(event.clientY, window.innerHeight - 70),
+      text: message.text,
+    });
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
+  };
+
+  const copyMessage = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMessageMenu(null);
+    } catch {
+      setPageError("Unable to copy this message. Check clipboard permissions.");
+      setMessageMenu(null);
     }
   };
 
@@ -804,11 +1124,38 @@ export default function ChatPage() {
               </p>
             </div>
           </div>
-          {loadingHistory && (
-            <span className="text-xs text-muted-foreground">
-              Loading conversation…
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {loadingHistory && (
+              <span className="text-xs text-muted-foreground">
+                Loading conversation…
+              </span>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 px-2.5 text-xs"
+              onClick={exportConversation}
+              disabled={!messages.length}
+            >
+              <Download className="mr-1.5 h-3.5 w-3.5" /> Export
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 px-2.5 text-xs text-danger hover:text-danger"
+              onClick={() => {
+                const active = conversations.find(
+                  (item) => item.id === conversationId,
+                );
+                if (active) setConversationPendingDelete(active);
+              }}
+              disabled={!messages.length || !!phase || !conversationId}
+            >
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Clear
+            </Button>
+          </div>
         </header>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
           {pageError && (
@@ -894,6 +1241,19 @@ export default function ChatPage() {
                 </span>
               )}
               <div
+                onContextMenu={(event) => showMessageMenu(event, message)}
+                onTouchStart={() => {
+                  clearLongPress();
+                  longPressTimer.current = window.setTimeout(() => {
+                    setMessageMenu({
+                      x: 18,
+                      y: Math.max(12, window.innerHeight - 100),
+                      text: message.text,
+                    });
+                  }, 550);
+                }}
+                onTouchEnd={clearLongPress}
+                onTouchMove={clearLongPress}
                 className={cn(
                   "max-w-[88%] min-w-0",
                   message.role === "assistant" &&
@@ -907,6 +1267,29 @@ export default function ChatPage() {
                     Workspace Assistant
                   </p>
                 )}
+                {message.files?.length ? (
+                  <div className="mb-2 flex flex-wrap gap-2">
+                    {message.files.map((file) => (
+                      <div
+                        key={file.id}
+                        className={cn(
+                          "flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                          message.role === "user"
+                            ? "border-primary-foreground/25 bg-primary-foreground/10 text-primary-foreground"
+                            : "border-border bg-muted/60 text-foreground",
+                        )}
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        <span className="max-w-52 truncate">
+                          {file.original_filename}
+                        </span>
+                        <span className="opacity-70">
+                          {file.ingestion_status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 {message.error ? (
                   <div
                     role="alert"
@@ -924,12 +1307,15 @@ export default function ChatPage() {
                   !message.error &&
                   message.sources.length > 0 && (
                     <div className="mt-3">
-                      <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                        Sources
-                      </p>
                       <CitationChips
                         sources={message.sources}
-                        onSelect={() => setActiveSources(message.sources)}
+                        onSelect={(index) =>
+                          setActiveSources(
+                            index < 0
+                              ? message.sources
+                              : [message.sources[index]],
+                          )
+                        }
                       />
                     </div>
                   )}
@@ -942,29 +1328,47 @@ export default function ChatPage() {
             </div>
           ))}
 
-          {pendingActions
-            .filter((action) => action.status === "pending_approval")
-            .map((action) => (
+          {pendingActions.map((action) => {
+            const isPending = action.status === "pending_approval";
+            const isBusy = actionBusy === action.id;
+            const statusLabel: Record<string, string> = {
+              pending_approval: "Awaiting approval",
+              approved: "Approved",
+              executing: "Executing",
+              executed: "Executed",
+              denied: "Cancelled",
+              failed: "Failed",
+              expired: "Expired",
+            };
+            return (
               <div
                 key={action.id}
-                className="ml-10 max-w-xl rounded-xl border border-warning/40 bg-warning-soft/30 p-4"
+                className="ml-10 max-w-xl rounded-2xl border bg-card p-4 shadow-sm"
               >
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <ShieldCheck className="h-4 w-4 text-warning" />
-                  Approval required
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <ShieldCheck className="h-4 w-4 text-primary" /> Action
+                    approval
+                  </div>
+                  <Badge
+                    variant={
+                      isPending
+                        ? "outline"
+                        : action.status === "executed"
+                          ? "default"
+                          : "secondary"
+                    }
+                  >
+                    {statusLabel[action.status] ||
+                      action.status.replace(/_/g, " ")}
+                  </Badge>
                 </div>
                 <p className="mt-2 text-sm">{action.summary}</p>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground">
                   <span>
-                    Provider:{" "}
+                    App:{" "}
                     <strong className="text-foreground">
-                      {action.provider}
-                    </strong>
-                  </span>
-                  <span>
-                    Tool:{" "}
-                    <strong className="text-foreground">
-                      {action.tool_name}
+                      {friendlyProviderName(action.provider)}
                     </strong>
                   </span>
                   <span>
@@ -973,23 +1377,28 @@ export default function ChatPage() {
                       {action.operation_type}
                     </strong>
                   </span>
-                  <span>
-                    Expires:{" "}
+                  <span className="col-span-2">
+                    Action:{" "}
                     <strong className="text-foreground">
-                      {new Date(action.expires_at).toLocaleString()}
+                      {friendlyActionName(action.tool_name)}
                     </strong>
                   </span>
                 </div>
-                <pre className="mt-3 max-h-36 overflow-auto rounded-lg bg-background p-3 text-xs whitespace-pre-wrap">
+                <pre className="mt-3 max-h-36 overflow-auto rounded-lg bg-muted/50 p-3 text-xs whitespace-pre-wrap">
                   {formatJson(action.arguments)}
                 </pre>
-                <div className="mt-3 flex gap-2">
+                {action.error_code && (
+                  <p className="mt-2 text-xs text-destructive">
+                    {action.error_code}
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    disabled={!!actionBusy}
+                    disabled={!isPending || !!actionBusy}
                     onClick={() => void decideAction(action, "approve")}
                   >
-                    {actionBusy === action.id ? (
+                    {isBusy ? (
                       <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                     ) : (
                       <Check className="mr-1 h-4 w-4" />
@@ -999,31 +1408,15 @@ export default function ChatPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!!actionBusy}
+                    disabled={!isPending || !!actionBusy}
                     onClick={() => void decideAction(action, "deny")}
                   >
-                    <X className="mr-1 h-4 w-4" />
-                    Deny
+                    <X className="mr-1 h-4 w-4" /> Cancel
                   </Button>
                 </div>
               </div>
-            ))}
-          {pendingActions
-            .filter((action) =>
-              ["executed", "denied", "failed", "expired"].includes(
-                action.status,
-              ),
-            )
-            .slice(-3)
-            .map((action) => (
-              <div
-                key={action.id}
-                className="ml-10 max-w-xl rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-              >
-                Action {action.status}: {action.summary}
-                {action.error_code ? ` (${action.error_code})` : ""}
-              </div>
-            ))}
+            );
+          })}
           {phase && (
             <div className="flex items-start gap-3" aria-live="polite">
               <span
@@ -1066,11 +1459,105 @@ export default function ChatPage() {
           }}
           className="border-t p-3"
         >
-          <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:border-primary">
+          <div className="rounded-2xl border border-slate-300 bg-white p-2.5 shadow-[0_4px_18px_rgba(15,23,42,0.08)] transition-all dark:border-slate-700 dark:bg-slate-950 focus-within:border-violet-500 focus-within:ring-[3px] focus-within:ring-violet-500/20">
+            {(selectedTool || selectedAction) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 px-1 pt-1">
+                {selectedTool && (
+                  <Badge
+                    variant="outline"
+                    className="gap-1.5 rounded-lg border border-violet-300 bg-violet-100 px-2.5 py-1 font-semibold text-violet-900 shadow-sm dark:border-violet-700 dark:bg-violet-950/70 dark:text-violet-200"
+                  >
+                    <PlugZap className="h-3 w-3" />
+                    {friendlyProviderName(selectedTool.provider)}
+                    <button
+                      type="button"
+                      aria-label="Remove selected tool"
+                      onClick={() => {
+                        setSelectedTool(null);
+                        setSelectedAction(null);
+                      }}
+                      className="ml-1 rounded-full hover:bg-muted"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </Badge>
+                )}
+                {selectedAction && (
+                  <Badge
+                    variant="outline"
+                    className="gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 font-semibold text-sky-900 shadow-sm dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200"
+                  >
+                    {friendlyActionName(selectedAction.name)}
+                    <button
+                      type="button"
+                      aria-label="Remove selected operation"
+                      onClick={() => setSelectedAction(null)}
+                      className="ml-1 rounded-full hover:bg-muted"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </Badge>
+                )}
+              </div>
+            )}
+            {selectedFiles.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2 px-1 pt-1">
+                {selectedFiles.map((file, index) => (
+                  <Badge
+                    key={`${file.name}-${file.lastModified}-${index}`}
+                    variant="outline"
+                    className="gap-1.5 border-slate-300 bg-slate-100 px-2 py-1 text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <FileText className="h-3 w-3" />
+                    <span className="max-w-40 truncate">{file.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() =>
+                        setSelectedFiles((current) =>
+                          current.filter((_, fileIndex) => fileIndex !== index),
+                        )
+                      }
+                      className="rounded-full hover:bg-muted"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.csv,.txt,.xlsx,.xls,.docx,.png,.jpg,.jpeg,.webp,.wav,.mp3,.m4a,.ogg,.flac"
+              className="hidden"
+              onChange={(event) => {
+                const incoming = Array.from(event.target.files ?? []);
+                setSelectedFiles((current) =>
+                  [...current, ...incoming].slice(0, 10),
+                );
+                event.target.value = "";
+              }}
+            />
             <textarea
               ref={inputRef}
               value={input}
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => {
+                setInput(event.target.value);
+                const element = event.currentTarget;
+                element.style.height = "auto";
+                element.style.height = `${Math.min(element.scrollHeight, 280)}px`;
+                element.style.overflowY =
+                  element.scrollHeight > 280 ? "auto" : "hidden";
+              }}
+              onInput={(event) => {
+                const element = event.currentTarget;
+                element.style.height = "auto";
+                element.style.height = `${Math.min(element.scrollHeight, 280)}px`;
+                element.style.overflowY =
+                  element.scrollHeight > 280 ? "auto" : "hidden";
+              }}
               onKeyDown={(event) => {
                 if (
                   event.key === "Enter" &&
@@ -1083,33 +1570,216 @@ export default function ChatPage() {
               }}
               rows={1}
               maxLength={10000}
-              placeholder="Ask a question about your workspace knowledge…"
+              placeholder="Message your workspace assistant…"
               aria-label="Message"
-              className="max-h-32 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none"
+              className="block max-h-[280px] min-h-12 w-full resize-y overflow-y-auto rounded-lg bg-transparent px-3 py-2.5 text-[14px] leading-6 text-slate-900 outline-none placeholder:text-slate-500 dark:text-slate-100 dark:placeholder:text-slate-400"
               disabled={!!phase}
             />
-            <Button
-              type="submit"
-              size="icon"
-              aria-label="Send"
-              disabled={!input.trim() || !!phase}
-            >
-              <SendHorizontal />
-            </Button>
+            <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+              <div className="flex min-w-0 items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9 rounded-xl"
+                  disabled={!!phase || selectedFiles.length >= 10}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach files to conversation"
+                  title="Attach files"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </Button>
+                <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-9 rounded-xl border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 shadow-sm hover:border-violet-400 hover:bg-violet-50 hover:text-violet-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-violet-950/50"
+                    >
+                      <Wrench className="mr-1.5 h-3.5 w-3.5" />
+                      {selectedTool
+                        ? friendlyProviderName(selectedTool.provider)
+                        : "Select a tool"}
+                      <ChevronDownIcon className="ml-1.5 h-3.5 w-3.5 opacity-60" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="start"
+                    side="top"
+                    className="w-[min(360px,calc(100vw-2rem))] rounded-2xl p-2"
+                  >
+                    <div className="px-2 py-1.5">
+                      <p className="text-sm font-semibold">
+                        Choose a connected tool
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        Only active general-purpose connections are shown.
+                      </p>
+                    </div>
+                    <div className="max-h-64 space-y-1 overflow-y-auto">
+                      {toolsLoading ? (
+                        <div className="flex items-center gap-2 px-2 py-4 text-xs text-muted-foreground">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Checking connected tools…
+                        </div>
+                      ) : availableTools.length ? (
+                        availableTools.map((tool) => (
+                          <button
+                            key={tool.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTool(tool);
+                              setToolsOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent",
+                              selectedTool?.id === tool.id && "bg-accent",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-background">
+                                <PlugZap className="h-4 w-4 text-primary" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block font-medium">
+                                  {friendlyProviderName(tool.provider)}
+                                </span>
+                                <span className="block text-xs text-muted-foreground">
+                                  {tool.display_name}
+                                </span>
+                              </span>
+                            </span>
+                            <Badge variant="secondary" className="ml-2">
+                              Connected
+                            </Badge>
+                          </button>
+                        ))
+                      ) : (
+                        <div className="px-3 py-5 text-center">
+                          <PlugZap className="mx-auto h-5 w-5 text-muted-foreground" />
+                          <p className="mt-2 text-sm font-medium">
+                            No connected tools
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Connect an integration from the Connections page.
+                          </p>
+                          <Link
+                            href="/connections"
+                            onClick={() => setToolsOpen(false)}
+                            className="mt-3 inline-block text-xs font-medium text-primary hover:underline"
+                          >
+                            Manage connections
+                          </Link>
+                        </div>
+                      )}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                {selectedTool && (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-9 max-w-[210px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 shadow-sm hover:border-sky-400 hover:bg-sky-50 hover:text-sky-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-sky-950/50"
+                      >
+                        <Search className="mr-1.5 h-3.5 w-3.5" />
+                        <span className="truncate">
+                          {selectedAction
+                            ? friendlyActionName(selectedAction.name)
+                            : "Choose operation"}
+                        </span>
+                        <ChevronDownIcon className="ml-1 h-3 w-3 shrink-0" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      side="top"
+                      className="w-[min(360px,calc(100vw-2rem))] rounded-2xl p-2"
+                    >
+                      <div className="px-2 py-1.5">
+                        <p className="text-sm font-semibold">
+                          Choose an operation
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          Friendly action names for{" "}
+                          {friendlyProviderName(selectedTool.provider)}.
+                        </p>
+                      </div>
+                      {actionsLoading ? (
+                        <div className="flex items-center gap-2 px-2 py-4 text-xs text-muted-foreground">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Loading available operations…
+                        </div>
+                      ) : availableActions.length ? (
+                        <div className="max-h-64 space-y-1 overflow-y-auto">
+                          {availableActions.map((action) => (
+                            <button
+                              key={action.name}
+                              type="button"
+                              onClick={() => setSelectedAction(action)}
+                              className={cn(
+                                "w-full rounded-xl px-3 py-2.5 text-left hover:bg-accent",
+                                selectedAction?.name === action.name &&
+                                  "bg-accent",
+                              )}
+                            >
+                              <span className="block text-sm font-medium">
+                                {friendlyActionName(action.name)}
+                              </span>
+                              {action.description && (
+                                <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+                                  {action.description}
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="px-3 py-4 text-xs leading-5 text-muted-foreground">
+                          The backend currently exposes write-action discovery
+                          for this integration. Read operations and a complete
+                          friendly action catalog are not available through an
+                          API yet.
+                        </p>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                )}
+              </div>
+              <Button
+                type="submit"
+                size="icon"
+                aria-label="Send"
+                className="h-9 w-9 shrink-0 rounded-xl bg-violet-600 text-white shadow-sm hover:bg-violet-700"
+                disabled={!input.trim() || !!phase}
+              >
+                <SendHorizontal className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
           <p className="mt-2 px-1 text-[11px] text-muted-foreground">
-            Responses are generated by your connected agent workflow. Press
-            Enter to send; Shift+Enter for a new line.
+            Enter to send · Shift+Enter for a new line · Drag the composer edge
+            to resize
           </p>
         </form>
       </section>
 
       <aside className="hidden min-h-0 flex-col rounded-2xl border bg-card shadow-card lg:flex">
         <header className="border-b px-4 py-3.5">
-          <h2 className="text-sm font-semibold">Cited sources</h2>
-          <p className="text-xs text-muted-foreground">
-            References cited in the selected answer
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold">Cited sources</h2>
+              <p className="text-xs text-muted-foreground">
+                References from the selected answer
+              </p>
+            </div>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+              {activeSources.length}
+            </span>
+          </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <SourceList
@@ -1118,6 +1788,29 @@ export default function ChatPage() {
           />
         </div>
       </aside>
+
+      {messageMenu && (
+        <>
+          <button
+            type="button"
+            aria-label="Close message actions"
+            className="fixed inset-0 z-[60] cursor-default"
+            onClick={() => setMessageMenu(null)}
+          />
+          <div
+            style={{ left: messageMenu.x, top: messageMenu.y }}
+            className="fixed z-[61] min-w-44 rounded-lg border bg-card p-1 shadow-xl"
+          >
+            <button
+              type="button"
+              onClick={() => void copyMessage(messageMenu.text)}
+              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+            >
+              <Copy className="h-4 w-4" /> Copy message
+            </button>
+          </div>
+        </>
+      )}
 
       {conversationPendingDelete && (
         <div

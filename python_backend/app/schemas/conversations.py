@@ -41,6 +41,7 @@ class ConversationListResponse(BaseModel):
 
 class MessageCreate(BaseModel):
     content: MessageContent
+    file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
 
 
 class MessageResponse(BaseModel):
@@ -110,9 +111,7 @@ class ChatTurnResponse(BaseModel):
     user_message: MessageResponse
     assistant_message: MessageResponse
     citations: list[SourceCitation] = Field(default_factory=list)
-    execution: ExecutionMetadata = Field(
-        default_factory=ExecutionMetadata
-    )
+    execution: ExecutionMetadata = Field(default_factory=ExecutionMetadata)
 
 
 class ChatExecutionAcceptedResponse(BaseModel):
@@ -135,7 +134,6 @@ class ChatExecutionStatusResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
-
 
 
 class ChatExecutionListResponse(BaseModel):

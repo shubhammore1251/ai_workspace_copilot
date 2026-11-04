@@ -214,6 +214,13 @@ def approve_and_execute_pending_action(
         output = execute_composio_tool_for_connection(
             db, connection, action.tool_name, action.arguments, expected_access=access
         )
+        if isinstance(output, dict) and (
+            output.get("successful") is False or output.get("success") is False
+        ):
+            raise RuntimeError(
+                str(output.get("error") or output.get("message") or
+                    "The provider reported that the operation was unsuccessful.")
+            )
         safe_output = json.loads(json.dumps(output, ensure_ascii=False, default=str))
         if not isinstance(safe_output, dict):
             safe_output = {"value": safe_output}

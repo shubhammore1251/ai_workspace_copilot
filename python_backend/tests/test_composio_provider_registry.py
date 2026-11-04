@@ -130,3 +130,12 @@ def test_missing_auth_config_id_returns_service_unavailable(monkeypatch):
     with pytest.raises(HTTPException) as error:
         get_auth_config_id("zendesk")
     assert error.value.status_code == 503
+
+
+def test_provider_resolution_uses_registration_aliases():
+    from app.tools.registry import resolve_provider_mentions, providers_by_category
+
+    assert resolve_provider_mentions("Fetch channels from my Slack workspace") == ["slack"]
+    assert resolve_provider_mentions("Read my Google Sheets spreadsheet") == ["googlesheets"]
+    assert resolve_provider_mentions("Search Microsoft Teams messages") == ["microsoft_teams"]
+    assert set(providers_by_category("email")) == {"gmail", "outlook"}

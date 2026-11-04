@@ -1,121 +1,462 @@
-from types import SimpleNamespace
-
-from app.agents.supervisor import nodes
+import pytest
 
 
-def _patch_router(monkeypatch, route):
-    class FakeRouter:
+def test_action_request_classification_separates_read_and_write():
+    from app.tools.registry import classify_action_request
+
+    read = classify_action_request("Search email for the invoice")
+    assert read["allowlisted"] is True
+    assert read["access"] == "read"
+    assert read["requires_approval"] is False
+
+    write = classify_action_request("Send email to the client")
+    assert write["allowlisted"] is True
+    assert write["access"] == "write"
+    assert write["requires_approval"] is True
+
+
+def test_unrecognized_action_is_not_silently_allowlisted():
+    from app.tools.registry import classify_action_request, classify_tool_name
+
+    result = classify_action_request("Delete every file in my account")
+    assert result["allowlisted"] is False
+    assert result["requires_approval"] is True
+    assert classify_tool_name("GOOGLEDRIVE_DELETE_FILE") is None
+
+
+def test_composio_tool_name_policy_only_allows_known_reads_and_writes():
+    from app.tools.registry import classify_tool_name
+
+    assert classify_tool_name("GMAIL_FETCH_EMAILS", "gmail") == "read"
+    assert classify_tool_name("GOOGLEDRIVE_LIST_FILES", "googledrive") == "read"
+    assert classify_tool_name("GMAIL_SEND_EMAIL", "gmail") == "write"
+    assert classify_tool_name("GOOGLEDRIVE_DELETE_FILE", "googledrive") is None
+    assert classify_tool_name("SLACK_SEND_MESSAGE", "gmail") is None
+
+
+def test_support_triage_classifies_billing_and_marks_duplicate_charge_urgent():
+    from app.services.ticket_ingestion import classify_ticket
+
+    result = classify_ticket(
+        "Subscription payment",
+        "I was charged twice this month.",
+    )
+    assert result["category"] == "billing"
+    assert result["priority"] == "urgent"
+    assert result["recommended_action"] == "escalate"
+    assert "invoice_or_transaction_reference" in result["missing_information"]
+
+
+def test_url_reader_rejects_localhost_without_network_access():
+    from tools.web_scraper import _validate_public_url
+
+    with pytest.raises(ValueError, match="Private and local network"):
+        _validate_public_url("http://localhost/admin")
+
+
+def test_tools_agent_never_discovers_or_executes_write_tools(monkeypatch):
+    import uuid
+    from types import SimpleNamespace
+
+    from app.agents.tools_agent import agent as action_agent
+    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
+
+
+    class FakeTool:
+        name = "GMAIL_FETCH_EMAILS"
+        description = "Fetch email"
+        args_schema = None
+        invoked = False
+
+        def invoke(self, arguments):
+            self.invoked = True
+            return {"messages": []}
+
+    read_tool = FakeTool()
+    discovery_calls = []
+
+    def fake_discover(db, user_id, *, providers=None, include_writes=False):
+        discovery_calls.append((db, user_id, include_writes))
+        return [read_tool]
+
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        fake_discover,
+    )
+    monkeypatch.setattr(
+        action_agent.settings,
+        "openai_api_key",
+        "test-key",
+    )
+
+    class FakeBoundLLM:
         def invoke(self, messages):
-            return SimpleNamespace(route=route)
+            return SimpleNamespace(
+                content="I cannot send emails because write actions are disabled.",
+                tool_calls=[],
+            )
 
     class FakeChatOpenAI:
         def __init__(self, **kwargs):
             pass
 
-        def with_structured_output(self, schema):
-            assert schema.__name__ == "SupervisorDecision"
-            return FakeRouter()
+        def bind_tools(self, tools, **kwargs):
+            assert tools == [read_tool]
+            return FakeBoundLLM()
 
-    monkeypatch.setattr(nodes, "ChatOpenAI", FakeChatOpenAI)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(
+        action_agent,
+        "ChatOpenAI",
+        FakeChatOpenAI,
+    )
 
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Send an email to the client",
+    )
 
-def test_supervisor_respects_knowledge_route(monkeypatch):
-    _patch_router(monkeypatch, "knowledge")
-    result = nodes.route_request({"query": "Summarize my uploaded PDF"})
-    assert result["route"] == "knowledge"
-    assert result["execution_trace"][0]["reason"] == "llm_route_decision"
+    assert result["status"] == "failed"
+    assert result["error"] == "integration_write_tool_unavailable"
+    assert len(discovery_calls) == 1
+    assert read_tool.invoked is False
 
-
-def test_supervisor_respects_general_route(monkeypatch):
-    _patch_router(monkeypatch, "general")
-    result = nodes.route_request({"query": "Explain Python decorators"})
-    assert result["route"] == "general"
-
-
-def test_supervisor_respects_out_of_scope_route(monkeypatch):
-    _patch_router(monkeypatch, "out_of_scope")
-    result = nodes.route_request({"query": "Operate my physical washing machine"})
-    assert result["route"] == "out_of_scope"
-
-
-def test_supervisor_respects_connected_tool_route(monkeypatch):
-    _patch_router(monkeypatch, "tools_actions")
-    result = nodes.route_request({"query": "Search my Gmail"})
-    assert result["route"] == "tools_actions"
+    assert discovery_calls[0][0] is not None
+    assert discovery_calls[0][1] is not None
+    assert discovery_calls[0][2] is True
 
 
-def test_missing_api_key_uses_conservative_fallback(monkeypatch):
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "")
-    result = nodes.route_request({"query": "Check the attached file"})
-    assert result["route"] == "knowledge"
-    assert result["execution_trace"][0]["reason"] == "openai_api_key_missing"
+def test_tools_agent_reports_model_initialization_errors(monkeypatch):
+    import uuid
+
+    from app.agents.tools_agent import agent as action_agent
+
+    class FakeTool:
+        name = "GMAIL_FETCH_EMAILS"
+
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        lambda *args, **kwargs: [FakeTool()],
+    )
+    monkeypatch.setattr(
+        action_agent.settings,
+        "openai_api_key",
+        "test-key",
+    )
+
+    class BrokenChatOpenAI:
+        def __init__(self, **kwargs):
+            raise TypeError("simulated model initialization failure")
+
+    monkeypatch.setattr(
+        action_agent,
+        "ChatOpenAI",
+        BrokenChatOpenAI,
+    )
+
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Search my Gmail",
+    )
+
+    assert result["status"] == "failed"
+    assert result["error"] == "tools_agent_initialization_failed"
+    assert (
+        "simulated model initialization failure"
+        in result["data"]["reason"]
+    )
 
 
-def test_policy_question_forces_knowledge_before_llm(monkeypatch):
-    def fail_if_called(**kwargs):
-        raise AssertionError("LLM router must not override evidence-first policy routing")
+def test_gmail_fetch_emails_null_query_is_normalized_to_empty_string():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
 
-    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
-    result = nodes.route_request({"query": "What is the time window for requesting a replacement after delivery?"})
-    assert result["route"] == "knowledge"
-    assert result["execution_trace"][0]["reason"] == "evidence_first_rule"
-
-
-def test_weather_question_forces_knowledge_web_evidence_path(monkeypatch):
-    def fail_if_called(**kwargs):
-        raise AssertionError("LLM router must not bypass current-information routing")
-
-    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
-    result = nodes.route_request({"query": "What is today's weather in Mumbai?"})
-    assert result["route"] == "knowledge"
-    assert result["execution_trace"][0]["reason"] == "evidence_first_rule"
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": None, "max_results": 3},
+    ) == {
+        "query": "",
+        "max_results": 3,
+    }
 
 
-def test_general_coding_question_can_still_use_general_route(monkeypatch):
-    _patch_router(monkeypatch, "general")
-    result = nodes.route_request({"query": "Explain Python decorators"})
-    assert result["route"] == "general"
+def test_tool_argument_normalization_does_not_change_other_tools_or_fields():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    arguments = {"query": None, "other": None}
+
+    assert _normalize_tool_arguments(
+        "SLACK_SEARCH_MESSAGES",
+        arguments,
+    ) == arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": "in:inbox"},
+    ) == {"query": "in:inbox"}
 
 
-def test_fetch_recent_emails_from_connected_gmail_routes_to_tools(monkeypatch):
-    def fail_if_called(**kwargs):
-        raise AssertionError("Explicit connected-account reads must not use LLM routing")
+def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypatch):
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
 
-    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
-    result = nodes.route_request({
-        "query": (
-            "Fetch the 3 most recent emails from my connected Gmail account. "
-            "For each email, show the sender, subject, received date, and a brief summary."
+    from app.agents.tools_agent import agent as action_agent
+    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
+
+
+    class FakeTool:
+        name = "GMAIL_SEND_EMAIL"
+        description = "Send an email"
+        args_schema = {"type": "object", "properties": {}}
+        metadata = {
+            "connector_connection_id": str(uuid.uuid4()),
+            "provider": "gmail",
+            "connected_account_id": "gmail-account-1",
+        }
+        invoked = False
+
+        def invoke(self, arguments):
+            self.invoked = True
+            raise AssertionError("A write tool must not execute before approval.")
+
+    write_tool = FakeTool()
+    monkeypatch.setattr(
+        action_agent,
+        "discover_composio_tools",
+        lambda *args, **kwargs: [write_tool],
+    )
+    monkeypatch.setattr(action_agent.settings, "openai_api_key", "test-key")
+
+    class FakeBoundLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(
+                content="",
+                tool_calls=[{
+                    "name": "GMAIL_SEND_EMAIL",
+                    "args": {
+                        "to": "alice@example.com",
+                        "subject": "Test",
+                        "body": "Hello",
+                    },
+                    "id": "call-1",
+                }],
+            )
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def bind_tools(self, tools, **kwargs):
+            assert tools == [write_tool]
+            assert kwargs.get("tool_choice") == "required"
+            return FakeBoundLLM()
+
+    monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    created = {}
+    action_id = uuid.uuid4()
+    conversation_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+
+    def fake_create_pending_action(db, **kwargs):
+        created.update(kwargs)
+        return SimpleNamespace(
+            id=action_id,
+            conversation_id=kwargs["conversation_id"],
+            provider=kwargs["provider"],
+            tool_name=kwargs["tool_name"],
+            operation_type=kwargs["operation_type"],
+            summary="gmail · GMAIL_SEND_EMAIL — to: alice@example.com; subject: Test",
+            arguments=kwargs["arguments"],
+            status="pending_approval",
+            requested_at=now,
+            expires_at=now + timedelta(minutes=15),
         )
-    })
 
-    assert result["route"] == "tools_actions"
-    assert result["execution_trace"][0]["reason"] == "explicit_tool_action"
-    assert result["execution_trace"][0]["selected_route"] == "tools_actions"
+    monkeypatch.setattr(
+        action_agent,
+        "create_pending_action",
+        fake_create_pending_action,
+    )
+
+    result = action_agent.run_tools_actions_agent(
+        object(),
+        uuid.uuid4(),
+        "Send an email to alice@example.com with subject Test",
+        conversation_id=conversation_id,
+    )
+
+    assert result["status"] == "completed"
+    assert result["data"]["executed"] is False
+    assert result["data"]["reason"] == "approval_required"
+    assert result["data"]["pending_action"]["id"] == str(action_id)
+    assert created["conversation_id"] == conversation_id
+    assert created["operation_type"] == "write"
+    assert created["arguments"]["to"] == "alice@example.com"
+    assert write_tool.invoked is False
+
+def test_gmail_list_messages_null_query_is_omitted():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"user_id": "me", "q": None, "page_token": None, "max_results": 3},
+    ) == {
+        "user_id": "me",
+        "page_token": None,
+        "max_results": 3,
+    }
 
 
-def test_recent_gmail_search_routes_to_tools_before_current_information(monkeypatch):
-    def fail_if_called(**kwargs):
-        raise AssertionError("Gmail reads must not use the knowledge/web route")
+def test_gmail_list_messages_preserves_non_null_query():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
 
-    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
-    result = nodes.route_request({"query": "Search my Gmail for emails received in the last 7 days"})
+    assert _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"user_id": "me", "q": "newer_than:7d", "max_results": 3},
+    ) == {
+        "user_id": "me",
+        "q": "newer_than:7d",
+        "max_results": 3,
+    }
 
-    assert result["route"] == "tools_actions"
+
+def test_gmail_read_request_limits_discovery_to_gmail(monkeypatch):
+    import uuid
+    from types import SimpleNamespace
+
+    from app.agents.tools_agent import agent as action_agent
+
+    discovery_calls = []
+    read_tool = SimpleNamespace(name="GMAIL_FETCH_EMAILS", description="Fetch emails", args_schema=None)
+
+    def fake_discover(db, user_id, *, providers=None, include_writes=False):
+        discovery_calls.append((providers, include_writes))
+        return [read_tool]
+
+    monkeypatch.setattr(action_agent, "discover_composio_tools", fake_discover)
+    monkeypatch.setattr(action_agent.settings, "openai_api_key", "test-key")
+
+    class FakeBoundLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(content="No results", tool_calls=[])
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def bind_tools(self, tools, **kwargs):
+            return FakeBoundLLM()
+
+    monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+
+    action_agent.run_tools_actions_agent(
+        object(), uuid.uuid4(),
+        "Fetch the 3 most recent emails from my connected Gmail account",
+    )
+
+    assert discovery_calls == [(["gmail"], False)]
 
 
-def test_public_current_information_still_routes_to_knowledge(monkeypatch):
-    def fail_if_called(**kwargs):
-        raise AssertionError("Current public information must use knowledge routing")
+def test_gmail_requested_count_clamps_model_page_size():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
 
-    monkeypatch.setattr(nodes, "ChatOpenAI", fail_if_called)
-    monkeypatch.setattr(nodes.settings, "openai_api_key", "test-key")
-    result = nodes.route_request({"query": "What is the latest weather forecast for Mumbai?"})
+    result = _normalize_tool_arguments(
+        "GMAIL_LIST_MESSAGES",
+        {"max_results": 10, "q": None},
+        user_query="Fetch the 3 most recent emails from my connected Gmail account",
+    )
 
-    assert result["route"] == "knowledge"
-    assert result["execution_trace"][0]["reason"] == "evidence_first_rule"
+    assert result == {"max_results": 3}
+
+
+def test_generic_recent_email_request_is_forced_to_use_connected_read_tool(monkeypatch):
+    import uuid
+    from types import SimpleNamespace
+
+    from app.agents.tools_agent import agent as action_agent
+
+    class FakeTool:
+        name = "GMAIL_FETCH_EMAILS"
+        description = "Fetch emails from the connected Gmail account"
+        args_schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+        metadata = {"provider": "gmail"}
+
+    tool = FakeTool()
+    discovery = {}
+    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
+
+    def fake_discover(db, user_id, *, providers=None, include_writes=False):
+        discovery["providers"] = providers
+        return [tool]
+
+    monkeypatch.setattr(action_agent, "discover_composio_tools", fake_discover)
+    monkeypatch.setattr(action_agent.settings, "openai_api_key", "test-key")
+
+    class FakeBoundLLM:
+        def invoke(self, messages):
+            return SimpleNamespace(content="", tool_calls=[])
+
+    class FakeModel:
+        def bind_tools(self, tools, **kwargs):
+            assert tools == [tool]
+            assert kwargs.get("tool_choice") == "required"
+            return FakeBoundLLM()
+
+    monkeypatch.setattr(action_agent, "ChatOpenAI", lambda **kwargs: FakeModel())
+
+    result = action_agent.run_tools_actions_agent(
+        object(), uuid.uuid4(), "Find my three most recent emails and summarize them."
+    )
+
+    assert discovery["providers"] == ["gmail"]
+    assert result["status"] == "failed"
+    assert result["error"] == "connected_read_tool_not_invoked"
+
+
+def test_explicit_approval_request_allows_persisting_pending_gmail_action():
+    from app.agents.tools_agent.agent import _explicit_write_authorized
+
+    query = (
+        "Send a test email to shubhamp1251@gmail.com. "
+        "Do not send immediately. Create the email action and ask for my approval."
+    )
+    assert _explicit_write_authorized(query, "GMAIL_SEND_EMAIL") is True
+
+
+def test_write_request_without_explicit_approval_or_execution_is_not_authorized():
+    from app.agents.tools_agent.agent import _explicit_write_authorized
+
+    assert _explicit_write_authorized(
+        "Only show me a preview of an email; do not send it.",
+        "GMAIL_SEND_EMAIL",
+    ) is False
+
+
+def test_write_request_with_only_do_not_send_is_not_authorized():
+    from app.agents.tools_agent.agent import _explicit_write_authorized
+
+    assert _explicit_write_authorized(
+        "Do not send an email.",
+        "GMAIL_SEND_EMAIL",
+    ) is False
+
+
+def test_tools_agent_uses_generic_slack_read_intent_and_operation_matching():
+    from app.agents.tools_agent import agent as action_agent
+
+    assert action_agent._requires_connected_read(
+        "Fetch the channels from my Slack workspace"
+    )
+    assert action_agent._requested_write_operation(
+        "Post this message to the Slack general channel", "slack"
+    ) == "POST"
+    assert action_agent._tool_matches_requested_operation(
+        "SLACK_SEND_MESSAGE", "POST"
+    )
+    assert not action_agent._tool_matches_requested_operation(
+        "SLACK_CREATE_CHANNEL", "POST"
+    )

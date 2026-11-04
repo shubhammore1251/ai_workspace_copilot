@@ -63,6 +63,40 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
             return {"status": "failed", "execution_id": execution_id}
         content = user_message.content
 
+        # A conversation turn that includes uploads must not start retrieval
+        # until every attached file has finished ingestion successfully.
+        attached_files = list(
+            db.scalars(
+                select(FileRecord).where(
+                    FileRecord.user_id == user_id,
+                    FileRecord.conversation_id == conversation_id,
+                    FileRecord.message_id == user_message_id,
+                    FileRecord.deletion_status == "active",
+                )
+            ).all()
+        )
+        incomplete_files = [
+            record
+            for record in attached_files
+            if record.ingestion_status != "completed"
+        ]
+        if incomplete_files:
+            failed_names = [
+                record.original_filename
+                for record in incomplete_files
+                if record.ingestion_status == "failed"
+            ]
+            execution.status = "failed"
+            execution.error_message = (
+                "One or more attached files could not be indexed: "
+                + ", ".join(failed_names)
+                if failed_names
+                else "Attached files are not fully indexed yet. Please retry."
+            )[:2000]
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "failed", "execution_id": execution_id}
+
         try:
             user_message, assistant_message, citations, metadata = process_chat_message(
                 db=db,
@@ -99,8 +133,6 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
                 failed.completed_at = datetime.now(timezone.utc)
                 db.commit()
             return {"status": "failed", "execution_id": execution_id}
-
-
 
 
 @celery_app.task(

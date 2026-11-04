@@ -84,12 +84,98 @@ def retrieve(
     candidate_k: int = 12,
     result_k: int = 6,
     max_context_chars: int = 12000,
+    attachment_file_ids: list[uuid.UUID | str] | None = None,
 ) -> dict:
     """Search workspace policy first, then chat attachments if workspace has no hits."""
     if not query or not query.strip():
         raise ValueError("Query must not be empty")
     if candidate_k < 1 or result_k < 1:
         raise ValueError("Retrieval limits must be positive")
+
+    # An explicitly attached file is the strongest source signal. When the user
+    # asks about "this document", never allow unrelated workspace files to win
+    # merely because their chunks score higher.
+    requested_attachment_ids = {
+        str(file_id) for file_id in (attachment_file_ids or []) if file_id
+    }
+    if requested_attachment_ids:
+        statement = select(FileRecord.id).where(
+            FileRecord.id.in_(requested_attachment_ids),
+            FileRecord.user_id == user_id,
+            FileRecord.conversation_id == conversation_id,
+            FileRecord.ingestion_status == "completed",
+            FileRecord.deletion_status == "active",
+        )
+        eligible_attachments = [str(value) for value in db.scalars(statement).all()]
+        if not eligible_attachments:
+            return {
+                "query": query,
+                "results": [],
+                "context": "",
+                "sources": [],
+                "retrieval": ["vector", "bm25", "rrf", "reranking"],
+                "retrieval_scope": "attachment",
+                "workspace_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="workspace")),
+                "conversation_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="conversation")),
+                "attachment_file_ids": sorted(requested_attachment_ids),
+                "retrieval_diagnostics": {"attachment": {"eligible_file_count": 0}},
+                "attachment_error": "The attached document is not indexed or is no longer available.",
+            }
+
+        summary_request = any(term in query.lower() for term in (
+            "what is this document", "what does this document", "summarize", "summarise",
+            "what is this file", "explain this document", "tell me about this document",
+        ))
+        if summary_request:
+            # A document-summary request needs broad coverage of the selected
+            # attachment, not only the top few semantically similar chunks.
+            ranked_hits = retrieve_all_file_chunks(
+                user_id=str(user_id),
+                eligible_file_ids=eligible_attachments,
+                conversation_id=str(conversation_id),
+            )
+            vector_hits = []
+            bm25_hits = []
+        else:
+            store = get_vector_store()
+            vector_hits = retrieve_vector(
+                store, query, str(user_id), str(conversation_id), eligible_attachments, k=candidate_k
+            )
+            bm25_hits = retrieve_bm25(
+                store, query, str(user_id), str(conversation_id), eligible_attachments, k=candidate_k
+            )
+            hybrid_hits = retrieve_hybrid(vector_hits, bm25_hits, limit=candidate_k)
+            ranked_hits = rerank_hits(query, hybrid_hits, limit=result_k)
+        assembled = assemble_context(ranked_hits, max_chars=max_context_chars * (2 if summary_request else 1))
+        return {
+            "query": query,
+            "results": [
+                {
+                    "content": hit.document.page_content,
+                    "metadata": hit.document.metadata,
+                    "score": hit.score,
+                    "rank": hit.rank,
+                    "retrieval_method": hit.source_method,
+                }
+                for hit in ranked_hits
+            ],
+            "context": assembled["context"],
+            "sources": assembled["sources"],
+            "retrieval": ["vector", "bm25", "rrf", "reranking"],
+            "retrieval_scope": "attachment",
+            "workspace_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="workspace")),
+            "conversation_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="conversation")),
+            "attachment_file_ids": eligible_attachments,
+            "summary_mode": summary_request,
+            "retrieval_diagnostics": {
+                "attachment": {
+                    "eligible_file_count": len(eligible_attachments),
+                    "vector_hit_count": len(vector_hits),
+                    "bm25_hit_count": len(bm25_hits),
+                    "reranked_hit_count": len(ranked_hits),
+                }
+            },
+        }
 
     lowered_query = query.lower()
     summary_request = any(

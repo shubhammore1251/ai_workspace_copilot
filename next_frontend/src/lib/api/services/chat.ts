@@ -1,4 +1,3 @@
-
 import {
   apiGet,
   apiGetPaginated,
@@ -9,13 +8,21 @@ import {
 import { API_URLS } from "../urls";
 import type { PaginatedResult } from "../types";
 
+export interface ChatMessageFile {
+  id: string;
+  original_filename: string;
+  size_bytes: number;
+  ingestion_status: "pending" | "processing" | "completed" | "failed" | string;
+  download_url?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
   role: "user" | "assistant" | string;
   content: string;
   created_at: string;
-  files?: unknown[];
+  files?: ChatMessageFile[];
   artifacts?: unknown[];
 }
 
@@ -53,13 +60,7 @@ export interface ChatExecutionAccepted {
 export interface ChatExecutionStatus {
   execution_id: string;
   conversation_id: string;
-  status:
-    | "queued"
-    | "running"
-    | "completed"
-    | "failed"
-    | "cancelled"
-    | string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | string;
   user_message: ChatMessage;
   assistant_message?: ChatMessage | null;
   citations: ChatCitation[];
@@ -117,24 +118,17 @@ export const chatApi = {
   },
 
   createConversation: (payload: { title?: string }) =>
-    apiPost<ChatConversation>(
-      API_URLS.conversations.create,
-      payload,
-    ),
+    apiPost<ChatConversation>(API_URLS.conversations.create, payload),
 
   getConversation: (conversationId: string) =>
     apiGet<ChatConversationDetail>(
       API_URLS.conversations.detail(conversationId),
     ),
 
-  updateConversationTitle: (
-    conversationId: string,
-    title: string,
-  ) =>
-    apiPatch<ChatConversation>(
-      API_URLS.conversations.detail(conversationId),
-      { title },
-    ),
+  updateConversationTitle: (conversationId: string, title: string) =>
+    apiPatch<ChatConversation>(API_URLS.conversations.detail(conversationId), {
+      title,
+    }),
 
   getInitialHistory: (conversationId: string, limit = 30) =>
     apiGetPaginated<ChatMessage>(
@@ -142,20 +136,23 @@ export const chatApi = {
       { limit },
     ),
 
-  getOlderMessages: (
-    conversationId: string,
-    before: string,
-    limit = 30,
-  ) =>
+  getOlderMessages: (conversationId: string, before: string, limit = 30) =>
     apiGetPaginated<ChatMessage>(
       API_URLS.conversations.messages(conversationId),
       { limit, before },
     ),
 
-  sendMessage: (conversationId: string, content: string) =>
-    apiPost<ChatExecutionAccepted, { content: string }>(
+  sendMessage: (
+    conversationId: string,
+    content: string,
+    fileIds: string[] = [],
+  ) =>
+    apiPost<ChatExecutionAccepted, { content: string; file_ids: string[] }>(
       API_URLS.conversations.messages(conversationId),
-      { content },
+      {
+        content,
+        file_ids: fileIds,
+      },
     ),
 
   listExecutions: (conversationId: string, limit = 20) =>
@@ -164,19 +161,11 @@ export const chatApi = {
       { params: { limit } },
     ),
 
-  getExecution: (
-    conversationId: string,
-    executionId: string,
-  ) =>
+  getExecution: (conversationId: string, executionId: string) =>
     apiGet<ChatExecutionStatus>(
-      API_URLS.conversations.execution(
-        conversationId,
-        executionId,
-      ),
+      API_URLS.conversations.execution(conversationId, executionId),
     ),
 
   deleteConversation: (conversationId: string) =>
-    apiDelete<void>(
-      API_URLS.conversations.detail(conversationId),
-    ),
+    apiDelete<void>(API_URLS.conversations.detail(conversationId)),
 };

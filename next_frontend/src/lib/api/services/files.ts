@@ -1,10 +1,17 @@
 import { apiDelete, apiGet, apiPost } from "../request";
 import { API_URLS } from "../urls";
 
-export type FileIngestionStatus = "pending" | "processing" | "completed" | "failed";
+export type FileIngestionStatus =
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
 
 export interface KnowledgeFile {
   id: string;
+  conversation_id?: string | null;
+  message_id?: string | null;
+  download_url?: string | null;
   original_filename: string;
   extension: string;
   content_type: string;
