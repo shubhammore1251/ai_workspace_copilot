@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.connector_connection import ConnectorConnection
 from app.services.composio_client import get_composio_client
-from app.tools.registry import PROVIDERS, PROVIDER_REGISTRY, classify_tool_name, provider_for_tool_name
+from app.tools.registry import PROVIDERS, PROVIDER_REGISTRY, classify_tool_name, provider_for_tool_name, catalog_action
 
 logger = logging.getLogger(__name__)
 
@@ -80,16 +80,38 @@ def _connections_for_action(
     user_id: uuid.UUID,
     provider: str,
     access: str = "read",
+    connection_id: uuid.UUID | None = None,
 ) -> list[ConnectorConnection]:
-    """Select accounts appropriate for the requested operation."""
+    """Select eligible accounts, honoring an explicit account selection first.
+
+    An explicit connection ID disables automatic purpose-based preference. The
+    selected account is still subject to provider safety rules: Gmail
+    support_inbound accounts remain read-only.
+    """
     query = select(ConnectorConnection).where(
         ConnectorConnection.user_id == user_id,
         ConnectorConnection.provider == provider,
         ConnectorConnection.status == "connected",
         ConnectorConnection.connected_account_id.is_not(None),
     )
+    if connection_id is not None:
+        query = query.where(ConnectorConnection.id == connection_id)
 
     rows = db.scalars(query.order_by(ConnectorConnection.created_at.asc())).all()
+    # Keep these checks in Python as defense in depth and for lightweight DB
+    # adapters used by tests.
+    rows = [
+        row for row in rows
+        if row.provider == provider
+        and row.status == "connected"
+        and row.connected_account_id
+        and (connection_id is None or row.id == connection_id)
+    ]
+
+    if connection_id is not None:
+        if provider == "gmail" and access in {"write", "destructive", "permission"}:
+            return [row for row in rows if row.purpose == "general"]
+        return rows
 
     general = [row for row in rows if row.purpose == "general"]
 
@@ -115,6 +137,19 @@ def _execute_for_connection(
 
     if not composio_user_id or not connected_account_id:
         raise ValueError("The connection lacks Composio account identifiers.")
+
+    # Audit the exact application-owned connection and Composio account used.
+    # Never resolve an account by provider/user alone at execution time.
+    logger.info(
+        "Composio execution account pinned: user_id=%s provider=%s "
+        "connection_id=%s composio_user_id=%s connected_account_id=%s tool=%s",
+        connection.user_id,
+        connection.provider,
+        connection.id,
+        composio_user_id,
+        connected_account_id,
+        tool_name,
+    )
 
     return client.tools.execute(
         tool_name,
@@ -156,6 +191,14 @@ def execute_composio_tool_for_connection(
 
     if persisted_connection is None:
         raise ValueError("The connected account is no longer available.")
+
+    # The persisted row is authoritative. Do not accept an account ID supplied
+    # by the model, request payload, or stale in-memory connection object.
+    if (
+        not persisted_connection.composio_user_id
+        or not persisted_connection.connected_account_id
+    ):
+        raise ValueError("The connected account identifiers are incomplete.")
 
     actual_provider = provider_for_tool_name(tool_name)
     actual_access = classify_tool_name(tool_name, persisted_connection.provider)
@@ -248,10 +291,14 @@ def discover_composio_tools(
     *,
     providers: list[str] | None = None,
     include_writes: bool = False,
+    connection_id: uuid.UUID | None = None,
 ) -> list[Any]:
-    """Discover account-scoped Composio tools with one remote lookup per user/provider.
+    """Discover tools for application-owned connections only.
 
-    Gmail support-inbound connections are read-only. General connections may
+    When connection_id is supplied, every returned wrapper is pinned to that
+    exact user's persisted connected_account_id. Composio discovery supplies
+    schemas only; execution always uses the persisted account ID. Gmail
+    support-inbound connections are read-only. General connections may
     expose reads and, when requested, non-destructive writes for approval.
     Destructive, permission-changing, and unknown actions remain hidden.
     """
@@ -269,7 +316,13 @@ def discover_composio_tools(
         connection_access: dict[str, tuple[ConnectorConnection, set[str]]] = {}
         access_modes = ("read", "write") if include_writes else ("read",)
         for access in access_modes:
-            for connection in _connections_for_action(db, user_id, provider, access):
+            for connection in _connections_for_action(
+                db,
+                user_id,
+                provider,
+                access,
+                connection_id=connection_id,
+            ):
                 key = str(connection.id)
                 if key not in connection_access:
                     connection_access[key] = (connection, set())
@@ -308,7 +361,7 @@ def discover_composio_tools(
             for tool in tools_by_composio_user.get(connection.composio_user_id, []):
                 name = _tool_name(tool)
                 access = classify_tool_name(name, provider)
-                if access not in allowed_access:
+                if access not in allowed_access or catalog_action(name, provider) is None:
                     continue
 
                 key = (name, str(connection.connected_account_id))

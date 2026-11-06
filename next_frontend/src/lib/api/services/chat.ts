@@ -22,6 +22,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | string;
   content: string;
   created_at: string;
+  tool_selection?: { connection_id: string; action_name: string } | null;
   files?: ChatMessageFile[];
   artifacts?: unknown[];
 }
@@ -146,14 +147,23 @@ export const chatApi = {
     conversationId: string,
     content: string,
     fileIds: string[] = [],
+    selectedConnectionId?: string | null,
+    selectedActionName?: string | null,
   ) =>
-    apiPost<ChatExecutionAccepted, { content: string; file_ids: string[] }>(
-      API_URLS.conversations.messages(conversationId),
+    apiPost<
+      ChatExecutionAccepted,
       {
-        content,
-        file_ids: fileIds,
-      },
-    ),
+        content: string;
+        file_ids: string[];
+        selected_connection_id?: string | null;
+        selected_action_name?: string | null;
+      }
+    >(API_URLS.conversations.messages(conversationId), {
+      content,
+      file_ids: fileIds,
+      selected_connection_id: selectedConnectionId ?? null,
+      selected_action_name: selectedActionName ?? null,
+    }),
 
   listExecutions: (conversationId: string, limit = 20) =>
     apiGet<ChatExecutionList>(

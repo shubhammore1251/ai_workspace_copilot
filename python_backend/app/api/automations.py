@@ -18,6 +18,8 @@ from app.models.user import User
 from app.services.automation_service import SUPPORTED_EVENTS, validate_conditions
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 from app.services.composio_client import get_composio_client
+from app.core.cache import get_json, set_json
+from app.tools.registry import catalog_action
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +114,7 @@ def _composio_input_schema(tool: Any) -> dict[str, Any] | None:
 
 @router.get("/actions")
 def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: CurrentUser):
-    """List safe, non-destructive write actions for one connected account."""
+    """List supported non-destructive read/write actions for one connected account."""
     connection = db.scalar(
         select(ConnectorConnection).where(
             ConnectorConnection.id == connection_id,
@@ -133,9 +135,13 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
         raise HTTPException(409, "The integration is missing its Composio toolkit identifier")
 
     try:
-        # Use the persisted toolkit slug, not the app's provider display key.
-        # Composio tools.get returns LangChain tools whose input schema is
-        # exposed through args_schema in the installed integration.
+        # The DB connection row above is checked on every request. Cache only
+        # stable action metadata by exact Composio account; never cache status.
+        cache_key = f"awc:composio-actions:{connection.id}:{connection.connected_account_id}:{toolkit_slug}"
+        cached_actions = get_json(cache_key)
+        if cached_actions is not None:
+            return {"provider": connection.provider, "actions": cached_actions}
+
         discovered_tools = get_composio_client().tools.get(
             connection.composio_user_id,
             toolkits=[toolkit_slug],
@@ -147,20 +153,21 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
             name = _composio_tool_value(tool, "name") or _composio_tool_value(tool, "slug")
             if not name:
                 continue
-
             name = str(name).strip().upper()
-            if provider_for_tool_name(name) != connection.provider:
+            catalog_entry = catalog_action(name, connection.provider)
+            if catalog_entry is None:
                 continue
-            if classify_tool_name(name, connection.provider) != "write":
+            if classify_tool_name(name, connection.provider) not in {"read", "write"}:
                 continue
-
             action_map[name] = {
                 "name": name,
-                "description": str(_composio_tool_value(tool, "description") or ""),
+                "label": catalog_entry["label"],
+                "description": catalog_entry["description"],
                 "input_schema": _composio_input_schema(tool),
             }
 
         actions = [action_map[name] for name in sorted(action_map)]
+        set_json(cache_key, actions, ttl_seconds=900)
         logger.info(
             "Automation action discovery completed: connection_id=%s provider=%s toolkit=%s count=%d",
             connection.id,
@@ -256,6 +263,7 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
     if (
         provider_for_tool_name(payload.tool_name) != payload.provider
         or classify_tool_name(payload.tool_name, payload.provider) != "write"
+        or catalog_action(payload.tool_name, payload.provider) is None
     ):
         raise HTTPException(
             422,

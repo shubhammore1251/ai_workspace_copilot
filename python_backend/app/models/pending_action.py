@@ -34,6 +34,12 @@ class PendingAction(Base):
         ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,
     )
+    origin_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     connector_connection_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("connector_connections.id", ondelete="CASCADE"),

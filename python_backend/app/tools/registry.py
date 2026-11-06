@@ -76,6 +76,60 @@ def providers_by_category(category: str) -> list[str]:
         if metadata.get("category") == category
     ]
 
+
+
+# Product-facing action catalog. Composio may expose hundreds of toolkit
+# operations; only these reviewed actions are selectable in the workspace UI.
+# Keys are exact Composio action names so unknown/future operations fail closed.
+ACTION_CATALOG: dict[str, dict[str, str]] = {
+    "GMAIL_FETCH_EMAILS": {"provider": "gmail", "label": "Fetch emails", "description": "Read recent emails from the connected inbox."},
+    "GMAIL_SEARCH_EMAILS": {"provider": "gmail", "label": "Search emails", "description": "Find emails using search criteria."},
+    "GMAIL_GET_EMAIL": {"provider": "gmail", "label": "Read email", "description": "Read the contents of a selected email."},
+    "GMAIL_SEND_EMAIL": {"provider": "gmail", "label": "Send email", "description": "Send an email after approval."},
+    "GMAIL_CREATE_DRAFT": {"provider": "gmail", "label": "Create draft", "description": "Create an email draft after approval."},
+    "GMAIL_SEND_DRAFT": {"provider": "gmail", "label": "Send draft", "description": "Send an existing draft after approval."},
+    "SLACK_LIST_CONVERSATIONS": {"provider": "slack", "label": "List channels", "description": "List channels in the connected Slack workspace."},
+    "SLACK_FETCH_CONVERSATION_HISTORY": {"provider": "slack", "label": "Read channel messages", "description": "Read recent messages from a channel."},
+    "SLACK_SEARCH_MESSAGES": {"provider": "slack", "label": "Search messages", "description": "Search messages in the connected workspace."},
+    "SLACK_CHAT_POST_MESSAGE": {"provider": "slack", "label": "Post message", "description": "Post a message after approval."},
+    "SLACK_REPLY_TO_MESSAGE": {"provider": "slack", "label": "Reply to message", "description": "Reply in a message thread after approval."},
+    "SLACK_ADD_REACTION": {"provider": "slack", "label": "Add reaction", "description": "Add a reaction after approval."},
+    "GOOGLEDRIVE_SEARCH_FILES": {"provider": "googledrive", "label": "Search files", "description": "Find files in connected Google Drive."},
+    "GOOGLEDRIVE_GET_FILE": {"provider": "googledrive", "label": "Read file", "description": "Read a selected Drive file."},
+    "GOOGLEDRIVE_CREATE_FILE": {"provider": "googledrive", "label": "Create file", "description": "Create a Drive file after approval."},
+    "GOOGLESHEETS_GET_SPREADSHEET": {"provider": "googlesheets", "label": "Read spreadsheet", "description": "Read spreadsheet data."},
+    "GOOGLESHEETS_BATCH_GET": {"provider": "googlesheets", "label": "Read cell values", "description": "Read selected spreadsheet ranges."},
+    "GOOGLESHEETS_BATCH_UPDATE": {"provider": "googlesheets", "label": "Update spreadsheet", "description": "Update spreadsheet data after approval."},
+    "TRELLO_GET_BOARDS": {"provider": "trello", "label": "List boards", "description": "List available Trello boards."},
+    "TRELLO_GET_CARDS": {"provider": "trello", "label": "List cards", "description": "Read cards from a board or list."},
+    "TRELLO_CREATE_CARD": {"provider": "trello", "label": "Create card", "description": "Create a Trello card after approval."},
+    "JIRA_SEARCH_ISSUES": {"provider": "jira", "label": "Search issues", "description": "Search Jira issues."},
+    "JIRA_GET_ISSUE": {"provider": "jira", "label": "Read issue", "description": "Read a Jira issue."},
+    "JIRA_CREATE_ISSUE": {"provider": "jira", "label": "Create issue", "description": "Create a Jira issue after approval."},
+    "MICROSOFT_TEAMS_LIST_CHATS": {"provider": "microsoft_teams", "label": "List chats", "description": "List available Teams chats."},
+    "MICROSOFT_TEAMS_SEND_MESSAGE": {"provider": "microsoft_teams", "label": "Send message", "description": "Send a Teams message after approval."},
+    "GOOGLECALENDAR_LIST_EVENTS": {"provider": "googlecalendar", "label": "List events", "description": "Read calendar events."},
+    "GOOGLECALENDAR_CREATE_EVENT": {"provider": "googlecalendar", "label": "Create event", "description": "Create a calendar event after approval."},
+    "OUTLOOK_LIST_MESSAGES": {"provider": "outlook", "label": "Fetch emails", "description": "Read recent Outlook messages."},
+    "OUTLOOK_SEND_EMAIL": {"provider": "outlook", "label": "Send email", "description": "Send an email after approval."},
+    "NOTION_SEARCH": {"provider": "notion", "label": "Search pages", "description": "Search connected Notion pages."},
+    "NOTION_CREATE_PAGE": {"provider": "notion", "label": "Create page", "description": "Create a Notion page after approval."},
+    "HUBSPOT_SEARCH_CRM_OBJECTS": {"provider": "hubspot", "label": "Search CRM records", "description": "Search connected HubSpot records."},
+    "HUBSPOT_CREATE_CRM_OBJECT": {"provider": "hubspot", "label": "Create CRM record", "description": "Create a CRM record after approval."},
+    "ZENDESK_LIST_TICKETS": {"provider": "zendesk", "label": "List tickets", "description": "Read Zendesk tickets."},
+    "ZENDESK_SEARCH_TICKETS": {"provider": "zendesk", "label": "Search tickets", "description": "Search Zendesk tickets."},
+    "ZENDESK_CREATE_TICKET": {"provider": "zendesk", "label": "Create ticket", "description": "Create a Zendesk ticket after approval."},
+}
+
+
+def catalog_action(name: str, provider: str | None = None) -> dict[str, str] | None:
+    """Return a reviewed product action; unknown Composio actions stay hidden."""
+    action = ACTION_CATALOG.get(str(name or "").strip().upper())
+    if action is None or (provider is not None and action["provider"] != provider):
+        return None
+    return action
+
+
 PROVIDER_ACTION_PREFIXES: dict[str, str] = {
     provider: provider.upper() for provider in PROVIDERS
 }

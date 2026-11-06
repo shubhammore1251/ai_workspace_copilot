@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.files import FileMetadataResponse
 
@@ -42,6 +42,14 @@ class ConversationListResponse(BaseModel):
 class MessageCreate(BaseModel):
     content: MessageContent
     file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    selected_connection_id: uuid.UUID | None = None
+    selected_action_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
+
+    @model_validator(mode="after")
+    def validate_tool_selection(self):
+        if self.selected_action_name and not self.selected_connection_id:
+            raise ValueError("An operation requires a selected integration.")
+        return self
 
 
 class MessageResponse(BaseModel):
@@ -52,6 +60,7 @@ class MessageResponse(BaseModel):
     role: str
     content: str
     created_at: datetime
+    tool_selection: dict[str, Any] | None = None
     files: list[FileMetadataResponse] = Field(default_factory=list)
     artifacts: list[FileMetadataResponse] = Field(default_factory=list)
 
@@ -94,6 +103,32 @@ class AgentExecution(BaseModel):
     name: str
     status: str
     tools: list[ExecutionTool] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_tool_entries(cls, value: Any) -> Any:
+        """Accept historical execution traces that stored tool names as strings."""
+        if not isinstance(value, dict):
+            return value
+
+        tools = value.get("tools")
+        if not isinstance(tools, list):
+            return value
+
+        normalized_tools = []
+        for tool in tools:
+            if isinstance(tool, str):
+                normalized_tools.append(
+                    {
+                        "name": tool,
+                        "status": str(value.get("status") or "unknown"),
+                        "details": {},
+                    }
+                )
+            else:
+                normalized_tools.append(tool)
+
+        return {**value, "tools": normalized_tools}
 
 
 class ExecutionMetadata(BaseModel):

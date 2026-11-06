@@ -33,6 +33,7 @@ from celery import chain
 from app.workers.tasks import ingest_document, process_chat_execution
 from app.schemas.files import FileMetadataResponse
 from app.models.file_record import FileRecord
+from app.models.connector_connection import ConnectorConnection
 
 from app.api.files import get_owned_conversation, serialize_file_record
 
@@ -267,10 +268,27 @@ def add_message_endpoint(
             detail="A response is already being generated for this conversation.",
         )
 
+    if payload.selected_connection_id:
+        selected_connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == payload.selected_connection_id,
+                ConnectorConnection.user_id == current_user.id,
+                ConnectorConnection.purpose == "general",
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id.is_not(None),
+            )
+        )
+        if selected_connection is None:
+            raise HTTPException(status_code=409, detail="The selected integration is not connected or is unavailable.")
+
     user_message = Message(
         conversation_id=conversation_id,
         role="user",
         content=payload.content,
+        tool_selection=(
+            {"connection_id": str(payload.selected_connection_id), "action_name": payload.selected_action_name}
+            if payload.selected_connection_id and payload.selected_action_name else None
+        ),
     )
     conversation.updated_at = datetime.now(timezone.utc)
 
@@ -325,7 +343,13 @@ def add_message_endpoint(
             ingest_document.si(str(record.id), str(current_user.id))
             for record in attached_files
         ]
-        task_signatures.append(process_chat_execution.si(str(execution.id)))
+        task_signatures.append(
+            process_chat_execution.si(
+                str(execution.id),
+                str(payload.selected_connection_id) if payload.selected_connection_id else None,
+                payload.selected_action_name,
+            )
+        )
         chain(*task_signatures).apply_async(task_id=str(execution.id))
     except Exception as exc:
         db.rollback()

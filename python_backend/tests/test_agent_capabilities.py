@@ -170,14 +170,14 @@ def test_tools_agent_reports_model_initialization_errors(monkeypatch):
     )
 
 
-def test_gmail_fetch_emails_null_query_is_normalized_to_empty_string():
+def test_gmail_fetch_emails_null_query_defaults_to_primary_inbox():
     from app.agents.tools_agent.agent import _normalize_tool_arguments
 
     assert _normalize_tool_arguments(
         "GMAIL_FETCH_EMAILS",
         {"query": None, "max_results": 3},
     ) == {
-        "query": "",
+        "query": "in:inbox category:primary",
         "max_results": 3,
     }
 
@@ -298,7 +298,26 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     assert created["arguments"]["to"] == "alice@example.com"
     assert write_tool.invoked is False
 
-def test_gmail_list_messages_null_query_is_omitted():
+def test_gmail_fetch_emails_defaults_to_primary_inbox():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": None, "max_results": 3},
+        user_query="Fetch my 3 most recent emails",
+    ) == {"query": "in:inbox category:primary", "max_results": 3}
+
+
+def test_gmail_fetch_emails_preserves_explicit_search_query():
+    from app.agents.tools_agent.agent import _normalize_tool_arguments
+
+    assert _normalize_tool_arguments(
+        "GMAIL_FETCH_EMAILS",
+        {"query": "category:promotions newer_than:7d"},
+    ) == {"query": "category:promotions newer_than:7d"}
+
+
+def test_gmail_list_messages_defaults_to_primary_inbox():
     from app.agents.tools_agent.agent import _normalize_tool_arguments
 
     assert _normalize_tool_arguments(
@@ -306,6 +325,7 @@ def test_gmail_list_messages_null_query_is_omitted():
         {"user_id": "me", "q": None, "page_token": None, "max_results": 3},
     ) == {
         "user_id": "me",
+        "q": "in:inbox category:primary",
         "page_token": None,
         "max_results": 3,
     }
@@ -370,7 +390,7 @@ def test_gmail_requested_count_clamps_model_page_size():
         user_query="Fetch the 3 most recent emails from my connected Gmail account",
     )
 
-    assert result == {"max_results": 3}
+    assert result == {"max_results": 3, "q": "in:inbox category:primary"}
 
 
 def test_generic_recent_email_request_is_forced_to_use_connected_read_tool(monkeypatch):

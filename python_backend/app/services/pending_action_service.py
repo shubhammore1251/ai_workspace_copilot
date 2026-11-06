@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.models.connector_connection import ConnectorConnection
 from app.models.pending_action import PendingAction
+from app.models.conversation import Message
 from app.services.composio_tool_service import execute_composio_tool_for_connection
-from app.tools.registry import classify_tool_name, provider_for_tool_name
+from app.tools.registry import classify_tool_name, provider_for_tool_name, catalog_action
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +80,17 @@ def create_pending_action(
     )
     if connection is None:
         raise ValueError("The connected account is no longer available.")
+    origin_message_id = None
+    if conversation_id is not None:
+        origin_message_id = db.scalar(
+            select(Message.id)
+            .where(Message.conversation_id == conversation_id, Message.role == "user")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
     action = PendingAction(
         user_id=user_id,
+        origin_message_id=origin_message_id,
         conversation_id=conversation_id,
         connector_connection_id=connection_id,
         provider=provider,
@@ -125,7 +135,6 @@ def _owned_action(
     if action is None:
         raise HTTPException(status_code=404, detail="Pending action not found")
     return action
-
 
 
 def deny_pending_action(
@@ -198,11 +207,7 @@ def approve_and_execute_pending_action(
 
     actual_provider = provider_for_tool_name(action.tool_name)
     access = classify_tool_name(action.tool_name, action.provider)
-    if actual_provider != action.provider or access not in {
-        "write",
-        "destructive",
-        "permission",
-    }:
+    if actual_provider != action.provider or access not in {"write"} or catalog_action(action.tool_name, action.provider) is None:
         action.status = "failed"
         action.error_code = "tool_policy_denied"
         action.error_detail = "The tool no longer satisfies the mutation policy."
@@ -218,8 +223,11 @@ def approve_and_execute_pending_action(
             output.get("successful") is False or output.get("success") is False
         ):
             raise RuntimeError(
-                str(output.get("error") or output.get("message") or
-                    "The provider reported that the operation was unsuccessful.")
+                str(
+                    output.get("error")
+                    or output.get("message")
+                    or "The provider reported that the operation was unsuccessful."
+                )
             )
         safe_output = json.loads(json.dumps(output, ensure_ascii=False, default=str))
         if not isinstance(safe_output, dict):

@@ -12,6 +12,7 @@ class PendingActionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     conversation_id: UUID | None
+    origin_message_id: UUID | None = None
     provider: str
     tool_name: str
     operation_type: str

@@ -6,15 +6,30 @@ import re
 import uuid
 from typing import Any
 
+from sqlalchemy import select
+
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from sqlalchemy.orm import Session
 
 from app.agents.schemas import AgentResult
 from app.core.config import settings
-from app.services.composio_tool_service import (discover_composio_tools, get_connected_providers, get_integration_registry)
+from app.services.composio_tool_service import (
+    discover_composio_tools,
+    get_connected_providers,
+    get_integration_registry,
+)
 from app.services.pending_action_service import create_pending_action
-from app.tools.registry import (PROVIDERS, PROVIDER_REGISTRY, classify_tool_name, provider_for_tool_name, resolve_provider_mentions, providers_by_category)
+from app.models.connector_connection import ConnectorConnection
+from app.tools.registry import (
+    PROVIDERS,
+    PROVIDER_REGISTRY,
+    classify_tool_name,
+    provider_for_tool_name,
+    resolve_provider_mentions,
+    providers_by_category,
+    catalog_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,35 +47,66 @@ MAX_TOOL_STEPS = 6
 MAX_TOOL_OUTPUT_CHARS = 8000
 
 _CONNECTED_READ_VERBS = (
-    "fetch", "get", "list", "retrieve", "read", "search", "find",
-    "show", "check", "pull", "look up", "look for",
+    "fetch",
+    "get",
+    "list",
+    "retrieve",
+    "read",
+    "search",
+    "find",
+    "show",
+    "check",
+    "pull",
+    "look up",
+    "look for",
 )
 _CONNECTED_READ_RESOURCES = (
-    "email", "emails", "message", "messages", "inbox", "gmail", "outlook",
-    "mailbox", "slack", "channel", "channels", "trello", "jira", "notion",
-    "google drive", "drive", "spreadsheet", "sheets", "calendar",
+    "email",
+    "emails",
+    "message",
+    "messages",
+    "inbox",
+    "gmail",
+    "outlook",
+    "mailbox",
+    "slack",
+    "channel",
+    "channels",
+    "trello",
+    "jira",
+    "notion",
+    "google drive",
+    "drive",
+    "spreadsheet",
+    "sheets",
+    "calendar",
 )
 
 
 def _requires_connected_read(query: str) -> bool:
     """Identify explicit connected-provider reads that must invoke a tool."""
     lowered = " ".join(query.casefold().split())
-    has_read_verb = bool(re.search(
-        r"\b(fetch|get|list|retrieve|read|search|find|show|check|pull|"
-        r"summarize|summarise)\b",
-        lowered,
-    ))
-    has_resource = bool(re.search(
-        r"\b(channel|channels|message|messages|email|emails|inbox|mailbox|"
-        r"file|files|folder|folders|page|pages|card|cards|issue|issues|"
-        r"ticket|tickets|event|events|contact|contacts|deal|deals|sheet|"
-        r"sheets|spreadsheet|calendar|task|tasks|record|records)\b",
-        lowered,
-    ))
+    has_read_verb = bool(
+        re.search(
+            r"\b(fetch|get|list|retrieve|read|search|find|show|check|pull|"
+            r"summarize|summarise)\b",
+            lowered,
+        )
+    )
+    has_resource = bool(
+        re.search(
+            r"\b(channel|channels|message|messages|email|emails|inbox|mailbox|"
+            r"file|files|folder|folders|page|pages|card|cards|issue|issues|"
+            r"ticket|tickets|event|events|contact|contacts|deal|deals|sheet|"
+            r"sheets|spreadsheet|calendar|task|tasks|record|records)\b",
+            lowered,
+        )
+    )
     account_context = bool(resolve_provider_mentions(lowered)) or bool(
         re.search(r"\b(?:my|connected|workspace|account|mailbox)\b", lowered)
     )
     return has_read_verb and has_resource and account_context
+
 
 _WRITE_PROHIBITIONS = (
     r"\bdo not\b",
@@ -74,11 +120,36 @@ _WRITE_PROHIBITIONS = (
 )
 
 _WRITE_INTENT_WORDS = {
-    "CREATE", "UPDATE", "INSERT", "APPEND", "UPLOAD", "MOVE", "MODIFY",
-    "WRITE", "SEND", "REPLY", "FORWARD", "POST", "ADD", "ASSIGN",
-    "COMPLETE", "CLOSE", "RESOLVE", "TRANSITION", "COMMENT", "MARK",
-    "PIN", "SNOOZE", "DRAFT", "ATTACH", "SUBMIT", "REOPEN", "EDIT",
-    "EMAIL", "MAIL", "RENAME",
+    "CREATE",
+    "UPDATE",
+    "INSERT",
+    "APPEND",
+    "UPLOAD",
+    "MOVE",
+    "MODIFY",
+    "WRITE",
+    "SEND",
+    "REPLY",
+    "FORWARD",
+    "POST",
+    "ADD",
+    "ASSIGN",
+    "COMPLETE",
+    "CLOSE",
+    "RESOLVE",
+    "TRANSITION",
+    "COMMENT",
+    "MARK",
+    "PIN",
+    "SNOOZE",
+    "DRAFT",
+    "ATTACH",
+    "SUBMIT",
+    "REOPEN",
+    "EDIT",
+    "EMAIL",
+    "MAIL",
+    "RENAME",
 }
 
 
@@ -119,23 +190,44 @@ def _normalize_tool_arguments(
 
     normalized = dict(arguments)
 
-    if (
-        tool_name == "GMAIL_FETCH_EMAILS"
-        and normalized.get("query") is None
-    ):
-        # An empty Gmail query means no search filter; this is read-only.
-        normalized["query"] = ""
+    # Composio's GMAIL_SEND_EMAIL schema requires `recipient_email`.
+    # The model commonly emits the equivalent Gmail API-style key `to`.
+    # Translate it before persisting the approval payload so approval executes
+    # the same recipient the user actually supplied. Remove aliases afterward
+    # to avoid passing unsupported extra fields to Composio.
+    if tool_name == "GMAIL_SEND_EMAIL":
+        recipient = normalized.get("recipient_email")
+        if not isinstance(recipient, str) or not recipient.strip():
+            for alias in ("to", "recipient", "email"):
+                candidate = normalized.get(alias)
+                if isinstance(candidate, str) and candidate.strip():
+                    normalized["recipient_email"] = candidate.strip()
+                    break
+        for alias in ("to", "recipient", "email"):
+            normalized.pop(alias, None)
 
-    if tool_name == "GMAIL_LIST_MESSAGES" and normalized.get("q") is None:
-        # Composio's ListMessagesRequest rejects q=None. Omit q when no
-        # search filter was requested, preserving the tool's default listing.
-        normalized.pop("q", None)
+    # Generic "recent emails" requests must mean the Primary Inbox, not
+    # Gmail's entire mailbox (which can include Promotions, Sent, etc.).
+    # Preserve any non-empty query explicitly supplied by the user/model.
+    primary_inbox_query = "in:inbox category:primary"
+
+    if tool_name == "GMAIL_FETCH_EMAILS":
+        query = normalized.get("query")
+        if not isinstance(query, str) or not query.strip():
+            normalized["query"] = primary_inbox_query
+
+    if tool_name == "GMAIL_LIST_MESSAGES":
+        query = normalized.get("q")
+        if not isinstance(query, str) or not query.strip():
+            normalized["q"] = primary_inbox_query
 
     # Respect an explicit requested count even if the model proposes a larger
     # page size. This applies only to Gmail list/fetch reads.
     if tool_name in {"GMAIL_LIST_MESSAGES", "GMAIL_FETCH_EMAILS"}:
-        limit_key = "max_results" if "max_results" in normalized else (
-            "maxResults" if "maxResults" in normalized else None
+        limit_key = (
+            "max_results"
+            if "max_results" in normalized
+            else ("maxResults" if "maxResults" in normalized else None)
         )
         if limit_key and isinstance(normalized.get(limit_key), int):
             requested = re.search(
@@ -144,7 +236,9 @@ def _normalize_tool_arguments(
                 re.IGNORECASE,
             )
             if requested:
-                normalized[limit_key] = min(normalized[limit_key], int(requested.group(1)))
+                normalized[limit_key] = min(
+                    normalized[limit_key], int(requested.group(1))
+                )
 
     return normalized
 
@@ -173,8 +267,10 @@ def _explicit_write_authorized(query: str, tool_name: str) -> bool:
     prohibitions = _WRITE_PROHIBITIONS
     if approval_queue_requested:
         prohibitions = tuple(
-            pattern for pattern in _WRITE_PROHIBITIONS
-            if pattern not in {
+            pattern
+            for pattern in _WRITE_PROHIBITIONS
+            if pattern
+            not in {
                 r"\bdo not\b",
                 r"\bdon't\b",
                 r"\bwithout\s+(?:my\s+)?(?:explicit\s+)?(?:approval|confirmation|permission)\b",
@@ -193,9 +289,7 @@ def _explicit_write_authorized(query: str, tool_name: str) -> bool:
 
     # For sending email, "email [someone]" is also an explicit send request.
     if "SEND" in action and "EMAIL" in action:
-        return bool(
-            re.search(r"\b(send|email|mail)\b", normalized_query)
-        )
+        return bool(re.search(r"\b(send|email|mail)\b", normalized_query))
 
     aliases = {
         "CREATE": ("create", "make", "new"),
@@ -242,11 +336,28 @@ def _explicit_write_authorized(query: str, tool_name: str) -> bool:
 def _requested_write_operation(query: str, provider: str | None = None) -> str | None:
     """Resolve the requested mutation verb without provider-specific branches."""
     text = " ".join(query.casefold().split())
-    if re.search(r"\b(?:save|keep|create)\b.{0,30}\bdraft\b|\bdraft\\s+(?:an? )?\\w+", text):
+    if re.search(
+        r"\b(?:save|keep|create)\b.{0,30}\bdraft\b|\bdraft\\s+(?:an? )?\\w+", text
+    ):
         return "DRAFT"
-    for verb in ("SEND", "REPLY", "FORWARD", "POST", "PUBLISH", "CREATE",
-                 "UPDATE", "EDIT", "MODIFY", "ASSIGN", "UPLOAD", "MOVE",
-                 "RENAME", "CLOSE", "RESOLVE", "CANCEL"):
+    for verb in (
+        "SEND",
+        "REPLY",
+        "FORWARD",
+        "POST",
+        "PUBLISH",
+        "CREATE",
+        "UPDATE",
+        "EDIT",
+        "MODIFY",
+        "ASSIGN",
+        "UPLOAD",
+        "MOVE",
+        "RENAME",
+        "CLOSE",
+        "RESOLVE",
+        "CANCEL",
+    ):
         if re.search(r"\b" + verb.casefold() + r"\b", text):
             return verb
     return None
@@ -293,11 +404,17 @@ def run_tools_actions_agent(
     user_id,
     query: str,
     conversation_id=None,
+    selected_connection_id: uuid.UUID | None = None,
+    selected_action_name: str | None = None,
 ) -> dict[str, Any]:
-    """Run Composio reads and persist requested writes for explicit approval."""
+    """Run the explicitly selected Composio action; LLM only prepares arguments."""
     # Connection status is an internal registry read, not a Composio action.
-    if re.search(r"\b(connection|connected|integration)\\s+(?:status|state)\b|"
-                 r"\b(?:is|whether)\b.{0,50}\bconnected\b", query, re.IGNORECASE):
+    if re.search(
+        r"\b(connection|connected|integration)\\s+(?:status|state)\b|"
+        r"\b(?:is|whether)\b.{0,50}\bconnected\b",
+        query,
+        re.IGNORECASE,
+    ):
         registry = get_integration_registry(db, user_id)
         mentioned = resolve_provider_mentions(query)
         selected = [item for item in registry if item["provider"] in mentioned]
@@ -319,9 +436,49 @@ def run_tools_actions_agent(
                 artifacts=[],
             ).model_dump(mode="json")
 
-    # Provider selection is metadata-driven. Adding a provider requires one
-    # registration entry, not another provider-specific branch in this agent.
-    requested_providers = resolve_provider_mentions(query)
+    selected_connection = None
+    if selected_connection_id is not None:
+        selected_connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == selected_connection_id,
+                ConnectorConnection.user_id == user_id,
+                ConnectorConnection.purpose == "general",
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id.is_not(None),
+            )
+        )
+        if selected_connection is None:
+            return _failed(
+                "The selected integration is no longer connected.",
+                "selected_connection_unavailable",
+            )
+        if not selected_action_name:
+            return _failed(
+                "Choose an operation for the selected integration before sending this request.",
+                "selected_action_required",
+            )
+        if provider_for_tool_name(selected_action_name) != selected_connection.provider:
+            return _failed(
+                "The selected operation does not belong to this integration.",
+                "selected_action_provider_mismatch",
+            )
+        selected_access = classify_tool_name(
+            selected_action_name, selected_connection.provider
+        )
+        if selected_access not in {"read", "write"} or catalog_action(selected_action_name, selected_connection.provider) is None:
+            return _failed(
+                "This operation is unsupported or restricted.",
+                "selected_action_not_allowed",
+            )
+
+    # Provider selection is metadata-driven. With an explicit selection, the
+    # selected connection/action is authoritative; natural-language provider
+    # detection is not used to choose a different tool.
+    requested_providers = (
+        [selected_connection.provider]
+        if selected_connection is not None
+        else resolve_provider_mentions(query)
+    )
     lowered_query = " ".join(query.casefold().split())
 
     generic_email_request = bool(
@@ -331,7 +488,8 @@ def run_tools_actions_agent(
     if generic_email_request:
         connected = set(get_connected_providers(db, user_id))
         email_providers = [
-            provider for provider in providers_by_category("email")
+            provider
+            for provider in providers_by_category("email")
             if provider in connected
         ]
         if len(email_providers) == 1:
@@ -348,10 +506,18 @@ def run_tools_actions_agent(
             )
 
     provider_filter = requested_providers or None
-    requested_write_operation = _requested_write_operation(
-        query, requested_providers[0] if len(requested_providers) == 1 else None
+    requested_write_operation = (
+        None
+        if selected_action_name
+        else _requested_write_operation(
+            query, requested_providers[0] if len(requested_providers) == 1 else None
+        )
     )
     explicit_write_request = bool(
+        selected_connection is not None
+        and classify_tool_name(selected_action_name, selected_connection.provider)
+        == "write"
+    ) or bool(
         re.search(
             r"\b(send|reply|forward|post|publish|create|add|update|edit|assign|draft|upload)\b",
             query,
@@ -360,11 +526,21 @@ def run_tools_actions_agent(
     )
 
     try:
+        discovery_options = {
+            "providers": provider_filter,
+            "include_writes": (
+                classify_tool_name(selected_action_name, selected_connection.provider)
+                == "write"
+                if selected_connection is not None
+                else explicit_write_request
+            ),
+        }
+        if selected_connection is not None:
+            discovery_options["connection_id"] = selected_connection.id
         discovered_tools = discover_composio_tools(
             db,
             user_id,
-            providers=provider_filter,
-            include_writes=explicit_write_request,
+            **discovery_options,
         )
     except Exception:
         logger.exception("Composio tool discovery failed")
@@ -373,18 +549,38 @@ def run_tools_actions_agent(
             "composio_tool_discovery_failed",
         )
 
+    # Never let the model choose a different action/account from the UI selection.
+    if selected_connection is not None:
+        discovered_tools = [
+            tool
+            for tool in discovered_tools
+            if str(getattr(tool, "name", "")).upper() == selected_action_name.upper()
+            and str(
+                (getattr(tool, "metadata", {}) or {}).get("connector_connection_id", "")
+            )
+            == str(selected_connection.id)
+        ]
+        if not discovered_tools:
+            return _failed(
+                "The selected operation is not available on the selected connected account in Composio.",
+                "selected_action_unavailable",
+                details={
+                    "provider": selected_connection.provider,
+                    "action": selected_action_name,
+                },
+            )
+
     # The registry fails closed for destructive and access-control actions.
     tools = [
         tool
         for tool in discovered_tools
-        if classify_tool_name(
-            str(getattr(tool, "name", ""))
-        ) in {"read", "write"}
+        if classify_tool_name(str(getattr(tool, "name", ""))) in {"read", "write"}
     ]
 
     if requested_write_operation:
         available_write_tools = [
-            tool for tool in tools
+            tool
+            for tool in tools
             if classify_tool_name(str(getattr(tool, "name", ""))) == "write"
         ]
         # If discovery returned no write tools at all, preserve the read-only
@@ -393,7 +589,8 @@ def run_tools_actions_agent(
         # strictly filter to the requested operation (e.g. SEND != CREATE_DRAFT).
         if available_write_tools:
             operation_tools = [
-                tool for tool in available_write_tools
+                tool
+                for tool in available_write_tools
                 if _tool_matches_requested_operation(
                     str(getattr(tool, "name", "")), requested_write_operation
                 )
@@ -405,16 +602,14 @@ def run_tools_actions_agent(
                     details={
                         "requested_operation": requested_write_operation,
                         "available_write_tools": [
-                            str(getattr(tool, "name", "")) for tool in available_write_tools
+                            str(getattr(tool, "name", ""))
+                            for tool in available_write_tools
                         ],
                     },
                 )
             tools = operation_tools
 
-    by_name = {
-        str(getattr(tool, "name", "")): tool
-        for tool in tools
-    }
+    by_name = {str(getattr(tool, "name", "")): tool for tool in tools}
 
     if not by_name:
         return AgentResult(
@@ -443,8 +638,7 @@ def run_tools_actions_agent(
     # so the action can be persisted for approval. Never force a read-only tool
     # merely because the user asked for a write.
     has_write_tool = any(
-        classify_tool_name(str(getattr(tool, "name", ""))) == "write"
-        for tool in tools
+        classify_tool_name(str(getattr(tool, "name", ""))) == "write" for tool in tools
     )
     if explicit_write_request and not has_write_tool:
         return _failed(
@@ -460,7 +654,9 @@ def run_tools_actions_agent(
     # A free-form model response is not an acceptable substitute for invoking
     # a tool when the user explicitly requests a connected read or write.
     force_write_tool = explicit_write_request and has_write_tool
-    force_tool_invocation = force_connected_read_tool or force_write_tool
+    force_tool_invocation = (
+        bool(selected_action_name) or force_connected_read_tool or force_write_tool
+    )
 
     try:
         model = ChatOpenAI(
@@ -475,9 +671,7 @@ def run_tools_actions_agent(
             **({"tool_choice": "required"} if force_tool_invocation else {}),
         )
     except Exception as exc:
-        logger.exception(
-            "Could not initialize Tools Agent model or bind tool schemas"
-        )
+        logger.exception("Could not initialize Tools Agent model or bind tool schemas")
         return _failed(
             "The Tools Agent could not initialize its model or integration tool schemas.",
             "tools_agent_initialization_failed",
@@ -516,10 +710,16 @@ def run_tools_actions_agent(
                     "Tools Agent model returned no tool call for an explicit integration request: %s",
                     query[:500],
                 )
-                if force_connected_read_tool:
+                if selected_action_name:
+                    summary = (
+                        "The selected integration operation could not be prepared. "
+                        "No external change was made."
+                    )
+                    error_code = "selected_action_not_invoked"
+                elif force_connected_read_tool:
                     summary = (
                         "The connected-account request was not executed because the model "
-                        "did not invoke a Gmail/Outlook tool. No email data was accessed."
+                        "did not invoke a connected read tool. No account data was accessed."
                     )
                     error_code = "connected_read_tool_not_invoked"
                 else:
@@ -531,13 +731,15 @@ def run_tools_actions_agent(
                 return _failed(
                     summary,
                     error_code,
-                    details={"requested_action": query, "discovered_tool_count": len(tools)},
+                    details={
+                        "requested_action": query,
+                        "discovered_tool_count": len(tools),
+                    },
                 )
             return AgentResult(
                 status="completed",
                 summary=str(
-                    getattr(response, "content", "")
-                    or "Tool workflow completed."
+                    getattr(response, "content", "") or "Tool workflow completed."
                 )[:4000],
                 data={"tool_results": tool_results},
                 citations=[],
@@ -549,10 +751,7 @@ def run_tools_actions_agent(
         # are persisted for approval and return immediately below.
         call = calls[0]
         tool_name = str(call.get("name", ""))
-        if (
-            force_tool_invocation
-            and classify_tool_name(tool_name) == "read"
-        ):
+        if force_tool_invocation and classify_tool_name(tool_name) == "read":
             force_tool_invocation = False
             llm = model.bind_tools(tools, parallel_tool_calls=False)
 
@@ -643,15 +842,21 @@ def run_tools_actions_agent(
 
             pending_payload = {
                 "id": str(pending_action.id),
-                "conversation_id": str(pending_action.conversation_id) if pending_action.conversation_id else None,
+                "conversation_id": str(pending_action.conversation_id)
+                if pending_action.conversation_id
+                else None,
                 "provider": pending_action.provider,
                 "tool_name": pending_action.tool_name,
                 "operation_type": pending_action.operation_type,
                 "summary": pending_action.summary,
                 "arguments": pending_action.arguments,
                 "status": pending_action.status,
-                "requested_at": pending_action.requested_at.isoformat() if pending_action.requested_at else None,
-                "expires_at": pending_action.expires_at.isoformat() if pending_action.expires_at else None,
+                "requested_at": pending_action.requested_at.isoformat()
+                if pending_action.requested_at
+                else None,
+                "expires_at": pending_action.expires_at.isoformat()
+                if pending_action.expires_at
+                else None,
             }
             return AgentResult(
                 status="completed",
@@ -694,7 +899,9 @@ def run_tools_actions_agent(
                 details={
                     "tool_name": tool_name,
                     "provider_error": str(
-                        output.get("error") or output.get("message") or "Unspecified provider error"
+                        output.get("error")
+                        or output.get("message")
+                        or "Unspecified provider error"
                     )[:1000],
                     "completed_tool_results": tool_results,
                 },
@@ -712,9 +919,7 @@ def run_tools_actions_agent(
         messages.append(
             ToolMessage(
                 content=_json_safe(output),
-                tool_call_id=str(
-                    call.get("id") or f"tool_step_{len(tool_results)}"
-                ),
+                tool_call_id=str(call.get("id") or f"tool_step_{len(tool_results)}"),
                 name=tool_name,
             )
         )

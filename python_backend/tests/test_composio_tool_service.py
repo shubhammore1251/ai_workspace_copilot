@@ -258,3 +258,77 @@ def test_write_discovery_fetches_toolkit_once_and_exposes_read_and_write(monkeyp
         "GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"
     }
     assert len(client.tools.discovery_calls) == 1
+
+
+def test_explicit_connection_selection_bypasses_gmail_support_inbound_preference(
+    monkeypatch,
+):
+    user_id = uuid.uuid4()
+    support_inbox = FakeConnection(purpose="support_inbound", account_id="support-account")
+    general_account = FakeConnection(purpose="general", account_id="general-account")
+    db = FakeDB([support_inbox, general_account])
+    client = FakeComposioClient()
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(service, "get_composio_client", lambda: client)
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        user_id,
+        providers=["gmail"],
+        connection_id=general_account.id,
+    )
+
+    assert len(tools) == 1
+    assert tools[0].metadata["connector_connection_id"] == str(general_account.id)
+    assert tools[0].metadata["connected_account_id"] == "general-account"
+
+
+def test_explicit_support_inbound_connection_remains_read_only(monkeypatch):
+    user_id = uuid.uuid4()
+    support_inbox = FakeConnection(
+        purpose="support_inbound", account_id="support-account"
+    )
+    db = FakeDB([support_inbox])
+    client = FakeComposioClient()
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(service, "get_composio_client", lambda: client)
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        user_id,
+        providers=["gmail"],
+        include_writes=True,
+        connection_id=support_inbox.id,
+    )
+
+    assert [tool.name for tool in tools] == ["GMAIL_FETCH_EMAILS"]
+
+
+def test_explicit_connection_wrapper_executes_only_its_persisted_account(monkeypatch):
+    authenticated_user_id = uuid.uuid4()
+    selected = FakeConnection(account_id="bd-cooper-account")
+    selected.user_id = authenticated_user_id
+    other = FakeConnection(account_id="shubham-account")
+    other.user_id = authenticated_user_id
+    db = FakeDB([selected, other])
+    client = FakeComposioClient()
+
+    monkeypatch.setattr(settings, "composio_api_key", "test-api-key")
+    monkeypatch.setattr(service, "get_composio_client", lambda: client)
+    install_fake_langchain(monkeypatch)
+
+    tools = service.discover_composio_tools(
+        db,
+        authenticated_user_id,
+        providers=["gmail"],
+        connection_id=selected.id,
+    )
+
+    assert len(tools) == 1
+    tools[0].invoke({"query": "in:inbox"})
+    assert len(client.tools.execution_calls) == 1
+    assert client.tools.execution_calls[0]["connected_account_id"] == "bd-cooper-account"

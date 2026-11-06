@@ -5,6 +5,7 @@ import type { ChatMessage } from "./chat";
 export interface PendingAction {
   id: string;
   conversation_id: string | null;
+  origin_message_id?: string | null;
   provider: string;
   tool_name: string;
   operation_type: string;

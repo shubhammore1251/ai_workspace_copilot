@@ -587,6 +587,8 @@ def process_chat_message(
     conversation_id: uuid.UUID,
     content: str,
     existing_user_message_id: uuid.UUID | None = None,
+    selected_connection_id: uuid.UUID | None = None,
+    selected_action_name: str | None = None,
 ) -> tuple[Message, Message, list[dict], dict]:
     request_started = perf_counter()
     logger.info("chat_timing stage=request_start conversation_id=%s", conversation_id)
@@ -678,6 +680,8 @@ def process_chat_message(
             conversation_id=conversation_id,
             query=workflow_query,
             attachment_file_ids=attachment_file_ids,
+            selected_connection_id=selected_connection_id,
+            selected_action_name=selected_action_name,
         )
         logger.info(
             "chat_timing stage=agent_workflow elapsed_ms=%.2f",
@@ -836,8 +840,8 @@ def process_chat_message(
                 detail="The action was prepared but its persisted identifier was not returned.",
             )
         answer = (
-            f"{summary} is saved in Pending Actions and is awaiting your approval. "
-            "No external change has been made yet."
+            "This action is awaiting your approval. Review the action attached "
+            "to your message before approving it. No external change has been made yet."
         )
         retrieval["sources"] = []
         retrieval["answer_evidence_sufficient"] = None

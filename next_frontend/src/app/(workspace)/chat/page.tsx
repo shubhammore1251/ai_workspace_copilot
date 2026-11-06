@@ -1,6 +1,6 @@
 "use client";
 
-import {
+import React, {
   useCallback,
   useEffect,
   useRef,
@@ -76,6 +76,7 @@ type UiMessage = {
   sources: Citation[];
   error?: boolean;
   files?: ChatMessageFile[];
+  toolSelection?: { connection_id: string; action_name: string } | null;
 };
 type Phase =
   | "queued"
@@ -150,6 +151,7 @@ function mapMessage(
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
     text: inline.text,
+    toolSelection: message.tool_selection ?? null,
     sources: mergeCitations(citations, inline.citations),
     files: Array.isArray(message.files)
       ? message.files.map((file) => ({
@@ -261,11 +263,63 @@ function friendlyProviderName(provider: string) {
 }
 
 function friendlyActionName(name: string) {
-  return name
-    .replace(/^[A-Z0-9]+_/, "")
-    .replace(/_/g, " ")
-    .toLowerCase()
-    .replace(/\b\w/g, (character) => character.toUpperCase());
+  const labels: Record<string, string> = {
+    GMAIL_FETCH_EMAILS: "Fetch emails",
+    GMAIL_SEARCH_EMAILS: "Search emails",
+    GMAIL_GET_EMAIL: "Read email",
+    GMAIL_SEND_EMAIL: "Send email",
+    GMAIL_CREATE_DRAFT: "Create draft",
+    GMAIL_SEND_DRAFT: "Send draft",
+    SLACK_LIST_CONVERSATIONS: "List channels",
+    SLACK_FETCH_CONVERSATION_HISTORY: "Read channel messages",
+    SLACK_SEARCH_MESSAGES: "Search messages",
+    SLACK_CHAT_POST_MESSAGE: "Post message",
+    SLACK_REPLY_TO_MESSAGE: "Reply to message",
+    SLACK_ADD_REACTION: "Add reaction",
+  };
+  return (
+    labels[name] ??
+    name
+      .replace(/^[A-Z0-9]+_/, "")
+      .replace(/_/g, " ")
+      .toLowerCase()
+      .replace(/\\b\\w/g, (character) => character.toUpperCase())
+  );
+}
+
+function actionOutcomeText(action: PendingAction): string {
+  const args = action.arguments ?? {};
+  const provider = action.provider.toLowerCase();
+  if (provider === "gmail" || provider === "google_mail") {
+    const recipient = String(args.recipient_email ?? args.to ?? "").trim();
+    return recipient
+      ? `Email sent successfully to ${recipient}.`
+      : "Email sent successfully.";
+  }
+  if (provider === "slack") {
+    const channel = String(
+      args.channel_name ?? args.channel ?? args.channel_id ?? "",
+    ).trim();
+    return channel
+      ? `Slack message posted successfully in ${channel.startsWith("#") ? channel : `#${channel}`}.`
+      : "Slack message posted successfully.";
+  }
+  return `${friendlyProviderName(action.provider)} action completed successfully.`;
+}
+
+function isRedundantToolStatusMessage(message: UiMessage): boolean {
+  if (message.role !== "assistant" || message.error) return false;
+
+  const content = message.text.trim();
+  return (
+    /saved in pending actions and is awaiting your approval/i.test(content) ||
+    /action completed successfully:\s*(gmail|google_mail|slack|outlook|googlesheets|googledrive)\s*[·:-]\s*[A-Z0-9_]+/i.test(
+      content,
+    ) ||
+    /^(gmail|google_mail|slack|outlook|googlesheets|googledrive)\s*[·:-]\s*[A-Z0-9_]+.*\b(saved in pending actions|awaiting your approval)\b/i.test(
+      content,
+    )
+  );
 }
 
 export default function ChatPage() {
@@ -711,13 +765,7 @@ export default function ChatPage() {
     const messageText =
       requestText ||
       `Uploaded ${filesToUpload.map((file) => file.name).join(", ")}`;
-    const text = selectedTool
-      ? `Use my ${friendlyProviderName(selectedTool.provider)} integration${
-          selectedAction
-            ? ` for the “${friendlyActionName(selectedAction.name)}” operation`
-            : ""
-        }. ${messageText}`
-      : messageText;
+    const text = messageText;
 
     busyRef.current = true;
     setPageError(null);
@@ -773,8 +821,12 @@ export default function ChatPage() {
           conversation,
           text,
           uploadedFiles.map((file) => file.id),
+          selectedTool?.id ?? null,
+          selectedAction?.name ?? null,
         );
         messageAccepted = true;
+        setSelectedTool(null);
+        setSelectedAction(null);
         setSelectedFiles([]);
         if (fileInputRef.current) fileInputRef.current.value = "";
 
@@ -874,18 +926,6 @@ export default function ChatPage() {
       setPendingActions((current) =>
         current.map((item) => (item.id === action.id ? response.action : item)),
       );
-
-      const assistantMessage = response.assistant_message;
-
-      if (assistantMessage != null) {
-        const mappedMessage = mapMessage(assistantMessage);
-
-        setMessages((current) =>
-          current.some((item) => item.id === mappedMessage.id)
-            ? current
-            : [...current, mappedMessage],
-        );
-      }
 
       setPageError(null);
     } catch (error) {
@@ -1223,200 +1263,216 @@ export default function ChatPage() {
               </div>
             </div>
           )}
-          {messages.map((message) => (
-            <div
-              key={message.id}
-              className={cn(
-                "flex gap-3",
-                message.role === "user" && "justify-end",
-              )}
-            >
-              {message.role === "assistant" && (
-                <span
-                  aria-label="AI assistant"
-                  title="AI assistant"
-                  className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary text-primary-foreground shadow-sm"
-                >
-                  <Bot className="h-5 w-5" />
-                </span>
-              )}
-              <div
-                onContextMenu={(event) => showMessageMenu(event, message)}
-                onTouchStart={() => {
-                  clearLongPress();
-                  longPressTimer.current = window.setTimeout(() => {
-                    setMessageMenu({
-                      x: 18,
-                      y: Math.max(12, window.innerHeight - 100),
-                      text: message.text,
-                    });
-                  }, 550);
-                }}
-                onTouchEnd={clearLongPress}
-                onTouchMove={clearLongPress}
-                className={cn(
-                  "max-w-[88%] min-w-0",
-                  message.role === "assistant" &&
-                    "rounded-2xl rounded-tl-md border border-border bg-card px-4 py-3.5 shadow-sm",
-                  message.role === "user" &&
-                    "rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm",
-                )}
-              >
-                {message.role === "assistant" && (
-                  <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-primary">
-                    Workspace Assistant
-                  </p>
-                )}
-                {message.files?.length ? (
-                  <div className="mb-2 flex flex-wrap gap-2">
-                    {message.files.map((file) => (
-                      <div
-                        key={file.id}
-                        className={cn(
-                          "flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
-                          message.role === "user"
-                            ? "border-primary-foreground/25 bg-primary-foreground/10 text-primary-foreground"
-                            : "border-border bg-muted/60 text-foreground",
-                        )}
-                      >
-                        <FileText className="h-3.5 w-3.5 shrink-0" />
-                        <span className="max-w-52 truncate">
-                          {file.original_filename}
-                        </span>
-                        <span className="opacity-70">
-                          {file.ingestion_status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                {message.error ? (
-                  <div
-                    role="alert"
-                    className="flex items-center gap-2 rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger"
-                  >
-                    <TriangleAlert className="h-4 w-4 shrink-0" />
-                    {message.text}
-                  </div>
-                ) : (
-                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                    {renderMessageContent(message.text)}
-                  </p>
-                )}
-                {message.role === "assistant" &&
-                  !message.error &&
-                  message.sources.length > 0 && (
-                    <div className="mt-3">
-                      <CitationChips
-                        sources={message.sources}
-                        onSelect={(index) =>
-                          setActiveSources(
-                            index < 0
-                              ? message.sources
-                              : [message.sources[index]],
-                          )
-                        }
-                      />
-                    </div>
+          {messages
+            .filter((message) => !isRedundantToolStatusMessage(message))
+            .map((message) => (
+              <React.Fragment key={message.id}>
+                <div
+                  className={cn(
+                    "flex gap-3",
+                    message.role === "user" && "justify-end",
                   )}
-              </div>
-              {message.role === "user" && (
-                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface text-[10px] font-semibold text-primary">
-                  {currentUser.initials}
-                </span>
-              )}
-            </div>
-          ))}
-
-          {pendingActions.map((action) => {
-            const isPending = action.status === "pending_approval";
-            const isBusy = actionBusy === action.id;
-            const statusLabel: Record<string, string> = {
-              pending_approval: "Awaiting approval",
-              approved: "Approved",
-              executing: "Executing",
-              executed: "Executed",
-              denied: "Cancelled",
-              failed: "Failed",
-              expired: "Expired",
-            };
-            return (
-              <div
-                key={action.id}
-                className="ml-10 max-w-xl rounded-2xl border bg-card p-4 shadow-sm"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold">
-                    <ShieldCheck className="h-4 w-4 text-primary" /> Action
-                    approval
-                  </div>
-                  <Badge
-                    variant={
-                      isPending
-                        ? "outline"
-                        : action.status === "executed"
-                          ? "default"
-                          : "secondary"
-                    }
-                  >
-                    {statusLabel[action.status] ||
-                      action.status.replace(/_/g, " ")}
-                  </Badge>
-                </div>
-                <p className="mt-2 text-sm">{action.summary}</p>
-                <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-                  <span>
-                    App:{" "}
-                    <strong className="text-foreground">
-                      {friendlyProviderName(action.provider)}
-                    </strong>
-                  </span>
-                  <span>
-                    Operation:{" "}
-                    <strong className="text-foreground">
-                      {action.operation_type}
-                    </strong>
-                  </span>
-                  <span className="col-span-2">
-                    Action:{" "}
-                    <strong className="text-foreground">
-                      {friendlyActionName(action.tool_name)}
-                    </strong>
-                  </span>
-                </div>
-                <pre className="mt-3 max-h-36 overflow-auto rounded-lg bg-muted/50 p-3 text-xs whitespace-pre-wrap">
-                  {formatJson(action.arguments)}
-                </pre>
-                {action.error_code && (
-                  <p className="mt-2 text-xs text-destructive">
-                    {action.error_code}
-                  </p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    disabled={!isPending || !!actionBusy}
-                    onClick={() => void decideAction(action, "approve")}
-                  >
-                    {isBusy ? (
-                      <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-                    ) : (
-                      <Check className="mr-1 h-4 w-4" />
+                >
+                  {message.role === "assistant" && (
+                    <span
+                      aria-label="AI assistant"
+                      title="AI assistant"
+                      className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary text-primary-foreground shadow-sm"
+                    >
+                      <Bot className="h-5 w-5" />
+                    </span>
+                  )}
+                  <div
+                    onContextMenu={(event) => showMessageMenu(event, message)}
+                    onTouchStart={() => {
+                      clearLongPress();
+                      longPressTimer.current = window.setTimeout(() => {
+                        setMessageMenu({
+                          x: 18,
+                          y: Math.max(12, window.innerHeight - 100),
+                          text: message.text,
+                        });
+                      }, 550);
+                    }}
+                    onTouchEnd={clearLongPress}
+                    onTouchMove={clearLongPress}
+                    className={cn(
+                      "max-w-[88%] min-w-0",
+                      message.role === "assistant" &&
+                        "rounded-2xl rounded-tl-md border border-border bg-card px-4 py-3.5 shadow-sm",
+                      message.role === "user" &&
+                        "rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm",
                     )}
-                    Approve & execute
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!isPending || !!actionBusy}
-                    onClick={() => void decideAction(action, "deny")}
                   >
-                    <X className="mr-1 h-4 w-4" /> Cancel
-                  </Button>
+                    {message.role === "assistant" && (
+                      <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-primary">
+                        Workspace Assistant
+                      </p>
+                    )}
+                    {message.files?.length ? (
+                      <div className="mb-2 flex flex-wrap gap-2">
+                        {message.files.map((file) => (
+                          <div
+                            key={file.id}
+                            className={cn(
+                              "flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                              message.role === "user"
+                                ? "border-primary-foreground/25 bg-primary-foreground/10 text-primary-foreground"
+                                : "border-border bg-muted/60 text-foreground",
+                            )}
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0" />
+                            <span className="max-w-52 truncate">
+                              {file.original_filename}
+                            </span>
+                            <span className="opacity-70">
+                              {file.ingestion_status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {message.error ? (
+                      <div
+                        role="alert"
+                        className="flex items-center gap-2 rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger"
+                      >
+                        <TriangleAlert className="h-4 w-4 shrink-0" />
+                        {message.text}
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                        {renderMessageContent(message.text)}
+                      </p>
+                    )}
+                    {message.role === "user" && message.toolSelection && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <Badge
+                          variant="secondary"
+                          className="bg-primary-foreground/15 text-current"
+                        >
+                          {friendlyActionName(
+                            message.toolSelection.action_name,
+                          )}
+                        </Badge>
+                      </div>
+                    )}
+                  </div>
+                  {message.role === "user" && (
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface text-[10px] font-semibold text-primary">
+                      {currentUser.initials}
+                    </span>
+                  )}
                 </div>
-              </div>
-            );
-          })}
+                {message.role === "user" &&
+                  pendingActions
+                    .filter((action) => action.origin_message_id === message.id)
+                    .map((action) => {
+                      const isPending = action.status === "pending_approval";
+                      const isBusy = actionBusy === action.id;
+                      const statusLabel: Record<string, string> = {
+                        pending_approval: "Awaiting approval",
+                        approved: "Approved",
+                        executing: "Executing",
+                        executed: "Executed",
+                        denied: "Cancelled",
+                        failed: "Failed",
+                        expired: "Expired",
+                      };
+
+                      return (
+                        <div
+                          key={`approval-${action.id}`}
+                          className="flex items-start gap-3"
+                        >
+                          <span
+                            aria-label="AI assistant"
+                            title="AI assistant"
+                            className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-primary/20 bg-primary text-primary-foreground shadow-sm"
+                          >
+                            <Bot className="h-5 w-5" />
+                          </span>
+                          <div className="max-w-[88%] min-w-0 rounded-2xl rounded-tl-md border border-border bg-card px-4 py-3.5 text-foreground shadow-sm">
+                            <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-primary">
+                              Workspace Assistant
+                            </p>
+                            <div className="rounded-xl border border-border bg-background/80 p-3 shadow-sm">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold">
+                                  {friendlyProviderName(action.provider)} ·{" "}
+                                  {friendlyActionName(action.tool_name)}
+                                </span>
+                                <Badge
+                                  variant={
+                                    action.status === "executed"
+                                      ? "default"
+                                      : isPending
+                                        ? "outline"
+                                        : "secondary"
+                                  }
+                                >
+                                  {statusLabel[action.status] || action.status}
+                                </Badge>
+                              </div>
+                              {isPending && (
+                                <>
+                                  <p className="mt-2 text-sm">
+                                    This action requires your approval before it
+                                    can make changes.
+                                  </p>
+                                  <div className="mt-3 flex gap-2">
+                                    <Button
+                                      size="sm"
+                                      disabled={!!actionBusy}
+                                      onClick={() =>
+                                        void decideAction(action, "approve")
+                                      }
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                                      ) : (
+                                        <Check className="mr-1 h-4 w-4" />
+                                      )}
+                                      Approve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={!!actionBusy}
+                                      onClick={() =>
+                                        void decideAction(action, "deny")
+                                      }
+                                    >
+                                      <X className="mr-1 h-4 w-4" /> Cancel
+                                    </Button>
+                                  </div>
+                                </>
+                              )}
+                              {action.status === "executed" && (
+                                <p className="mt-2 text-xs text-muted-foreground">
+                                  {actionOutcomeText(action)}
+                                </p>
+                              )}
+                              {action.status === "failed" && (
+                                <p className="mt-2 text-xs text-destructive">
+                                  The action could not be completed. Check the
+                                  connection and try again.
+                                </p>
+                              )}
+                              {action.status === "denied" && (
+                                <p className="mt-2 text-xs text-muted-foreground">
+                                  You cancelled this action. No external change
+                                  was made.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+              </React.Fragment>
+            ))}
+
           {phase && (
             <div className="flex items-start gap-3" aria-live="polite">
               <span
@@ -1487,7 +1543,8 @@ export default function ChatPage() {
                     variant="outline"
                     className="gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 font-semibold text-sky-900 shadow-sm dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200"
                   >
-                    {friendlyActionName(selectedAction.name)}
+                    {selectedAction.label ||
+                      friendlyActionName(selectedAction.name)}
                     <button
                       type="button"
                       aria-label="Remove selected operation"
@@ -1607,7 +1664,7 @@ export default function ChatPage() {
                   <PopoverContent
                     align="start"
                     side="top"
-                    className="w-[min(360px,calc(100vw-2rem))] rounded-2xl p-2"
+                    className="w-[min(340px,calc(100vw-2rem))] rounded-2xl border bg-popover p-2 shadow-xl"
                   >
                     <div className="px-2 py-1.5">
                       <p className="text-sm font-semibold">
@@ -1688,7 +1745,8 @@ export default function ChatPage() {
                         <Search className="mr-1.5 h-3.5 w-3.5" />
                         <span className="truncate">
                           {selectedAction
-                            ? friendlyActionName(selectedAction.name)
+                            ? selectedAction.label ||
+                              friendlyActionName(selectedAction.name)
                             : "Choose operation"}
                         </span>
                         <ChevronDownIcon className="ml-1 h-3 w-3 shrink-0" />
@@ -1697,14 +1755,14 @@ export default function ChatPage() {
                     <PopoverContent
                       align="start"
                       side="top"
-                      className="w-[min(360px,calc(100vw-2rem))] rounded-2xl p-2"
+                      className="w-[min(340px,calc(100vw-2rem))] rounded-2xl border bg-popover p-2 shadow-xl"
                     >
                       <div className="px-2 py-1.5">
                         <p className="text-sm font-semibold">
-                          Choose an operation
+                          Choose an action
                         </p>
                         <p className="mt-0.5 text-xs text-muted-foreground">
-                          Friendly action names for{" "}
+                          Available actions for{" "}
                           {friendlyProviderName(selectedTool.provider)}.
                         </p>
                       </div>
@@ -1727,7 +1785,8 @@ export default function ChatPage() {
                               )}
                             >
                               <span className="block text-sm font-medium">
-                                {friendlyActionName(action.name)}
+                                {action.label ||
+                                  friendlyActionName(action.name)}
                               </span>
                               {action.description && (
                                 <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">

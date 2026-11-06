@@ -64,6 +64,7 @@ export interface AutomationChannel {
 
 export interface AutomationAction {
   name: string;
+  label?: string;
   description: string;
   input_schema: Record<string, unknown> | null;
 }
@@ -201,6 +202,7 @@ export const automationRulesApi = {
             return [
               {
                 name: item.name,
+                label: typeof item.label === "string" ? item.label : undefined,
                 description:
                   typeof item.description === "string" ? item.description : "",
                 input_schema: asRecord(item.input_schema),

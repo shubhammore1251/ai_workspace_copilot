@@ -31,7 +31,12 @@ def healthcheck() -> dict[str, str]:
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def process_chat_execution(self, execution_id: str) -> dict[str, str]:
+def process_chat_execution(
+    self,
+    execution_id: str,
+    selected_connection_id: str | None = None,
+    selected_action_name: str | None = None,
+) -> dict[str, str]:
     """Run one persisted chat execution and save its result in PostgreSQL."""
     execution_uuid = uuid.UUID(execution_id)
 
@@ -104,6 +109,10 @@ def process_chat_execution(self, execution_id: str) -> dict[str, str]:
                 conversation_id=conversation_id,
                 content=content,
                 existing_user_message_id=user_message_id,
+                selected_connection_id=uuid.UUID(selected_connection_id)
+                if selected_connection_id
+                else None,
+                selected_action_name=selected_action_name,
             )
             execution = db.get(AgentExecution, execution_uuid)
             if execution is None:

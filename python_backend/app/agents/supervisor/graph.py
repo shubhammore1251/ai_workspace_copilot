@@ -12,6 +12,7 @@ from app.agents.knowledge.agent import run_knowledge_agent
 from app.agents.state import AgentState
 from app.agents.supervisor.nodes import review_specialist_result, route_request
 from app.agents.tools_agent.nodes import prepare_action
+from app.agents.tools_agent.agent import run_tools_actions_agent
 from app.models.conversation import Message
 from app.agents.support_resolution.graph import run_support_resolution
 from app.core.execution_logging import execution_log_context, log_execution_event
@@ -651,6 +652,8 @@ def run_agent_workflow(
     query: str,
     answer_general: bool = False,
     attachment_file_ids: list[str] | None = None,
+    selected_connection_id: uuid.UUID | None = None,
+    selected_action_name: str | None = None,
 ) -> dict[str, Any]:
     # Include recent user turns so short follow-ups such as "can you try again now"
     # retain the intent of an earlier attachment-inspection request.
@@ -666,6 +669,118 @@ def run_agent_workflow(
         .limit(8)
     ).all()
     recent_context = "\n".join(reversed([str(item) for item in prior_user_messages]))
+
+    # Chat tool selection is deterministic: the UI supplies both the connected
+    # account and exact Composio action. The LLM receives only that one action
+    # schema to prepare arguments; it cannot select another tool.
+    if selected_connection_id is not None and not selected_action_name:
+        summary = "This request is intended for an integration. Choose an operation from the tool selector, then try again."
+        return {
+            "agent_result": {
+                "status": "completed",
+                "summary": summary,
+                "data": {},
+                "citations": [],
+                "artifacts": [],
+                "error": None,
+            },
+            "retrieval": _empty_retrieval(query),
+            "execution": {
+                "status": "completed",
+                "agents": [],
+                "final_agent": "supervisor",
+                "events": [
+                    {"type": "tool_selection_required", "status": "waiting_for_user"}
+                ],
+                "model_calls": 0,
+            },
+        }
+
+    if selected_connection_id is not None and selected_action_name:
+        tool_result = run_tools_actions_agent(
+            db=db,
+            user_id=user_id,
+            query=query,
+            conversation_id=conversation_id,
+            selected_connection_id=selected_connection_id,
+            selected_action_name=selected_action_name,
+        )
+        pending = (
+            (tool_result.get("data") or {}).get("pending_action")
+            if isinstance(tool_result, dict)
+            else None
+        )
+        status = (
+            "waiting_for_approval"
+            if pending
+            else str(tool_result.get("status") or "completed")
+        )
+        return {
+            "agent_result": tool_result,
+            "retrieval": _empty_retrieval(query),
+            "execution": {
+                "status": status,
+                "agents": [
+                    {
+                        "name": "tools_actions",
+                        "status": tool_result.get("status", "completed"),
+                        "tools": [
+                            {
+                                "name": selected_action_name,
+                                "status": tool_result.get("status", "completed"),
+                                "details": {},
+                            }
+                        ],
+                    }
+                ],
+                "final_agent": "tools_actions",
+                "events": [
+                    {
+                        "type": "explicit_tool_action",
+                        "agent": "supervisor",
+                        "status": status,
+                        "connection_id": str(selected_connection_id),
+                        "action_name": selected_action_name,
+                    }
+                ],
+                "model_calls": 1,
+            },
+        }
+
+    looks_like_integration_action = bool(
+        re.search(
+            r"\b(send|post|publish|create|add|update|assign|reply|forward|draft|upload|fetch|read|list|search|retrieve|get)\b",
+            query,
+            re.IGNORECASE,
+        )
+        and re.search(
+            r"\b(slack|channel|message|messages|trello|jira|teams|gmail|outlook|email|emails|mail|drive|notion|hubspot|zendesk|calendar|spreadsheet)\b",
+            query,
+            re.IGNORECASE,
+        )
+    )
+    if looks_like_integration_action:
+        summary = "This looks like an integration action. Please select a tool and operation in the chat composer, then try again."
+        return {
+            "agent_result": {
+                "status": "completed",
+                "summary": summary,
+                "data": {},
+                "citations": [],
+                "artifacts": [],
+                "error": None,
+            },
+            "retrieval": _empty_retrieval(query),
+            "execution": {
+                "status": "completed",
+                "agents": [],
+                "final_agent": "supervisor",
+                "events": [
+                    {"type": "tool_selection_required", "status": "waiting_for_user"}
+                ],
+                "model_calls": 0,
+            },
+        }
 
     # An explicit integration mutation takes precedence over the remembered
     # ticket reference. Carry the latest assistant investigation into the
