@@ -31,9 +31,12 @@ def format_customer_response(
     if not isinstance(response, str) or not response.strip():
         raise CustomerResponseValidationError("The customer response is empty.")
 
-    text = response.replace("\r\n", "\n").replace("\r", "\n").strip()
+    # Some model/provider paths serialize line breaks as the two literal characters\n    # \\n. Normalize those before persistence so the UI receives real paragraphs.
+    text = response.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     text = re.sub(r"^```(?:text|markdown)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
-    text = re.sub(r"^(?:subject|response|suggested response)\s*:\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^subject\s*:\s*[^\n]*(?:\n+|$)", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:response|suggested response)\s*:\s*", "", text, flags=re.IGNORECASE)
 
     if len(text) > max_length:
         raise CustomerResponseValidationError(
@@ -58,7 +61,7 @@ def format_customer_response(
             company_name = existing_team[:-len(" Support Team")].strip() or "Support"
 
     # Remove one existing greeting/sign-off so normalization is idempotent.
-    text = re.sub(r"^(?:hi|hello|dear customer)[,!]?\s*\n+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:hi(?: there)?|hello(?: there)?|dear customer)[,!]?\s*\n+", "", text, flags=re.IGNORECASE)
     text = re.sub(
         r"\n+(?:best regards|kind regards|regards|thank you|thanks)[,!]?\s*(?:\n+.*)?$",
         "",

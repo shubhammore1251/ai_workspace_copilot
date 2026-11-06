@@ -133,7 +133,7 @@ def prepare_resolution_context(state: ResolutionState) -> dict[str, Any]:
         },
         "customer_history": {
             "available": bool(history.get("available", False)),
-            "tickets_seen": history.get("tickets_seen", 0),
+            # Ticket volume is not claim history; omit it from customer-facing LLM context.
             "open_tickets": history.get("open_tickets", 0),
             "recent_categories": list(history.get("recent_categories") or [])[:5],
         },

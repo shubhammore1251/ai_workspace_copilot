@@ -9,10 +9,27 @@ from app.services.customer_response_formatter import format_customer_response
 _INTERNAL_RESPONSE_PATTERNS = (
     re.compile(r"\b(?:supervisor|manager)\s+approval\b", re.IGNORECASE),
     re.compile(r"\bapproval\s+(?:is\s+)?required\b", re.IGNORECASE),
-    re.compile(r"\b(?:internal|staff-only)\s+(?:policy|procedure|workflow|process)\b", re.IGNORECASE),
-    re.compile(r"\b(?:escalation procedure|escalation matrix|triage score|policy code)\b", re.IGNORECASE),
-    re.compile(r"\b(?:up to\s+)?\d+%\s+(?:of\s+)?(?:the\s+)?(?:item|order)\s+value\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:internal|staff-only)\s+(?:policy|procedure|workflow|process)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:escalation procedure|escalation matrix|triage score|policy code)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:up to\s+)?\d+%\s+(?:of\s+)?(?:the\s+)?(?:item|order)\s+value\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bCK-[A-Z0-9-]+\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:auto[- ]approval|auto[- ]approved|prior claims?|claims? in the preceding|manual review)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:we(?: are|\u2019re|\'re) initiating|refund in progress|refund has been initiated|we have issued|we\u2019ve issued|we\'ve issued)\b",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -32,9 +49,13 @@ def customer_response_quality_issues(
 
     for pattern in _INTERNAL_RESPONSE_PATTERNS:
         if pattern.search(text):
-            return ["The response exposes internal approval, policy, or operational details."]
+            return [
+                "The response exposes internal approval, policy, or operational details."
+            ]
 
-    body = re.sub(r"^\s*(?:hi|hello|dear customer)[,!]?\s*", "", text, flags=re.IGNORECASE)
+    body = re.sub(
+        r"^\s*(?:hi|hello|dear customer)[,!]?\s*", "", text, flags=re.IGNORECASE
+    )
     body = re.sub(
         r"\s*(?:regards|kind regards|best regards|sincerely)[,!]?\s*.*$",
         "",
@@ -43,9 +64,13 @@ def customer_response_quality_issues(
     ).strip()
 
     if re.search(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+", body):
-        return ["The response is formatted as a list instead of a direct customer reply."]
+        return [
+            "The response is formatted as a list instead of a direct customer reply."
+        ]
     if re.search(r"(?m)^\s*[A-Z][^\n]{1,65}:\s*$", body):
-        return ["The response contains section headings instead of a direct customer reply."]
+        return [
+            "The response contains section headings instead of a direct customer reply."
+        ]
 
     # Do not impose a blanket sentence-count limit. Complex payment/order cases may
     # need additional sentences to explain verified findings and safe next steps.
@@ -70,28 +95,52 @@ def customer_response_quality_issues(
     )
     evidence_has_timeline = any(
         term in evidence_text
-        for term in ("business days", "working days", "calendar days", "processing time",
-                     "processing period", "within ", "takes ", "timeline")
+        for term in (
+            "business days",
+            "working days",
+            "calendar days",
+            "processing time",
+            "processing period",
+            "within ",
+            "takes ",
+            "timeline",
+        )
     )
     response_lower = body.lower()
     response_answers_rule = any(
-        term in response_lower for term in ("refund", "eligible", "eligibility", "cancel")
+        term in response_lower
+        for term in ("refund", "eligible", "eligibility", "cancel")
     )
     response_answers_timeline = any(
         term in response_lower
-        for term in ("business days", "working days", "calendar days", "processing time",
-                     "processing period", "within ", "takes ", "timeline")
+        for term in (
+            "business days",
+            "working days",
+            "calendar days",
+            "processing time",
+            "processing period",
+            "within ",
+            "takes ",
+            "timeline",
+        )
     )
     clarification_only = any(
         phrase in response_lower
-        for phrase in ("please share your order id", "provide your order id",
-                       "send your order id", "a support specialist will review")
+        for phrase in (
+            "please share your order id",
+            "provide your order id",
+            "send your order id",
+            "a support specialist will review",
+        )
     )
     if (
         asks_policy_and_timeline
         and evidence_has_refund_rule
         and evidence_has_timeline
-        and (clarification_only or not (response_answers_rule and response_answers_timeline))
+        and (
+            clarification_only
+            or not (response_answers_rule and response_answers_timeline)
+        )
     ):
         return [
             "The customer asked for refund policy and its timeline; answer both from the retrieved evidence before asking a follow-up."
@@ -119,7 +168,8 @@ def safe_customer_response_fallback(
         flags=re.IGNORECASE,
     )
     if transaction_match and any(
-        term in message for term in ("payment", "charged", "deducted", "transaction", "refund")
+        term in message
+        for term in ("payment", "charged", "deducted", "transaction", "refund")
     ):
         reference = transaction_match.group(1)
         body = (
@@ -127,16 +177,28 @@ def safe_customer_response_fallback(
             "payment or order status through the available connected systems. "
             "Please share the order ID if one was generated; otherwise, you do not need to repeat the transaction reference."
         )
-    elif order_match and any(term in message for term in ("refund", "cancel", "cancellation", "order")):
+    elif order_match and any(
+        term in message for term in ("refund", "cancel", "cancellation", "order")
+    ):
         body = (
             f"We have your order ID {order_match.group(1)}, but could not verify its live status "
             "through the available connected systems. Our team will need to review the order details before confirming the next step."
         )
     elif any(term in message for term in ("refund", "cancel", "cancellation")):
         body = "Please share your order ID so we can check the applicable refund options and timeline for your order."
-    elif any(term in message for term in ("payment", "charged", "deducted", "transaction")):
+    elif any(
+        term in message for term in ("payment", "charged", "deducted", "transaction")
+    ):
         body = "Please share your transaction reference so we can check the payment status and help resolve this."
-    elif any(term in message for term in ("delivery", "delivered", "shipment", "order status")):
+    elif any(
+        term in message
+        for term in ("missing item", "item missing", "missing from your delivery")
+    ):
+        body = "We’re sorry an item was missing from your delivery. Please share the name or a brief description of the missing item so we can verify the details and review the appropriate next step."
+    elif any(
+        term in message
+        for term in ("delivery", "delivered", "shipment", "order status")
+    ):
         body = "Please share your order ID so we can check the latest status and help you with the next steps."
     else:
         body = "Could you please share a little more detail so we can look into this and help you?"

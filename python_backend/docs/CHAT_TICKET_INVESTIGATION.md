@@ -27,3 +27,23 @@ Python syntax compilation passed for all modified files. Pytest execution is blo
 ```bash
 pytest -q tests/test_chat_ticket_investigation.py tests/test_supervisor_support_ticket_entry.py tests/test_support_resolution_agent.py
 ```
+
+## Investigation context and retrieval rules (2026-11-06 update)
+
+Ticket investigation now constructs a compact context from explicit ticket fields and
+allowlisted triage/resolution fields. It must not forward raw triage/resolution JSON,
+retrieval ranking diagnostics, evidence manifests, chunk scores, token budgets, or
+execution traces to the answer model.
+
+PostgreSQL is the primary source for ticket facts. Knowledge retrieval is question-driven:
+status/history/summary questions are answered from ticket data without a document search;
+policy, refund, eligibility, evidence, SLA, or remedy questions trigger focused workspace
+policy retrieval. The answer should explain how applicable policy evidence relates to the
+specific ticket, cite only relevant claims inline, distinguish customer-reported facts from
+verified operational facts, and remain concise and conversational.
+
+This change reduces LLM context size and irrelevant citations. It does not yet migrate the
+legacy `support_tickets.triage` and `support_tickets.resolution` JSONB columns into normalized
+relational tables. Those columns remain in place for compatibility with existing ticket
+creation, resolution, approval, delivery, and analytics paths. A separate backwards-compatible
+schema migration and dual-read/write rollout is required before removing or changing them.

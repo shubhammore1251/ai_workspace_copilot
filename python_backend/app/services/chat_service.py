@@ -98,6 +98,24 @@ def _source_id(source: dict) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
 
 
+def _ticket_investigation_answer(agent_result: dict) -> tuple[str, list[dict]]:
+    """Reuse the ticket investigator's grounded answer without another LLM call."""
+    answer = str(agent_result.get("summary") or "").strip()
+    if not answer:
+        raise ValueError("Ticket investigation returned an empty answer.")
+
+    cited_sources: list[dict] = []
+    citations = agent_result.get("citations") or []
+    if isinstance(citations, list):
+        for source in citations:
+            if not isinstance(source, dict):
+                continue
+            citation = source.get("citation")
+            if isinstance(citation, str) and citation.strip() and citation.strip() in answer:
+                cited_sources.append(source)
+    return answer, cited_sources
+
+
 def _parse_review_payload(raw: str) -> dict | None:
     """Parse reviewer JSON, tolerating a surrounding Markdown code fence."""
     if not isinstance(raw, str) or not raw.strip():
@@ -825,6 +843,13 @@ def process_chat_message(
         and isinstance(general_answer, str)
         and bool(general_answer.strip())
     )
+    is_ticket_investigation = (
+        isinstance(execution, dict)
+        and execution.get("final_agent") == "ticket_investigation"
+        and isinstance(agent_result, dict)
+        and isinstance(agent_result.get("data"), dict)
+        and agent_result["data"].get("ticket_investigation") is True
+    )
     pending_action_payload = (
         execution.get("pending_action") if isinstance(execution, dict) else None
     )
@@ -849,6 +874,17 @@ def process_chat_message(
         logger.info(
             "chat_timing stage=final_answer_llm skipped=true reason=pending_action_created action_id=%s",
             action_id,
+        )
+    elif is_ticket_investigation:
+        answer, cited_sources = _ticket_investigation_answer(agent_result)
+        retrieval["sources"] = cited_sources
+        retrieval["answer_evidence_sufficient"] = True
+        retrieval["evidence_retry_performed"] = False
+        logger.info(
+            "chat_timing stage=final_answer_llm skipped=true reason=ticket_investigation_answer_reused"
+        )
+        logger.info(
+            "chat_timing stage=evidence_review_llm skipped=true reason=ticket_investigation_answer_reused"
         )
     elif use_general_agent_answer:
         answer = general_answer.strip()

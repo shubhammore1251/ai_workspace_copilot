@@ -16,11 +16,35 @@ URGENT_TERMS = (
     "urgent",
 )
 CATEGORY_TERMS = {
-    "reporting": ("report", "export", "dashboard", "analytics", "csv download", "pdf export"),
-    "shipping": ("shipping", "shipment", "delivery", "delivered", "tracking number", "package"),
+    "reporting": (
+        "report",
+        "export",
+        "dashboard",
+        "analytics",
+        "csv download",
+        "pdf export",
+    ),
+    "shipping": (
+        "shipping",
+        "shipment",
+        "delivery",
+        "delivered",
+        "tracking number",
+        "package",
+    ),
     # Billing precedes generic order terms so payment/refund tickets are not
     # misrouted merely because the customer mentions an order.
-    "billing": ("invoice", "billing", "charged", "payment", "refund", "subscription", "transaction", "debited", "deducted"),
+    "billing": (
+        "invoice",
+        "billing",
+        "charged",
+        "payment",
+        "refund",
+        "subscription",
+        "transaction",
+        "debited",
+        "deducted",
+    ),
     "order": ("order", "purchase", "order number"),
     "account_access": (
         "login",
@@ -40,30 +64,55 @@ def _norm(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
-
 def is_general_policy_question(subject: str, body: str) -> bool:
     """Return True when the customer asks about a general policy, not a personal case status."""
     text = _norm(f"{subject} {body}")
-    if any(phrase in text for phrase in (
-        "my refund status", "where is my refund", "has my refund",
-        "my order status", "track my order", "payment status",
-        "was my payment", "has my payment",
-    )):
+    if any(
+        phrase in text
+        for phrase in (
+            "my refund status",
+            "where is my refund",
+            "has my refund",
+            "my order status",
+            "track my order",
+            "payment status",
+            "was my payment",
+            "has my payment",
+        )
+    ):
         return False
     has_policy_topic = any(
         term in text
         for term in (
-            "refund", "return", "cancellation", "cancel", "exchange",
-            "warranty", "subscription", "billing", "payment",
+            "refund",
+            "return",
+            "cancellation",
+            "cancel",
+            "exchange",
+            "warranty",
+            "subscription",
+            "billing",
+            "payment",
         )
     )
     asks_general_rule = any(
         phrase in text
         for phrase in (
-            "policy", "policies", "timeline", "timeframe", "time frame",
-            "how long", "how many days", "what are your", "what is your",
-            "could you explain", "can you explain", "please explain",
-            "explain your", "what happens if", "when can i",
+            "policy",
+            "policies",
+            "timeline",
+            "timeframe",
+            "time frame",
+            "how long",
+            "how many days",
+            "what are your",
+            "what is your",
+            "could you explain",
+            "can you explain",
+            "please explain",
+            "explain your",
+            "what happens if",
+            "when can i",
         )
     )
     return has_policy_topic and asks_general_rule
@@ -72,21 +121,26 @@ def is_general_policy_question(subject: str, body: str) -> bool:
 def has_payment_or_transaction_reference(subject: str, body: str) -> bool:
     """Recognize customer-provided payment/transaction references for safe lookup."""
     text = f"{subject}\n{body}"
-    return bool(re.search(
-        r"\b(?:payment|transaction|txn)\s*(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
-        text,
-        flags=re.IGNORECASE,
-    ))
+    return bool(
+        re.search(
+            r"\b(?:payment|transaction|txn)\s*(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+    )
 
 
 def has_order_or_invoice_reference(subject: str, body: str) -> bool:
     """Recognize actual order/invoice identifiers, not generic mentions of them."""
     text = f"{subject}\n{body}"
-    return bool(re.search(
-        r"\b(?:order|invoice)\s+(?:(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
-        text,
-        flags=re.IGNORECASE,
-    ))
+    return bool(
+        re.search(
+            r"\b(?:order|invoice)\s+(?:(?:reference|ref|id|number|no\.?)\s*(?:is\s+|[:#-]\s*)?)?([A-Z0-9][A-Z0-9_-]*\d[A-Z0-9_-]*)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+    )
+
 
 def classify_ticket(subject: str, body: str) -> dict:
     text = _norm(subject + " " + body)
@@ -173,9 +227,7 @@ def classify_ticket(subject: str, body: str) -> dict:
         "missing_information": missing,
         "recommended_action": action,
         "confidence": 0.72 if category != "other" else 0.4,
-        "signals": [
-            term for term in URGENT_TERMS if term in text
-        ],
+        "signals": [term for term in URGENT_TERMS if term in text],
         "requires_human_review": True,
     }
 
@@ -211,26 +263,59 @@ def detect_duplicate(
     return None
 
 
-def customer_history(db: Session, user_id, email: str | None, exclude_ticket_id=None) -> dict:
+def customer_history(
+    db: Session, user_id, email: str | None, exclude_ticket_id=None
+) -> dict:
+    """Return actual same-customer tickets, scoped to the authenticated owner.
+
+    `tickets_seen` is retained for backwards compatibility, but callers should use
+    `tickets` for history and must never interpret ticket count as claim count.
+    """
     if not email:
-        return {"available": False, "reason": "customer_email_not_provided"}
-    statement = select(SupportTicket.status, SupportTicket.category).where(
+        return {
+            "available": False,
+            "reason": "customer_email_not_provided",
+            "tickets": [],
+        }
+
+    statement = select(SupportTicket).where(
         SupportTicket.user_id == user_id,
         SupportTicket.customer_email == email,
     )
     if exclude_ticket_id is not None:
         statement = statement.where(SupportTicket.id != exclude_ticket_id)
-    rows = db.execute(
-        statement.order_by(SupportTicket.created_at.desc()).limit(50)
+    rows = db.scalars(
+        statement.order_by(SupportTicket.created_at.desc()).limit(100)
     ).all()
+    open_statuses = {
+        "open",
+        "new",
+        "triaged",
+        "drafted",
+        "awaiting_review",
+        "approved_for_manual_send",
+        "waiting_for_customer",
+        "in_progress",
+    }
+    tickets = [
+        {
+            "ticket_id": str(row.id),
+            "subject": str(row.subject or "")[:300],
+            "status": str(row.status or "unknown"),
+            "category": str(row.category or "unknown"),
+            "priority": str(row.priority or "normal"),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in rows
+    ]
     return {
         "available": True,
-        "tickets_seen": len(rows),
-        "open_tickets": sum(
-            1
-            for status, _ in rows
-            if status in ("open", "triaged", "waiting_for_customer")
-        ),
-        "recent_categories": [category for _, category in rows[:5] if category],
-        "use_policy": "Context for continuity only; never deprioritize a customer because they contacted support repeatedly.",
+        "tickets_seen": len(tickets),
+        "open_tickets": sum(1 for item in tickets if item["status"] in open_statuses),
+        "recent_categories": [
+            item["category"] for item in tickets[:5] if item["category"] != "unknown"
+        ],
+        "tickets": tickets,
+        "truncated": len(tickets) == 100,
+        "use_policy": "Ticket history is not refund-claim history. Never infer prior claims from ticket counts.",
     }
