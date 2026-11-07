@@ -15,7 +15,11 @@ from app.models.connector_connection import ConnectorConnection
 from app.models.pending_action import PendingAction
 from app.models.conversation import Message
 from app.services.composio_tool_service import execute_composio_tool_for_connection
-from app.tools.registry import classify_tool_name, provider_for_tool_name, catalog_action
+from app.tools.registry import (
+    classify_tool_name,
+    provider_for_tool_name,
+    catalog_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +70,8 @@ def create_pending_action(
     tool_name: str,
     operation_type: str,
     arguments: dict[str, Any],
+    ticket_conversation_id: uuid.UUID | None = None,
+    ticket_origin_message_id: uuid.UUID | None = None,
 ) -> PendingAction:
     if operation_type not in {"write", "destructive", "permission"}:
         raise ValueError("Only external mutations can require approval.")
@@ -92,6 +98,8 @@ def create_pending_action(
         user_id=user_id,
         origin_message_id=origin_message_id,
         conversation_id=conversation_id,
+        ticket_conversation_id=ticket_conversation_id,
+        ticket_origin_message_id=ticket_origin_message_id,
         connector_connection_id=connection_id,
         provider=provider,
         tool_name=tool_name,
@@ -114,8 +122,13 @@ def list_pending_actions(
     *,
     status_filter: str | None = None,
     limit: int = 50,
+    ticket_conversation_id: uuid.UUID | None = None,
 ) -> list[PendingAction]:
     query = select(PendingAction).where(PendingAction.user_id == user_id)
+    if ticket_conversation_id is not None:
+        query = query.where(
+            PendingAction.ticket_conversation_id == ticket_conversation_id
+        )
     if status_filter:
         query = query.where(PendingAction.status == status_filter)
     return list(
@@ -207,7 +220,11 @@ def approve_and_execute_pending_action(
 
     actual_provider = provider_for_tool_name(action.tool_name)
     access = classify_tool_name(action.tool_name, action.provider)
-    if actual_provider != action.provider or access not in {"write"} or catalog_action(action.tool_name, action.provider) is None:
+    if (
+        actual_provider != action.provider
+        or access not in {"write"}
+        or catalog_action(action.tool_name, action.provider) is None
+    ):
         action.status = "failed"
         action.error_code = "tool_policy_denied"
         action.error_detail = "The tool no longer satisfies the mutation policy."

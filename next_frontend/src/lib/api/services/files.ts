@@ -11,6 +11,9 @@ export interface KnowledgeFile {
   id: string;
   conversation_id?: string | null;
   message_id?: string | null;
+  ticket_id?: string | null;
+  ticket_conversation_id?: string | null;
+  ticket_message_id?: string | null;
   download_url?: string | null;
   original_filename: string;
   extension: string;

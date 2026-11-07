@@ -1,3 +1,11 @@
+"""Global Chat supervisor graph.
+
+This graph remains available for legacy Global Chat orchestration. Ticket
+Intelligence does not invoke this supervisor for normal ticket questions; it
+uses ticket-scoped retrieval and conditionally invokes Tools Agent or web search.
+The support-ingestion/support-resolution graph remains a separate workflow.
+"""
+
 import uuid
 import logging
 import re

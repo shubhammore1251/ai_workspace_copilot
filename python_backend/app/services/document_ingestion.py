@@ -36,6 +36,7 @@ from app.services.media_extraction import (
 
 from app.models.file_extraction import FileExtraction
 from app.models.conversation import Conversation
+from app.models.ticket_intelligence import TicketConversation
 
 
 logger = logging.getLogger(__name__)
@@ -247,10 +248,15 @@ def build_documents_from_sections(
 ) -> list[Document]:
     """Build document chunks with owner, workspace/conversation, and file scope."""
 
+    ticket_conversation_id = getattr(file_record, "ticket_conversation_id", None)
     scope_id = (
-        str(file_record.conversation_id)
-        if file_record.conversation_id
-        else "__workspace__"
+        str(ticket_conversation_id)
+        if ticket_conversation_id
+        else (
+            str(file_record.conversation_id)
+            if file_record.conversation_id
+            else "__workspace__"
+        )
     )
     documents = []
     chunk_index = 0
@@ -260,7 +266,13 @@ def build_documents_from_sections(
             metadata = {
                 "user_id": str(file_record.user_id),
                 "conversation_id": scope_id,
-                "scope": "conversation" if file_record.conversation_id else "workspace",
+                "scope": (
+                    "ticket"
+                    if ticket_conversation_id
+                    else (
+                        "conversation" if file_record.conversation_id else "workspace"
+                    )
+                ),
                 "file_id": str(file_record.id),
                 "filename": file_record.original_filename,
                 "source": section["source"],
@@ -270,6 +282,11 @@ def build_documents_from_sections(
             message_id = getattr(file_record, "message_id", None)
             if message_id is not None:
                 metadata["message_id"] = str(message_id)
+            if ticket_conversation_id:
+                metadata["ticket_id"] = str(file_record.ticket_id)
+                metadata["ticket_conversation_id"] = str(ticket_conversation_id)
+                if getattr(file_record, "ticket_message_id", None):
+                    metadata["ticket_message_id"] = str(file_record.ticket_message_id)
 
             if "page" in section:
                 metadata["page"] = section["page"]
@@ -336,14 +353,29 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
     file_id = file_record.id
     user_id = file_record.user_id
     conversation_id = file_record.conversation_id
-    # Legacy callers may provide record-like objects without file_role.
-    # Treat them as ordinary uploads, not workspace documents.
+    ticket_id = getattr(file_record, "ticket_id", None)
+    ticket_conversation_id = getattr(file_record, "ticket_conversation_id", None)
     file_role = getattr(file_record, "file_role", "upload")
     is_workspace_file = file_role == "workspace_document"
+    is_ticket_file = ticket_id is not None and ticket_conversation_id is not None
 
-    if conversation_id is None and not is_workspace_file:
-        raise ValueError("A file without a conversation must be a workspace document.")
-    if conversation_id is not None:
+    if is_ticket_file:
+        ticket_conversation = db.scalar(
+            select(TicketConversation).where(
+                TicketConversation.id == ticket_conversation_id,
+                TicketConversation.ticket_id == ticket_id,
+                TicketConversation.user_id == user_id,
+            )
+        )
+        if ticket_conversation is None:
+            raise ValueError(
+                "Ticket conversation is missing or does not belong to the file owner."
+            )
+    elif conversation_id is None and not is_workspace_file:
+        raise ValueError(
+            "A file must belong to a global conversation, ticket conversation, or workspace."
+        )
+    elif conversation_id is not None:
         conversation = db.scalar(
             select(Conversation).where(
                 Conversation.id == conversation_id,
@@ -352,16 +384,19 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         )
         if conversation is None:
             raise ValueError(
-                "Cannot ingest this file because its conversation "
-                "does not exist or does not belong to the file owner."
+                "Global conversation is missing or does not belong to the file owner."
             )
 
-    # Reload with owner and correct scope enforced.
-    scope_predicate = (
-        FileRecord.conversation_id.is_(None)
-        if is_workspace_file
-        else FileRecord.conversation_id == conversation_id
-    )
+    if is_ticket_file:
+        scope_predicate = (FileRecord.ticket_id == ticket_id) & (
+            FileRecord.ticket_conversation_id == ticket_conversation_id
+        )
+    elif is_workspace_file:
+        scope_predicate = FileRecord.conversation_id.is_(
+            None
+        ) & FileRecord.ticket_conversation_id.is_(None)
+    else:
+        scope_predicate = FileRecord.conversation_id == conversation_id
     current_record = db.scalar(
         select(FileRecord).where(
             FileRecord.id == file_id,
@@ -458,11 +493,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                (
-                    FileRecord.conversation_id.is_(None)
-                    if is_workspace_file
-                    else FileRecord.conversation_id == conversation_id
-                ),
+                scope_predicate,
                 FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )
@@ -506,11 +537,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             select(FileRecord).where(
                 FileRecord.id == file_id,
                 FileRecord.user_id == user_id,
-                (
-                    FileRecord.conversation_id.is_(None)
-                    if is_workspace_file
-                    else FileRecord.conversation_id == conversation_id
-                ),
+                scope_predicate,
                 FileRecord.file_role == file_role,
                 FileRecord.deletion_status == "active",
             )

@@ -35,12 +35,14 @@ def get_pending_actions(
         pattern="^(pending_approval|approved|denied|executing|executed|failed|expired|all)$",
     ),
     limit: int = Query(default=50, ge=1, le=100),
+    ticket_conversation_id: uuid.UUID | None = Query(default=None),
 ):
     return list_pending_actions(
         db,
         current_user.id,
         status_filter=None if status_filter == "all" else status_filter,
         limit=limit,
+        ticket_conversation_id=ticket_conversation_id,
     )
 
 

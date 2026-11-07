@@ -29,6 +29,7 @@ class FileRecord(Base):
         Index("ix_file_records_conversation_id", "conversation_id"),
         Index("ix_file_records_role_type", "file_role", "artifact_type"),
         Index("ix_file_records_message_id", "message_id"),
+        Index("ix_file_records_ticket_scope", "ticket_id", "ticket_conversation_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -51,6 +52,26 @@ class FileRecord(Base):
         index=False,
     )
 
+    # Ticket Assistant files are isolated from Global Chat conversations.
+    ticket_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("support_tickets.id", ondelete="CASCADE"),
+        nullable=True,
+        index=False,
+    )
+    ticket_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ticket_conversations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=False,
+    )
+    ticket_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ticket_conversation_messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=False,
+    )
+
     # File lifecycle and provenance. Existing uploads default to user-owned source files.
     file_role: Mapped[str] = mapped_column(
         String(32), nullable=False, default="upload", server_default="upload"
@@ -64,7 +85,9 @@ class FileRecord(Base):
     # The message that uploaded this file or returned this generated artifact.
     # Nullable because upload and message creation are separate API operations.
     message_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
     )
     artifact_metadata: Mapped[dict] = mapped_column(
         "metadata", JSON, nullable=False, default=dict, server_default="{}"
@@ -110,7 +133,7 @@ class FileRecord(Base):
         default="pending",
         server_default="pending",
     )
-    
+
     # active -> pending (deletion requested)
     deletion_status: Mapped[str] = mapped_column(
         String(20),

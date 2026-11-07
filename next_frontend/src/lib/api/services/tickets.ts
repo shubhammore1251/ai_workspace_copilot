@@ -119,11 +119,18 @@ export interface TicketConversationSummary {
   updated_at: string;
 }
 
+export interface TicketToolSelection {
+  connection_id: string;
+  provider?: string;
+  action_name: string;
+}
+
 export interface TicketConversationMessage {
   id: string;
   role: "user" | "assistant" | string;
   content: string;
   citations: TicketChatCitation[];
+  tool_selection?: TicketToolSelection | null;
   created_at: string;
 }
 
@@ -147,6 +154,17 @@ export interface TicketChatExecutionStatus {
   status: "queued" | "running" | "completed" | "failed";
   error: string | null;
   conversation_id: string;
+  pending_action?: {
+    id: string;
+    provider: string;
+    tool_name: string;
+    operation_type: string;
+    summary: string;
+    arguments: Record<string, unknown>;
+    status: string;
+    requested_at: string;
+    expires_at: string;
+  } | null;
 }
 
 export const ticketsApi = {
@@ -180,10 +198,28 @@ export const ticketsApi = {
   intelligence: (ticketId: string): Promise<TicketIntelligence> =>
     apiGet<TicketIntelligence>(API_URLS.tickets.intelligence(ticketId)),
 
-  chat: (ticketId: string, message: string, conversationId?: string | null) =>
+  createConversation: (ticketId: string) =>
+    apiPost<TicketConversationSummary & { ticket_id: string }>(
+      `${API_URLS.tickets.detail(ticketId)}/conversations`,
+    ),
+
+  chat: (
+    ticketId: string,
+    message: string,
+    conversationId?: string | null,
+    attachmentFileIds: string[] = [],
+    selectedConnectionId?: string | null,
+    selectedActionName?: string | null,
+  ) =>
     apiPost<TicketChatResponse>(
       API_URLS.tickets.chat(ticketId),
-      { message, conversation_id: conversationId ?? null },
+      {
+        message,
+        conversation_id: conversationId ?? null,
+        attachment_file_ids: attachmentFileIds,
+        selected_connection_id: selectedConnectionId ?? null,
+        selected_action_name: selectedActionName ?? null,
+      },
       { timeout: 30000 },
     ),
 

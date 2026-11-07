@@ -589,25 +589,75 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
 
                 policy_context = ""
                 policy_sources = []
-                if any(
-                    term in question.casefold()
-                    for term in (
-                        "policy",
-                        "refund",
-                        "eligible",
-                        "eligibility",
-                        "compensation",
-                        "timeline",
-                        "fee",
-                        "credit",
-                        "procedure",
-                    )
-                ):
-                    from app.services.retrieval_service import retrieve_workspace
+                if question.strip():
+                    # Always search the user's workspace knowledge and this
+                    # ticket conversation's indexed files. Retrieval is not a
+                    # separate agent/LLM call; it is a scoped evidence lookup.
+                    from app.services.retrieval_service import retrieve
 
-                    retrieved = retrieve_workspace(db, execution.user_id, question)
+                    retrieved = retrieve(
+                        db,
+                        execution.user_id,
+                        question,
+                        conversation.id,
+                        candidate_k=12,
+                        result_k=6,
+                        max_context_chars=10000,
+                    )
                     policy_context = str(retrieved.get("context") or "")[:10000]
                     policy_sources = retrieved.get("sources") or []
+
+                    lowered_question = question.casefold()
+                    web_intent_terms = (
+                        "search the web",
+                        "web search",
+                        "search online",
+                        "on the internet",
+                        "latest",
+                        "current",
+                        "currently",
+                        "today",
+                        "recent",
+                        "news",
+                        "public information",
+                        "external information",
+                    )
+                    if any(term in lowered_question for term in web_intent_terms):
+                        from app.agents.knowledge.agent import (
+                            search_additional_web_evidence,
+                        )
+
+                        web_results = search_additional_web_evidence(
+                            query=question,
+                            original_query=question,
+                            existing_urls={
+                                str(source.get("url"))
+                                for source in policy_sources
+                                if isinstance(source, dict) and source.get("url")
+                            },
+                            limit=5,
+                        )
+                        if web_results:
+                            web_context = "\\n\\n".join(
+                                f"Source: {item['title']}\\nURL: {item['url']}\\n{item['content'][:1800]}"
+                                for item in web_results
+                            )
+                            policy_context = (
+                                policy_context
+                                + "\\n\\nPublic web evidence:\\n"
+                                + web_context
+                            )[:14000]
+                            policy_sources.extend(
+                                {
+                                    "source_type": "web",
+                                    "source": item["title"],
+                                    "title": item["title"],
+                                    "url": item["url"],
+                                    "citation": f"[{item['title']}]",
+                                    "excerpt": item["content"][:1200],
+                                }
+                                for item in web_results
+                            )
 
                 prior = db.scalars(
                     select(TicketConversationMessage)
@@ -619,6 +669,87 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     .limit(6)
                 ).all()
                 prior.reverse()
+
+                tool_result = None
+                if execution.selected_connection_id and execution.selected_action_name:
+                    from app.agents.tools_agent.agent import run_tools_actions_agent
+
+                    prior_context = "\\n".join(
+                        f"{'Customer' if item.role == 'user' else 'Assistant'}: {item.content[:1800]}"
+                        for item in prior[-8:]
+                    )
+                    tool_query = (
+                        f"Ticket: {ticket.subject}\\n"
+                        f"Ticket facts: {json.dumps(context.get('facts') or {}, ensure_ascii=False, default=str)[:3000]}\\n"
+                        f"Conversation context:\\n{prior_context}\\n"
+                        f"Current user request: {question}"
+                    )
+                    tool_result = run_tools_actions_agent(
+                        db=db,
+                        user_id=execution.user_id,
+                        query=tool_query,
+                        conversation_id=None,
+                        selected_connection_id=execution.selected_connection_id,
+                        selected_action_name=execution.selected_action_name,
+                        ticket_conversation_id=conversation.id,
+                        ticket_origin_message_id=user_message.id,
+                    )
+
+                # A selected integration action is an execution request, not a
+                # request for another conversational draft. Surface its result
+                # directly and stop the normal Ticket Assistant generation path.
+                if execution.selected_connection_id and execution.selected_action_name:
+                    tool_summary = (
+                        str((tool_result or {}).get("summary") or "").strip()
+                        if isinstance(tool_result, dict)
+                        else ""
+                    )
+                    tool_data = (
+                        (tool_result or {}).get("data") or {}
+                        if isinstance(tool_result, dict)
+                        else {}
+                    )
+                    pending = (
+                        tool_data.get("pending_action")
+                        if isinstance(tool_data, dict)
+                        else None
+                    )
+                    if pending:
+                        answer = (
+                            f"Approval required: {tool_summary}\n\n"
+                            "Review the pending action below. No email or other external change "
+                            "has been made yet."
+                        )
+                    elif (tool_result or {}).get("status") == "failed":
+                        answer = tool_summary or (
+                            "The selected integration action could not be prepared. "
+                            "No external change was made."
+                        )
+                    else:
+                        answer = tool_summary or (
+                            "The selected integration action finished without returning "
+                            "an approval request. Verify its execution status before proceeding."
+                        )
+
+                    db.add(
+                        TicketConversationMessage(
+                            conversation_id=conversation.id,
+                            role="assistant",
+                            content=answer,
+                            citations=[],
+                        )
+                    )
+                    conversation.updated_at = datetime.now(timezone.utc)
+                    execution.status = "completed"
+                    execution.error_message = None
+                    execution.completed_at = datetime.now(timezone.utc)
+                    db.commit()
+                    logger.info(
+                        "Ticket assistant selected integration action completed: action=%s pending_approval=%s",
+                        execution.selected_action_name,
+                        bool(pending),
+                    )
+                    return {"status": "completed", "execution_id": execution_id}
 
                 system_prompt = build_ticket_chat_system_prompt(question)
                 messages = [SystemMessage(content=system_prompt)]
@@ -639,6 +770,24 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     "ticket_evidence": context.get("vector_evidence"),
                     "related_customer_tickets": history,
                     "support_policy_evidence": policy_context,
+                    "public_web_search_requested": any(
+                        term in question.casefold()
+                        for term in (
+                            "search the web",
+                            "web search",
+                            "search online",
+                            "on the internet",
+                            "latest",
+                            "current",
+                            "currently",
+                            "today",
+                            "recent",
+                            "news",
+                            "public information",
+                            "external information",
+                        )
+                    ),
+                    "selected_tool_result": tool_result,
                     "latest_operator_question": question,
                 }
                 messages.append(

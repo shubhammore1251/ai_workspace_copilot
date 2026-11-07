@@ -42,6 +42,8 @@ from app.workers.tasks import ingest_document
 from fastapi import Form, Query
 from pydantic import BaseModel, Field
 from app.models.conversation import Conversation, Message
+from app.models.ticket_intelligence import TicketConversation, TicketConversationMessage
+from app.models.support_ticket import SupportTicket
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +164,12 @@ def serialize_file_record(record: FileRecord) -> dict:
     payload["ingestion_progress"] = ingestion.get("progress", 0)
     payload["ingestion_stage"] = ingestion.get("stage", "queued")
     payload["ingestion_error"] = ingestion.get("error")
-    if record.conversation_id:
+    if record.ticket_conversation_id:
+        payload["download_url"] = (
+            f"/api/v1/files/{record.id}/download?scope=ticket&ticket_id={record.ticket_id}"
+            f"&ticket_conversation_id={record.ticket_conversation_id}"
+        )
+    elif record.conversation_id:
         payload["download_url"] = (
             f"/api/v1/files/{record.id}/download?conversation_id={record.conversation_id}"
         )
@@ -388,16 +395,23 @@ def get_owned_file(
     *,
     allow_pending_deletion: bool = False,
     workspace_scope: bool = False,
+    ticket_id: uuid.UUID | None = None,
+    ticket_conversation_id: uuid.UUID | None = None,
 ) -> FileRecord:
     """Retrieve an owned file in exactly one authorized scope."""
-    scope_filter = (
-        (
-            FileRecord.conversation_id.is_(None)
-            & (FileRecord.file_role == "workspace_document")
+    if ticket_id is not None and ticket_conversation_id is not None:
+        scope_filter = (FileRecord.ticket_id == ticket_id) & (
+            FileRecord.ticket_conversation_id == ticket_conversation_id
         )
-        if workspace_scope
-        else (FileRecord.conversation_id == conversation_id)
-    )
+    else:
+        scope_filter = (
+            (
+                FileRecord.conversation_id.is_(None)
+                & (FileRecord.file_role == "workspace_document")
+            )
+            if workspace_scope
+            else (FileRecord.conversation_id == conversation_id)
+        )
     record = db.scalar(
         select(FileRecord).where(
             FileRecord.id == file_id,
@@ -416,6 +430,32 @@ def get_owned_file(
         )
 
     return record
+
+
+def get_owned_ticket_conversation(
+    db: Session,
+    ticket_id: uuid.UUID,
+    ticket_conversation_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> TicketConversation:
+    conversation = db.scalar(
+        select(TicketConversation).where(
+            TicketConversation.id == ticket_conversation_id,
+            TicketConversation.ticket_id == ticket_id,
+            TicketConversation.user_id == user_id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(404, "Ticket conversation not found")
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id,
+            SupportTicket.user_id == user_id,
+        )
+    )
+    if ticket is None:
+        raise HTTPException(404, "Ticket not found")
+    return conversation
 
 
 def get_owned_conversation(
@@ -450,10 +490,13 @@ def upload_user_file(
     scope: str = Form("conversation"),
     conversation_id: uuid.UUID | None = Form(None),
     message_id: uuid.UUID | None = Form(None),
+    ticket_id: uuid.UUID | None = Form(None),
+    ticket_conversation_id: uuid.UUID | None = Form(None),
+    ticket_message_id: uuid.UUID | None = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if scope not in {"conversation", "workspace"}:
+    if scope not in {"conversation", "workspace", "ticket"}:
         raise HTTPException(
             status_code=422,
             detail="scope must be 'conversation' or 'workspace'",
@@ -465,7 +508,7 @@ def upload_user_file(
                 status_code=422,
                 detail="Workspace uploads must not include conversation_id or message_id",
             )
-    else:
+    elif scope == "conversation":
         if conversation_id is None:
             raise HTTPException(
                 status_code=422,
@@ -492,6 +535,34 @@ def upload_user_file(
                     status_code=404,
                     detail="Message not found in the specified conversation",
                 )
+
+    if scope == "ticket":
+        if conversation_id is not None or message_id is not None:
+            raise HTTPException(
+                422, "Ticket uploads must not include global conversation identifiers"
+            )
+        if ticket_id is None or ticket_conversation_id is None:
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        if ticket_message_id is not None:
+            message = db.scalar(
+                select(TicketConversationMessage).where(
+                    TicketConversationMessage.id == ticket_message_id,
+                    TicketConversationMessage.conversation_id == ticket_conversation_id,
+                )
+            )
+            if message is None:
+                raise HTTPException(
+                    404, "Ticket message not found in the specified conversation"
+                )
+    elif (
+        ticket_id is not None
+        or ticket_conversation_id is not None
+        or ticket_message_id is not None
+    ):
+        raise HTTPException(422, "Ticket identifiers are only valid for ticket scope")
 
     if not file.filename:
         raise HTTPException(
@@ -549,7 +620,11 @@ def upload_user_file(
 
         object_key = build_object_key(
             str(user.id),
-            str(conversation_id) if conversation_id else "workspace",
+            (
+                f"ticket-{ticket_id}/{ticket_conversation_id}"
+                if scope == "ticket"
+                else (str(conversation_id) if conversation_id else "workspace")
+            ),
             str(file_id),
             random_filename,
         )
@@ -572,6 +647,11 @@ def upload_user_file(
             user_id=user.id,
             conversation_id=conversation_id,
             message_id=message_id,
+            ticket_id=ticket_id if scope == "ticket" else None,
+            ticket_conversation_id=ticket_conversation_id
+            if scope == "ticket"
+            else None,
+            ticket_message_id=ticket_message_id if scope == "ticket" else None,
             file_role=("workspace_document" if scope == "workspace" else "upload"),
             artifact_type=(
                 "workspace_document" if scope == "workspace" else "source_data"
@@ -791,15 +871,40 @@ def ingest_url_source(
 @router.get("", response_model=list[FileMetadataResponse])
 def list_user_files(
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if scope == "workspace":
-        if conversation_id is not None:
-            raise HTTPException(422, "workspace scope must not include conversation_id")
-        scope_filter = FileRecord.conversation_id.is_(None) & (
-            FileRecord.file_role == "workspace_document"
+    if scope == "ticket":
+        if (
+            ticket_id is None
+            or ticket_conversation_id is None
+            or conversation_id is not None
+        ):
+            raise HTTPException(
+                422,
+                "ticket_id and ticket_conversation_id are required for ticket scope",
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        scope_filter = (FileRecord.ticket_id == ticket_id) & (
+            FileRecord.ticket_conversation_id == ticket_conversation_id
+        )
+    elif scope == "workspace":
+        if (
+            conversation_id is not None
+            or ticket_id is not None
+            or ticket_conversation_id is not None
+        ):
+            raise HTTPException(
+                422,
+                "workspace scope must not include conversation or ticket identifiers",
+            )
+        scope_filter = (
+            FileRecord.conversation_id.is_(None)
+            & FileRecord.ticket_conversation_id.is_(None)
+            & (FileRecord.file_role == "workspace_document")
         )
     elif scope == "conversation":
         if conversation_id is None:
@@ -809,7 +914,9 @@ def list_user_files(
         get_owned_conversation(db, conversation_id, user.id)
         scope_filter = FileRecord.conversation_id == conversation_id
     else:
-        raise HTTPException(422, "scope must be 'conversation' or 'workspace'")
+        raise HTTPException(
+            422, "scope must be 'conversation', 'workspace', or 'ticket'"
+        )
 
     statement = (
         select(FileRecord)
@@ -831,12 +938,28 @@ def list_user_files(
 def get_user_file(
     file_id: uuid.UUID,
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
-    if workspace_scope:
+    if scope == "ticket":
+        if ticket_id is None or ticket_conversation_id is None:
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            None,
+            ticket_id=ticket_id,
+            ticket_conversation_id=ticket_conversation_id,
+        )
+    elif workspace_scope:
         if conversation_id is not None:
             raise HTTPException(422, "workspace scope must not include conversation_id")
     else:
@@ -846,9 +969,10 @@ def get_user_file(
             )
         get_owned_conversation(db, conversation_id, user.id)
 
-    record = get_owned_file(
-        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
-    )
+    if scope != "ticket":
+        record = get_owned_file(
+            db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
+        )
     return serialize_file_record(record)
 
 
@@ -860,12 +984,32 @@ def get_user_file(
 def ingest_user_file(
     file_id: uuid.UUID,
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
-    if workspace_scope:
+    if scope == "ticket":
+        if (
+            ticket_id is None
+            or ticket_conversation_id is None
+            or conversation_id is not None
+        ):
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            None,
+            ticket_id=ticket_id,
+            ticket_conversation_id=ticket_conversation_id,
+        )
+    elif workspace_scope:
         if conversation_id is not None:
             raise HTTPException(422, "workspace scope must not include conversation_id")
     else:
@@ -875,9 +1019,10 @@ def ingest_user_file(
             )
         get_owned_conversation(db, conversation_id, user.id)
 
-    record = get_owned_file(
-        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
-    )
+    if scope != "ticket":
+        record = get_owned_file(
+            db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
+        )
 
     if record.extension.lower() not in SUPPORTED_INGESTION_EXTENSIONS:
         raise HTTPException(
@@ -942,6 +1087,8 @@ def ingest_user_file(
 def get_file_extraction(
     file_id: uuid.UUID,
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -949,7 +1096,21 @@ def get_file_extraction(
     """Return conversation-scoped extraction status and bounded text."""
 
     workspace_scope = scope == "workspace"
-    if workspace_scope:
+    if scope == "ticket":
+        if ticket_id is None or ticket_conversation_id is None:
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            None,
+            ticket_id=ticket_id,
+            ticket_conversation_id=ticket_conversation_id,
+        )
+    elif workspace_scope:
         if conversation_id is not None:
             raise HTTPException(422, "workspace scope must not include conversation_id")
     else:
@@ -959,9 +1120,10 @@ def get_file_extraction(
             )
         get_owned_conversation(db, conversation_id, user.id)
 
-    record = get_owned_file(
-        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
-    )
+    if scope != "ticket":
+        record = get_owned_file(
+            db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
+        )
 
     extraction = db.scalar(
         select(FileExtraction).where(
@@ -1001,12 +1163,28 @@ def get_file_extraction(
 def download_user_file(
     file_id: uuid.UUID,
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
-    if workspace_scope:
+    if scope == "ticket":
+        if ticket_id is None or ticket_conversation_id is None:
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            None,
+            ticket_id=ticket_id,
+            ticket_conversation_id=ticket_conversation_id,
+        )
+    elif workspace_scope:
         if conversation_id is not None:
             raise HTTPException(422, "workspace scope must not include conversation_id")
     else:
@@ -1016,9 +1194,10 @@ def download_user_file(
             )
         get_owned_conversation(db, conversation_id, user.id)
 
-    record = get_owned_file(
-        db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
-    )
+    if scope != "ticket":
+        record = get_owned_file(
+            db, file_id, user.id, conversation_id, workspace_scope=workspace_scope
+        )
 
     try:
         response = get_file_object(record.storage_key)
@@ -1070,13 +1249,21 @@ def download_user_file(
 def delete_user_file(
     file_id: uuid.UUID,
     conversation_id: uuid.UUID | None = Query(None),
+    ticket_id: uuid.UUID | None = Query(None),
+    ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     # Validate conversation ownership first.
     workspace_scope = scope == "workspace"
-    if workspace_scope:
+    if scope == "ticket":
+        if ticket_id is None or ticket_conversation_id is None:
+            raise HTTPException(
+                422, "ticket_id and ticket_conversation_id are required"
+            )
+        get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+    elif workspace_scope:
         if conversation_id is not None:
             raise HTTPException(422, "workspace scope must not include conversation_id")
     else:
@@ -1087,14 +1274,25 @@ def delete_user_file(
         get_owned_conversation(db, conversation_id, user.id)
 
     # Allow retries for files already marked pending.
-    record = get_owned_file(
-        db,
-        file_id,
-        user.id,
-        conversation_id,
-        allow_pending_deletion=True,
-        workspace_scope=workspace_scope,
-    )
+    if scope == "ticket":
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            None,
+            allow_pending_deletion=True,
+            ticket_id=ticket_id,
+            ticket_conversation_id=ticket_conversation_id,
+        )
+    else:
+        record = get_owned_file(
+            db,
+            file_id,
+            user.id,
+            conversation_id,
+            allow_pending_deletion=True,
+            workspace_scope=workspace_scope,
+        )
 
     file_id_value = record.id
     object_key = record.storage_key

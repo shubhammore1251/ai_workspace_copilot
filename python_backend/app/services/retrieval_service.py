@@ -23,21 +23,29 @@ def _hit_diagnostics(hits: list[RetrievalHit], *, limit: int = 32) -> list[dict]
     items = []
     for position, hit in enumerate(hits[:limit], start=1):
         metadata = hit.document.metadata or {}
-        identity = "|".join((
-            str(metadata.get("file_id", "")),
-            str(metadata.get("chunk_index", "")),
-            hit.document.page_content or "",
-        ))
-        items.append({
-            "candidate_id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16],
-            "file_id": str(metadata.get("file_id", "")),
-            "chunk_index": metadata.get("chunk_index"),
-            "rank": hit.rank or position,
-            "score": round(float(hit.score), 8),
-            "method": hit.source_method,
-            "sources": list((hit.debug or {}).get("sources", [])),
-            "rerank_score_components": (hit.debug or {}).get("rerank_score_components"),
-        })
+        identity = "|".join(
+            (
+                str(metadata.get("file_id", "")),
+                str(metadata.get("chunk_index", "")),
+                hit.document.page_content or "",
+            )
+        )
+        items.append(
+            {
+                "candidate_id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[
+                    :16
+                ],
+                "file_id": str(metadata.get("file_id", "")),
+                "chunk_index": metadata.get("chunk_index"),
+                "rank": hit.rank or position,
+                "score": round(float(hit.score), 8),
+                "method": hit.source_method,
+                "sources": list((hit.debug or {}).get("sources", [])),
+                "rerank_score_components": (hit.debug or {}).get(
+                    "rerank_score_components"
+                ),
+            }
+        )
     return items
 
 
@@ -57,15 +65,21 @@ def eligible_file_ids(
     if scope == "workspace":
         statement = statement.where(
             FileRecord.conversation_id.is_(None),
+            FileRecord.ticket_conversation_id.is_(None),
             FileRecord.file_role == "workspace_document",
         )
     elif scope == "conversation":
-        statement = statement.where(FileRecord.conversation_id == conversation_id)
+        statement = statement.where(
+            (FileRecord.conversation_id == conversation_id)
+            | (FileRecord.ticket_conversation_id == conversation_id)
+        )
     elif scope == "both":
         statement = statement.where(
             (FileRecord.conversation_id == conversation_id)
+            | (FileRecord.ticket_conversation_id == conversation_id)
             | (
                 FileRecord.conversation_id.is_(None)
+                & FileRecord.ticket_conversation_id.is_(None)
                 & (FileRecord.file_role == "workspace_document")
             )
         )
@@ -102,7 +116,10 @@ def retrieve(
         statement = select(FileRecord.id).where(
             FileRecord.id.in_(requested_attachment_ids),
             FileRecord.user_id == user_id,
-            FileRecord.conversation_id == conversation_id,
+            (
+                (FileRecord.conversation_id == conversation_id)
+                | (FileRecord.ticket_conversation_id == conversation_id)
+            ),
             FileRecord.ingestion_status == "completed",
             FileRecord.deletion_status == "active",
         )
@@ -115,17 +132,31 @@ def retrieve(
                 "sources": [],
                 "retrieval": ["vector", "bm25", "rrf", "reranking"],
                 "retrieval_scope": "attachment",
-                "workspace_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="workspace")),
-                "conversation_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="conversation")),
+                "workspace_file_count": len(
+                    eligible_file_ids(db, user_id, conversation_id, scope="workspace")
+                ),
+                "conversation_file_count": len(
+                    eligible_file_ids(
+                        db, user_id, conversation_id, scope="conversation"
+                    )
+                ),
                 "attachment_file_ids": sorted(requested_attachment_ids),
                 "retrieval_diagnostics": {"attachment": {"eligible_file_count": 0}},
                 "attachment_error": "The attached document is not indexed or is no longer available.",
             }
 
-        summary_request = any(term in query.lower() for term in (
-            "what is this document", "what does this document", "summarize", "summarise",
-            "what is this file", "explain this document", "tell me about this document",
-        ))
+        summary_request = any(
+            term in query.lower()
+            for term in (
+                "what is this document",
+                "what does this document",
+                "summarize",
+                "summarise",
+                "what is this file",
+                "explain this document",
+                "tell me about this document",
+            )
+        )
         if summary_request:
             # A document-summary request needs broad coverage of the selected
             # attachment, not only the top few semantically similar chunks.
@@ -139,14 +170,26 @@ def retrieve(
         else:
             store = get_vector_store()
             vector_hits = retrieve_vector(
-                store, query, str(user_id), str(conversation_id), eligible_attachments, k=candidate_k
+                store,
+                query,
+                str(user_id),
+                str(conversation_id),
+                eligible_attachments,
+                k=candidate_k,
             )
             bm25_hits = retrieve_bm25(
-                store, query, str(user_id), str(conversation_id), eligible_attachments, k=candidate_k
+                store,
+                query,
+                str(user_id),
+                str(conversation_id),
+                eligible_attachments,
+                k=candidate_k,
             )
             hybrid_hits = retrieve_hybrid(vector_hits, bm25_hits, limit=candidate_k)
             ranked_hits = rerank_hits(query, hybrid_hits, limit=result_k)
-        assembled = assemble_context(ranked_hits, max_chars=max_context_chars * (2 if summary_request else 1))
+        assembled = assemble_context(
+            ranked_hits, max_chars=max_context_chars * (2 if summary_request else 1)
+        )
         return {
             "query": query,
             "results": [
@@ -163,8 +206,12 @@ def retrieve(
             "sources": assembled["sources"],
             "retrieval": ["vector", "bm25", "rrf", "reranking"],
             "retrieval_scope": "attachment",
-            "workspace_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="workspace")),
-            "conversation_file_count": len(eligible_file_ids(db, user_id, conversation_id, scope="conversation")),
+            "workspace_file_count": len(
+                eligible_file_ids(db, user_id, conversation_id, scope="workspace")
+            ),
+            "conversation_file_count": len(
+                eligible_file_ids(db, user_id, conversation_id, scope="conversation")
+            ),
             "attachment_file_ids": eligible_attachments,
             "summary_mode": summary_request,
             "retrieval_diagnostics": {
@@ -202,9 +249,7 @@ def retrieve(
     # Resolve workspace eligibility once and reuse it for summary and semantic
     # retrieval. This avoids duplicate database queries and keeps the normal
     # retrieval path's eligibility checks deterministic.
-    workspace_files = eligible_file_ids(
-        db, user_id, conversation_id, scope="workspace"
-    )
+    workspace_files = eligible_file_ids(db, user_id, conversation_id, scope="workspace")
 
     def search_scope(scope: str, scoped_conversation_id: str) -> tuple[list, list[str]]:
         files = (
@@ -213,7 +258,12 @@ def retrieve(
             else eligible_file_ids(db, user_id, conversation_id, scope=scope)
         )
         if not files:
-            search_diagnostics[scope] = {"eligible_file_count": 0, "vector_hit_count": 0, "bm25_hit_count": 0, "hybrid_hit_count": 0}
+            search_diagnostics[scope] = {
+                "eligible_file_count": 0,
+                "vector_hit_count": 0,
+                "bm25_hit_count": 0,
+                "hybrid_hit_count": 0,
+            }
             return [], files
         if store_holder["store"] is None:
             store_holder["store"] = get_vector_store()
@@ -316,15 +366,17 @@ def retrieve(
                 "retrieval": ["indexed_document_chunks"],
                 "retrieval_scope": "workspace",
                 "workspace_file_count": len(workspace_files),
-                "conversation_file_count": len(eligible_file_ids(
-                    db, user_id, conversation_id, scope="conversation"
-                )),
+                "conversation_file_count": len(
+                    eligible_file_ids(
+                        db, user_id, conversation_id, scope="conversation"
+                    )
+                ),
                 "summary_mode": True,
                 "summary_chunk_count": len(summary_hits),
                 "summary_index_source": summary_index_source,
-                "summary_file_count": len({
-                    str(hit.document.metadata.get("file_id")) for hit in summary_hits
-                }),
+                "summary_file_count": len(
+                    {str(hit.document.metadata.get("file_id")) for hit in summary_hits}
+                ),
                 "retrieval_diagnostics": {
                     "workspace": {
                         "eligible_file_count": len(workspace_files),
@@ -386,6 +438,7 @@ def retrieve(
         "retrieval_diagnostics": search_diagnostics,
     }
 
+
 def retrieve_workspace(
     db: Session,
     user_id: uuid.UUID,
@@ -401,9 +454,7 @@ def retrieve_workspace(
     if candidate_k < 1 or result_k < 1:
         raise ValueError("Retrieval limits must be positive")
 
-    file_ids = eligible_file_ids(
-        db, user_id, uuid.UUID(int=0), scope="workspace"
-    )
+    file_ids = eligible_file_ids(db, user_id, uuid.UUID(int=0), scope="workspace")
     if not file_ids:
         return {
             "query": query,
@@ -460,7 +511,7 @@ def retrieve_workspace(
                 "bm25_hit_count": len(bm25_hits),
                 "hybrid_hit_count": len(hybrid_hits),
                 "reranked_hit_count": len(ranked_hits),
-                    "vector_candidates": _hit_diagnostics(vector_hits),
+                "vector_candidates": _hit_diagnostics(vector_hits),
                 "bm25_candidates": _hit_diagnostics(bm25_hits),
                 "hybrid_candidates": _hit_diagnostics(hybrid_hits),
                 "reranked_candidates": _hit_diagnostics(ranked_hits),

@@ -566,6 +566,9 @@ def send_ticket_response(
 class TicketChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     conversation_id: uuid.UUID | None = None
+    attachment_file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    selected_connection_id: uuid.UUID | None = None
+    selected_action_name: str | None = Field(default=None, max_length=160)
 
 
 @router.get("/{ticket_id}/intelligence")
@@ -609,6 +612,33 @@ def get_ticket_intelligence(ticket_id: uuid.UUID, db: DbSession, user: CurrentUs
     }
 
 
+@router.post("/{ticket_id}/conversations", dependencies=[Depends(require_csrf)])
+def create_ticket_conversation(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id,
+            SupportTicket.user_id == user.id,
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    conversation = TicketConversation(
+        ticket_id=ticket.id,
+        user_id=user.id,
+        title="Ticket investigation",
+    )
+    db.add(conversation)
+    db.commit()
+    db.refresh(conversation)
+    return {
+        "id": str(conversation.id),
+        "ticket_id": str(ticket.id),
+        "title": conversation.title,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+    }
+
+
 @router.post("/{ticket_id}/chat", dependencies=[Depends(require_csrf)])
 def chat_with_ticket(
     ticket_id: uuid.UUID, payload: TicketChatRequest, db: DbSession, user: CurrentUser
@@ -626,6 +656,25 @@ def chat_with_ticket(
         raise HTTPException(status_code=404, detail="Ticket not found.")
     if not settings.openai_api_key.strip():
         raise HTTPException(status_code=503, detail="AI service is not configured.")
+    if bool(payload.selected_connection_id) != bool(payload.selected_action_name):
+        raise HTTPException(
+            422, "A connected tool and action must be selected together."
+        )
+    selected_connection = None
+    if payload.selected_connection_id:
+        from app.models.connector_connection import ConnectorConnection
+
+        selected_connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == payload.selected_connection_id,
+                ConnectorConnection.user_id == user.id,
+                ConnectorConnection.purpose == "general",
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id.is_not(None),
+            )
+        )
+        if selected_connection is None:
+            raise HTTPException(404, "Selected connected tool is unavailable.")
 
     conversation = None
     if payload.conversation_id:
@@ -647,17 +696,53 @@ def chat_with_ticket(
         db.add(conversation)
         db.flush()
 
+    tool_selection = None
+    if payload.selected_connection_id and payload.selected_action_name:
+        tool_selection = {
+            "connection_id": str(payload.selected_connection_id),
+            "provider": selected_connection.provider,
+            "action_name": payload.selected_action_name,
+        }
+
     user_message = TicketConversationMessage(
-        conversation_id=conversation.id, role="user", content=payload.message
+        conversation_id=conversation.id,
+        role="user",
+        content=payload.message,
+        tool_selection=tool_selection,
     )
     db.add(user_message)
     db.flush()
+
+    attachment_ids = list(dict.fromkeys(payload.attachment_file_ids))
+    if attachment_ids:
+        from app.models.file_record import FileRecord
+
+        attached_files = db.scalars(
+            select(FileRecord).where(
+                FileRecord.id.in_(attachment_ids),
+                FileRecord.user_id == user.id,
+                FileRecord.ticket_id == ticket.id,
+                FileRecord.ticket_conversation_id == conversation.id,
+                FileRecord.deletion_status == "active",
+            )
+        ).all()
+        if len(attached_files) != len(attachment_ids):
+            db.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail="One or more attachments are unavailable for this ticket conversation.",
+            )
+        for attached_file in attached_files:
+            attached_file.ticket_message_id = user_message.id
 
     execution = TicketChatExecution(
         ticket_id=ticket.id,
         conversation_id=conversation.id,
         user_id=user.id,
         user_message_id=user_message.id,
+        attachment_file_ids=[str(file_id) for file_id in attachment_ids],
+        selected_connection_id=payload.selected_connection_id,
+        selected_action_name=payload.selected_action_name,
         status="queued",
     )
     db.add(execution)
@@ -699,6 +784,7 @@ def chat_with_ticket(
             "role": "user",
             "content": user_message.content,
             "citations": [],
+            "tool_selection": user_message.tool_selection,
             "created_at": user_message.created_at,
         },
     }
@@ -732,12 +818,38 @@ def get_ticket_chat_execution(
     if execution is None:
         raise HTTPException(status_code=404, detail="Ticket chat execution not found.")
 
+    from app.models.pending_action import PendingAction
+
+    action = db.scalar(
+        select(PendingAction)
+        .where(
+            PendingAction.ticket_conversation_id == execution.conversation_id,
+            PendingAction.ticket_origin_message_id == execution.user_message_id,
+            PendingAction.user_id == user.id,
+        )
+        .order_by(PendingAction.requested_at.desc())
+        .limit(1)
+    )
+    pending_action = None
+    if action is not None:
+        pending_action = {
+            "id": str(action.id),
+            "provider": action.provider,
+            "tool_name": action.tool_name,
+            "operation_type": action.operation_type,
+            "summary": action.summary,
+            "arguments": action.arguments,
+            "status": action.status,
+            "requested_at": action.requested_at,
+            "expires_at": action.expires_at,
+        }
     return {
         "id": str(execution.id),
         "execution_id": str(execution.id),
         "conversation_id": str(execution.conversation_id),
         "status": execution.status,
         "error": execution.error_message,
+        "pending_action": pending_action,
         "created_at": execution.created_at,
         "started_at": execution.started_at,
         "completed_at": execution.completed_at,
@@ -910,6 +1022,7 @@ def get_ticket_conversation(
                 "role": item.role,
                 "content": item.content,
                 "citations": item.citations,
+                "tool_selection": item.tool_selection,
                 "created_at": item.created_at,
             }
             for item in messages

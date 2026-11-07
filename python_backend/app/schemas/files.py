@@ -9,6 +9,9 @@ class FileMetadataResponse(BaseModel):
 
     id: uuid.UUID
     conversation_id: uuid.UUID | None = None
+    ticket_id: uuid.UUID | None = None
+    ticket_conversation_id: uuid.UUID | None = None
+    ticket_message_id: uuid.UUID | None = None
     original_filename: str
     extension: str
     content_type: str

@@ -406,6 +406,8 @@ def run_tools_actions_agent(
     conversation_id=None,
     selected_connection_id: uuid.UUID | None = None,
     selected_action_name: str | None = None,
+    ticket_conversation_id: uuid.UUID | None = None,
+    ticket_origin_message_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Run the explicitly selected Composio action; LLM only prepares arguments."""
     # Connection status is an internal registry read, not a Composio action.
@@ -465,7 +467,11 @@ def run_tools_actions_agent(
         selected_access = classify_tool_name(
             selected_action_name, selected_connection.provider
         )
-        if selected_access not in {"read", "write"} or catalog_action(selected_action_name, selected_connection.provider) is None:
+        if (
+            selected_access not in {"read", "write"}
+            or catalog_action(selected_action_name, selected_connection.provider)
+            is None
+        ):
             return _failed(
                 "This operation is unsupported or restricted.",
                 "selected_action_not_allowed",
@@ -781,7 +787,15 @@ def run_tools_actions_agent(
                 details={"tool_name": tool_name},
             )
 
-        if access == "write" and not _explicit_write_authorized(
+        # An explicitly selected action in the Ticket Assistant UI is direct
+        # operator intent to prepare that exact action. The action is still
+        # persisted as pending approval below; selection never executes a write.
+        selected_action_authorized = bool(
+            selected_connection is not None
+            and selected_action_name
+            and tool_name.casefold() == selected_action_name.casefold()
+        )
+        if access == "write" and not selected_action_authorized and not _explicit_write_authorized(
             query,
             tool_name,
         ):
@@ -826,6 +840,8 @@ def run_tools_actions_agent(
                     db,
                     user_id=user_id,
                     conversation_id=conversation_id,
+                    ticket_conversation_id=ticket_conversation_id,
+                    ticket_origin_message_id=ticket_origin_message_id,
                     connection_id=uuid.UUID(str(raw_connection_id)),
                     provider=provider,
                     tool_name=tool_name,

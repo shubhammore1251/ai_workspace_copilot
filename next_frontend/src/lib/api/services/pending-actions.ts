@@ -6,6 +6,7 @@ export interface PendingAction {
   id: string;
   conversation_id: string | null;
   origin_message_id?: string | null;
+  ticket_origin_message_id?: string | null;
   provider: string;
   tool_name: string;
   operation_type: string;
@@ -35,8 +36,13 @@ export interface PendingActionDecision {
 }
 
 export const pendingActionsApi = {
-  list: (params: { status?: string; limit?: number } = {}) =>
-    apiGet<PendingAction[]>(API_URLS.pendingActions.list, { params }),
+  list: (
+    params: {
+      status?: string;
+      limit?: number;
+      ticket_conversation_id?: string;
+    } = {},
+  ) => apiGet<PendingAction[]>(API_URLS.pendingActions.list, { params }),
   approve: (actionId: string) =>
     apiPost<PendingActionDecision>(API_URLS.pendingActions.approve(actionId)),
   deny: (actionId: string) =>

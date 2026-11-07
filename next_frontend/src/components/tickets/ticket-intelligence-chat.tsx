@@ -8,9 +8,11 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+
 import {
   Bot,
   Check,
+  Paperclip,
   Clock3,
   Copy,
   Loader2,
@@ -21,9 +23,37 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+
 import { toast } from "sonner";
+
+import { filesApi, type KnowledgeFile } from "@/lib/api/services/files";
+
+import {
+  connectorsApi,
+  type ConnectorConnection,
+} from "@/lib/api/services/connectors";
+
+import {
+  automationRulesApi,
+  type AutomationAction,
+} from "@/lib/api/services/automations";
+
+import {
+  pendingActionsApi,
+  type PendingAction,
+} from "@/lib/api/services/pending-actions";
+
 import { Button } from "@/components/ui/button";
+
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
 import {
   ticketsApi,
   type TicketChatCitation,
@@ -32,16 +62,58 @@ import {
 } from "@/lib/api/services/tickets";
 
 type Props = { ticketId: string };
+
 type DisplayMessage = TicketConversationMessage & { localStatus?: "failed" };
+
 type ConfirmationAction =
   | { type: "delete"; conversationId: string }
   | { type: "clear"; conversationId: string }
   | null;
+
 type MessageContextMenu = { x: number; y: number; content: string } | null;
 
 function citationTitle(citation: TicketChatCitation) {
   if (citation.url) return citation.title || "Open supporting source";
+
   return "Support knowledge";
+}
+
+function connectorToolLabel(connection: ConnectorConnection): string {
+  const provider = String(connection.provider || "").trim();
+
+  if (provider) {
+    const normalized = provider
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[._-]+/g, " ")
+      .trim();
+
+    const knownNames: Record<string, string> = {
+      gmail: "Gmail",
+      "google drive": "Google Drive",
+      "google sheets": "Google Sheets",
+      "google calendar": "Google Calendar",
+      slack: "Slack",
+      "microsoft teams": "Microsoft Teams",
+      outlook: "Outlook",
+      jira: "Jira",
+      trello: "Trello",
+      notion: "Notion",
+      hubspot: "HubSpot",
+      zendesk: "Zendesk",
+    };
+
+    return (
+      knownNames[normalized.toLowerCase()] ??
+      normalized.replace(/\b\w/g, (character) => character.toUpperCase())
+    );
+  }
+
+  const displayName = String(connection.display_name || "").trim();
+  if (displayName && !/^primary connection$/i.test(displayName)) {
+    return displayName;
+  }
+
+  return "Connected tool";
 }
 
 function normalizeConversations(
@@ -56,34 +128,82 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   const [conversations, setConversations] = useState<
     TicketConversationSummary[]
   >([]);
+
   const [activeConversationId, setActiveConversationId] = useState<
     string | null
   >(null);
+
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
+
   const [draft, setDraft] = useState("");
+
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+
+  const [connectedTools, setConnectedTools] = useState<ConnectorConnection[]>(
+    [],
+  );
+
+  const [selectedToolId, setSelectedToolId] = useState("");
+
+  const [availableActions, setAvailableActions] = useState<AutomationAction[]>(
+    [],
+  );
+
+  const [selectedActionName, setSelectedActionName] = useState("");
+
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
+
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [loading, setLoading] = useState(true);
+
   const [loadingHistory, setLoadingHistory] = useState(false);
+
   const [sending, setSending] = useState(false);
+
   const [editingConversationId, setEditingConversationId] = useState<
     string | null
   >(null);
+
   const [editingTitle, setEditingTitle] = useState("");
+
   const [savingTitle, setSavingTitle] = useState(false);
+
   const [confirmation, setConfirmation] = useState<ConfirmationAction>(null);
+
   const [confirming, setConfirming] = useState(false);
+
   const [messageContextMenu, setMessageContextMenu] =
     useState<MessageContextMenu>(null);
+
   const messageScrollRef = useRef<HTMLDivElement>(null);
+
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const openConversation = useCallback(
     async (id: string) => {
       setLoadingHistory(true);
+
       setMessageContextMenu(null);
+
       try {
         const result = await ticketsApi.conversation(ticketId, id);
+
         setActiveConversationId(result.id);
+
         setMessages(Array.isArray(result.messages) ? result.messages : []);
+
+        const actions = await pendingActionsApi.list({
+          status: "all",
+
+          limit: 50,
+
+          ticket_conversation_id: result.id,
+        });
+
+        setPendingActions(actions);
       } catch (error) {
         toast.error(
           error instanceof Error
@@ -94,19 +214,27 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         setLoadingHistory(false);
       }
     },
+
     [ticketId],
   );
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
+
     try {
       const result = await ticketsApi.conversations(ticketId);
+
       const items = normalizeConversations(result);
+
       setConversations(items);
+
       if (items.length > 0) await openConversation(items[0].id);
       else {
         setActiveConversationId(null);
+
         setMessages([]);
+
+        setPendingActions([]);
       }
     } catch (error) {
       toast.error(
@@ -124,7 +252,75 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   }, [loadHistory]);
 
   useEffect(() => {
+    let active = true;
+
+    connectorsApi
+
+      .connections()
+
+      .then(async ({ connections }) => {
+        const general = (connections ?? []).filter(
+          (item) => item.purpose === "general",
+        );
+
+        const verified = await Promise.all(
+          general.map(async (item) => {
+            try {
+              return await connectorsApi.connectionStatus(item.id);
+            } catch {
+              return null;
+            }
+          }),
+        );
+
+        if (active)
+          setConnectedTools(
+            verified.filter((item): item is ConnectorConnection =>
+              Boolean(item && item.status === "connected"),
+            ),
+          );
+      })
+
+      .catch(() => {
+        if (active) setConnectedTools([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const selected = connectedTools.find((item) => item.id === selectedToolId);
+
+    setAvailableActions([]);
+
+    setSelectedActionName("");
+
+    if (!selected) return;
+
+    automationRulesApi
+
+      .actions(selected.id)
+
+      .then((result) => {
+        if (active) setAvailableActions(result.actions);
+      })
+
+      .catch(() => {
+        if (active) setAvailableActions([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [connectedTools, selectedToolId]);
+
+  useEffect(() => {
     const el = messageScrollRef.current;
+
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, sending]);
 
@@ -134,52 +330,74 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   useEffect(() => {
     if (!messageContextMenu) return;
+
     const close = () => setMessageContextMenu(null);
+
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") close();
     };
+
     document.addEventListener("click", close);
+
     document.addEventListener("scroll", close, true);
+
     document.addEventListener("keydown", onKeyDown);
+
     return () => {
       document.removeEventListener("click", close);
+
       document.removeEventListener("scroll", close, true);
+
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [messageContextMenu]);
 
   const newConversation = () => {
     setActiveConversationId(null);
+
     setMessages([]);
+
+    setPendingActions([]);
+
     setDraft("");
+
     setEditingConversationId(null);
   };
 
   const beginRename = (conversation: TicketConversationSummary) => {
     setEditingConversationId(conversation.id);
+
     setEditingTitle(conversation.title || "Ticket investigation");
   };
 
   const cancelRename = () => {
     setEditingConversationId(null);
+
     setEditingTitle("");
   };
 
   const saveRename = async (conversationId: string) => {
     const title = editingTitle.trim();
+
     if (!title) {
       toast.error("Conversation title cannot be empty.");
+
       return;
     }
+
     setSavingTitle(true);
+
     try {
       await ticketsApi.renameConversation(ticketId, conversationId, title);
+
       setConversations((current) =>
         current.map((item) =>
           item.id === conversationId ? { ...item, title } : item,
         ),
       );
+
       cancelRename();
+
       toast.success("Conversation renamed.");
     } catch (error) {
       toast.error(
@@ -194,43 +412,62 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   const handleRenameKeyDown = (
     event: KeyboardEvent<HTMLInputElement>,
+
     conversationId: string,
   ) => {
     if (event.key === "Enter") {
       event.preventDefault();
+
       void saveRename(conversationId);
     } else if (event.key === "Escape") {
       event.preventDefault();
+
       cancelRename();
     }
   };
 
   const runConfirmation = async () => {
     if (!confirmation) return;
+
     setConfirming(true);
+
     try {
       if (confirmation.type === "delete") {
         await ticketsApi.deleteConversation(
           ticketId,
+
           confirmation.conversationId,
         );
+
         if (activeConversationId === confirmation.conversationId) {
           setActiveConversationId(null);
+
           setMessages([]);
+
+          setPendingActions([]);
         }
+
         setConversations((current) =>
           current.filter((item) => item.id !== confirmation.conversationId),
         );
+
         toast.success("Conversation deleted.");
       } else {
         await ticketsApi.clearConversation(
           ticketId,
+
           confirmation.conversationId,
         );
-        if (activeConversationId === confirmation.conversationId)
+
+        if (activeConversationId === confirmation.conversationId) {
           setMessages([]);
+
+          setPendingActions([]);
+        }
+
         toast.success("Conversation messages cleared.");
       }
+
       setConfirmation(null);
     } catch (error) {
       toast.error(
@@ -245,58 +482,178 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     const content = draft.trim();
-    if (!content || sending) return;
+
+    if ((!content && selectedFiles.length === 0) || sending) return;
+
+    if (selectedToolId && !selectedActionName) {
+      toast.error("Select an action for the connected tool.");
+
+      return;
+    }
 
     const optimisticId = `optimistic-${Date.now()}`;
+
     const timestamp = new Date().toISOString();
+
     setMessages((current) => [
       ...current,
+
       {
         id: optimisticId,
+
         role: "user",
+
         content,
+
         citations: [],
+
         created_at: timestamp,
       },
     ]);
+
     setDraft("");
+
     setSending(true);
 
     try {
+      let conversationId = activeConversationId;
+
+      if (!conversationId) {
+        const created = await ticketsApi.createConversation(ticketId);
+
+        conversationId = created.id;
+
+        setActiveConversationId(conversationId);
+      }
+
+      const uploadedFiles: KnowledgeFile[] = [];
+
+      for (const file of selectedFiles) {
+        const form = new FormData();
+
+        form.append("file", file);
+
+        form.append("scope", "ticket");
+
+        form.append("ticket_id", ticketId);
+
+        form.append("ticket_conversation_id", conversationId);
+
+        const uploaded = await filesApi.upload(form);
+
+        uploadedFiles.push(uploaded);
+
+        await filesApi.ingest(uploaded.id, {
+          scope: "ticket",
+
+          ticket_id: ticketId,
+
+          ticket_conversation_id: conversationId,
+        });
+
+        let ingestion = uploaded.ingestion_status;
+
+        for (
+          let attempt = 0;
+          attempt < 180 && ingestion !== "completed" && ingestion !== "failed";
+          attempt++
+        ) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+
+          const current = await filesApi.detail(uploaded.id, {
+            scope: "ticket",
+
+            ticket_id: ticketId,
+
+            ticket_conversation_id: conversationId,
+          });
+
+          ingestion = current.ingestion_status;
+        }
+
+        if (ingestion !== "completed") {
+          throw new Error(
+            `Could not index ${uploaded.original_filename}. Check the file status and retry.`,
+          );
+        }
+      }
+
       const queued = await ticketsApi.chat(
         ticketId,
-        content,
-        activeConversationId,
+
+        content ||
+          "Analyze the attached file and explain its relevance to this ticket.",
+
+        conversationId,
+
+        uploadedFiles.map((file) => file.id),
+
+        selectedToolId || null,
+
+        selectedActionName || null,
       );
+
+      setSelectedFiles([]);
+
+      if (fileInputRef.current) fileInputRef.current.value = "";
+
       setActiveConversationId(queued.conversation_id);
+
       const history = await ticketsApi.conversations(ticketId);
+
       setConversations(normalizeConversations(history));
+
       let state: "queued" | "running" | "completed" | "failed" =
         queued.status as "queued" | "running" | "completed" | "failed";
+
+      let pendingAction: PendingAction | null = null;
+
       for (
         let attempt = 0;
         attempt < 180 && state !== "completed" && state !== "failed";
         attempt++
       ) {
         await new Promise((resolve) => window.setTimeout(resolve, 1500));
+
         const status = await ticketsApi.chatExecution(
           ticketId,
+
           queued.execution_id,
         );
+
         state = status.status;
+
+        if (status.pending_action) {
+          pendingAction = status.pending_action as PendingAction;
+        }
       }
+
+      if (pendingAction) {
+        setPendingActions((current) => [
+          pendingAction!,
+
+          ...current.filter((item) => item.id !== pendingAction!.id),
+        ]);
+      }
+
       if (state !== "completed") {
         throw new Error(
           "Ticket assistant generation failed or timed out. Your message is saved; you can retry.",
         );
       }
+
       const conversation = await ticketsApi.conversation(
         ticketId,
+
         queued.conversation_id,
       );
+
       setMessages(conversation.messages || []);
+
       const updatedHistory = await ticketsApi.conversations(ticketId);
+
       setConversations(normalizeConversations(updatedHistory));
     } catch (error) {
       setMessages((current) =>
@@ -306,7 +663,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             : message,
         ),
       );
+
       setDraft(content);
+
       toast.error(
         error instanceof Error ? error.message : "Unable to send message.",
       );
@@ -317,8 +676,10 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   const copyMessage = async () => {
     if (!messageContextMenu) return;
+
     try {
       await navigator.clipboard.writeText(messageContextMenu.content);
+
       toast.success("Message copied.");
     } catch {
       toast.error("Unable to copy message. Check clipboard permissions.");
@@ -333,10 +694,12 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         <div className="flex items-center justify-between gap-2 px-1 py-1">
           <div>
             <h2 className="text-sm font-semibold">Conversations</h2>
+
             <p className="text-xs text-muted-foreground">
               For this ticket only
             </p>
           </div>
+
           <Button
             size="icon"
             variant="outline"
@@ -346,6 +709,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             <MessageSquarePlus className="h-4 w-4" />
           </Button>
         </div>
+
         <div className="mt-3 space-y-1">
           {loading ? (
             <p className="px-2 py-3 text-xs text-muted-foreground">
@@ -358,7 +722,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
           ) : (
             conversations.map((conversation) => {
               const active = activeConversationId === conversation.id;
+
               const editing = editingConversationId === conversation.id;
+
               return (
                 <div
                   key={conversation.id}
@@ -385,12 +751,15 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                       <span className="block truncate text-sm font-medium">
                         {conversation.title || "Ticket investigation"}
                       </span>
+
                       <span className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
                         <Clock3 className="h-3 w-3" />
+
                         {new Date(conversation.updated_at).toLocaleDateString()}
                       </span>
                     </button>
                   )}
+
                   <div className="flex shrink-0 items-center gap-0.5">
                     {editing ? (
                       <>
@@ -408,6 +777,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                             <Check className="h-3.5 w-3.5" />
                           )}
                         </Button>
+
                         <Button
                           size="icon"
                           variant="ghost"
@@ -430,6 +800,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
+
                         <Button
                           size="icon"
                           variant="ghost"
@@ -438,6 +809,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                           onClick={() =>
                             setConfirmation({
                               type: "delete",
+
                               conversationId: conversation.id,
                             })
                           }
@@ -459,13 +831,16 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
           <div className="rounded-lg bg-primary/10 p-2">
             <Bot className="h-4 w-4 text-primary" />
           </div>
+
           <div>
             <h2 className="text-sm font-semibold">Ticket Assistant</h2>
+
             <p className="text-xs text-muted-foreground">
               Investigates this ticket using its details and relevant support
               knowledge.
             </p>
           </div>
+
           <div className="ml-auto flex items-center gap-1">
             {activeConversationId && (
               <>
@@ -475,12 +850,14 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                   onClick={() =>
                     setConfirmation({
                       type: "clear",
+
                       conversationId: activeConversationId,
                     })
                   }
                 >
                   Clear
                 </Button>
+
                 <Button
                   size="sm"
                   variant="outline"
@@ -488,24 +865,36 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                     const title =
                       conversations.find((c) => c.id === activeConversationId)
                         ?.title || "Ticket conversation";
+
                     const escapeHtml = (value: string) =>
                       value.replace(
                         /[&<>"']/g,
+
                         (character) =>
                           ({
                             "&": "&amp;",
+
                             "<": "&lt;",
+
                             ">": "&gt;",
+
                             '"': "&quot;",
+
                             "'": "&#39;",
                           })[character]!,
                       );
+
                     const html = `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font:14px Arial;padding:32px;color:#111}h1{font-size:22px}.user{font-weight:bold;margin-top:20px}.assistant{margin:8px 0 20px;white-space:pre-wrap;line-height:1.6}</style></head><body><h1>${escapeHtml(title)}</h1>${messages.map((message) => `<p class="user">${message.role === "user" ? "You" : "Assistant"}</p><div class="assistant">${escapeHtml(message.content)}</div>`).join("")}</body></html>`;
+
                     const printWindow = window.open("", "_blank");
+
                     if (printWindow) {
                       printWindow.document.write(html);
+
                       printWindow.document.close();
+
                       printWindow.focus();
+
                       printWindow.print();
                     } else
                       toast.error("Allow pop-ups to export this conversation.");
@@ -515,6 +904,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 </Button>
               </>
             )}
+
             {loadingHistory && (
               <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
             )}
@@ -530,19 +920,26 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               <div className="rounded-2xl bg-primary/10 p-3">
                 <Sparkles className="h-5 w-5 text-primary" />
               </div>
+
               <h3 className="mt-4 text-sm font-semibold">
                 What would you like to investigate?
               </h3>
+
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 Ask about the complaint, ticket history, triage decision,
                 applicable support policy, or how to respond to the customer.
               </p>
+
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {[
                   "Summarize the customer's issue",
+
                   "Why was this ticket routed to this team?",
+
                   "What support policy applies?",
+
                   "What follow-up questions should I ask the customer?",
+
                   "What should I tell the internal team to move this forward?",
                 ].map((question) => (
                   <button
@@ -557,6 +954,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               </div>
             </div>
           )}
+
           {messages.map((message) => (
             <div
               key={message.id}
@@ -565,9 +963,12 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               <div
                 onContextMenu={(event) => {
                   event.preventDefault();
+
                   setMessageContextMenu({
                     x: Math.min(event.clientX, window.innerWidth - 180),
+
                     y: Math.min(event.clientY, window.innerHeight - 70),
+
                     content: message.content,
                   });
                 }}
@@ -576,16 +977,25 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 <p className="whitespace-pre-wrap text-sm leading-6">
                   {message.content}
                 </p>
+                {message.role === "user" && message.tool_selection && (
+                  <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] text-primary-foreground/80">
+                    Tool: {message.tool_selection.provider || "Connected tool"}{" "}
+                    · {message.tool_selection.action_name}
+                  </div>
+                )}
+
                 {message.localStatus === "failed" && (
                   <p className="mt-1 text-xs text-red-300">
                     Not sent — edit the message and try again.
                   </p>
                 )}
+
                 {message.role !== "user" && message.citations?.length > 0 && (
                   <details className="mt-3 border-t border-border/70 pt-2">
                     <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
                       Supporting evidence ({message.citations.length})
                     </summary>
+
                     <div className="mt-2 space-y-2">
                       {message.citations.map((citation, index) => (
                         <div
@@ -606,6 +1016,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                               {citationTitle(citation)}
                             </p>
                           )}
+
                           {citation.excerpt && (
                             <p className="mt-1 line-clamp-4 text-xs leading-5 text-muted-foreground">
                               {citation.excerpt}
@@ -619,6 +1030,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               </div>
             </div>
           ))}
+
           {sending && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -627,10 +1039,184 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
           )}
         </div>
 
+        {pendingActions.length > 0 && (
+          <div className="border-t px-3 py-2">
+            {pendingActions.map((action) => (
+              <div
+                key={action.id}
+                className="mb-2 rounded-lg border bg-muted/30 p-3 text-xs"
+              >
+                <div className="font-medium">
+                  {action.provider} · {action.tool_name}
+                </div>
+
+                <p className="mt-1 text-muted-foreground">{action.summary}</p>
+
+                <div className="mt-2 flex items-center justify-between">
+                  <span>{action.status.replace(/_/g, " ")}</span>
+
+                  {action.status === "pending_approval" && (
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        disabled={actionBusy === action.id}
+                        onClick={async () => {
+                          setActionBusy(action.id);
+
+                          try {
+                            const result = await pendingActionsApi.approve(
+                              action.id,
+                            );
+
+                            setPendingActions((items) =>
+                              items.map((item) =>
+                                item.id === action.id ? result.action : item,
+                              ),
+                            );
+
+                            toast.success(result.message);
+                          } catch (error) {
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "Action approval failed.",
+                            );
+                          } finally {
+                            setActionBusy(null);
+                          }
+                        }}
+                      >
+                        Approve
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={actionBusy === action.id}
+                        onClick={async () => {
+                          setActionBusy(action.id);
+
+                          try {
+                            const result = await pendingActionsApi.deny(
+                              action.id,
+                            );
+
+                            setPendingActions((items) =>
+                              items.map((item) =>
+                                item.id === action.id ? result.action : item,
+                              ),
+                            );
+
+                            toast.success(result.message);
+                          } catch (error) {
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "Action cancellation failed.",
+                            );
+                          } finally {
+                            setActionBusy(null);
+                          }
+                        }}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         <form
           onSubmit={sendMessage}
           className="shrink-0 border-t bg-card p-3 sm:p-4"
         >
+          {selectedFiles.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {selectedFiles.map((file, index) => (
+                <span
+                  key={`${file.name}-${index}`}
+                  className="rounded-md border bg-muted px-2 py-1 text-xs"
+                >
+                  {file.name}
+
+                  <button
+                    type="button"
+                    className="ml-2 text-muted-foreground hover:text-foreground"
+                    aria-label={`Remove ${file.name}`}
+                    onClick={() =>
+                      setSelectedFiles((current) =>
+                        current.filter((_, i) => i !== index),
+                      )
+                    }
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="mb-2 flex w-full flex-col gap-2 sm:flex-row">
+            <Select
+              value={selectedToolId}
+              onValueChange={setSelectedToolId}
+              disabled={sending || connectedTools.length === 0}
+            >
+              <SelectTrigger
+                aria-label="Select connected tool"
+                className="h-10 w-full rounded-lg bg-background text-sm shadow-sm sm:w-[230px]"
+              >
+                <SelectValue
+                  placeholder={
+                    connectedTools.length === 0
+                      ? "No connected tools"
+                      : "Select a tool"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {connectedTools.map((tool) => (
+                  <SelectItem key={tool.id} value={tool.id}>
+                    {connectorToolLabel(tool)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={selectedActionName}
+              onValueChange={setSelectedActionName}
+              disabled={
+                !selectedToolId || sending || availableActions.length === 0
+              }
+            >
+              <SelectTrigger
+                aria-label="Select tool action"
+                className="h-10 min-w-0 w-full flex-1 rounded-lg bg-background text-sm shadow-sm"
+              >
+                <SelectValue
+                  placeholder={
+                    !selectedToolId
+                      ? "Select a tool first"
+                      : availableActions.length === 0
+                        ? "No actions available"
+                        : "Select an action"
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {availableActions.map((action) => (
+                  <SelectItem key={action.name} value={action.name}>
+                    {action.label || action.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           <Textarea
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -640,11 +1226,47 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             disabled={sending}
             className="max-h-56 min-h-[76px] resize-y"
           />
+
           <div className="mt-2 flex items-center justify-between gap-3">
-            <p className="text-[11px] text-muted-foreground">
-              Ticket-scoped conversation · Recommendations require agent review.
-            </p>
-            <Button type="submit" size="sm" disabled={!draft.trim() || sending}>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
+                className="hidden"
+                onChange={(event) => {
+                  const incoming = Array.from(event.target.files ?? []);
+
+                  setSelectedFiles((current) =>
+                    [...current, ...incoming].slice(0, 10),
+                  );
+                }}
+              />
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={sending}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip className="mr-2 h-4 w-4" /> Attach
+              </Button>
+
+              <p className="text-[11px] text-muted-foreground">
+                Ticket-scoped conversation · Recommendations require agent
+                review.
+              </p>
+            </div>
+
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                (!draft.trim() && selectedFiles.length === 0) || sending
+              }
+            >
               {sending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : (
@@ -699,6 +1321,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 ? "Delete conversation?"
                 : "Clear conversation messages?"}
             </h3>
+
             <p
               id="ticket-chat-confirm-description"
               className="mt-2 text-sm leading-6 text-muted-foreground"
@@ -707,6 +1330,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 ? "Are you sure you want to delete this conversation? This action cannot be undone."
                 : "Are you sure you want to clear all messages in this conversation? The conversation itself will remain."}
             </p>
+
             <div className="mt-5 flex justify-end gap-2">
               <Button
                 variant="outline"
@@ -715,6 +1339,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               >
                 Cancel
               </Button>
+
               <Button
                 variant="destructive"
                 disabled={confirming}
@@ -723,6 +1348,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 {confirming && (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                 )}
+
                 {confirmation.type === "delete"
                   ? "Delete conversation"
                   : "Clear messages"}

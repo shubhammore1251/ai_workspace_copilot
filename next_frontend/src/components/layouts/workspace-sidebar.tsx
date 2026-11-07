@@ -45,7 +45,6 @@ const primaryNavigation = [
   { title: "Overview", href: "/dashboard", icon: LayoutDashboard },
   { title: "Inbox", href: "/inbox", icon: Ticket },
   { title: "Knowledge Base", href: "/knowledge", icon: BookOpen },
-  { title: "Chat Assistant", href: "/chat", icon: MessageSquare },
   { title: "Analytics", href: "/analytics", icon: ChartNoAxesCombined },
   { title: "Automations", href: "/automations", icon: Activity },
   { title: "Connections", href: "/connections", icon: Link2 },

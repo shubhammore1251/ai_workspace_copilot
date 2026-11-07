@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
@@ -34,6 +34,15 @@ class TicketChatExecution(Base):
         ForeignKey("ticket_conversation_messages.id", ondelete="CASCADE"),
         nullable=False,
     )
+    attachment_file_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    selected_connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("connector_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    selected_action_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="queued", index=True
     )
