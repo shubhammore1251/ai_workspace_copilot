@@ -14,6 +14,8 @@ from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.workspace import Workspace
 from app.models.email_otp import EmailOtp
 from app.models.automation_rule import AutomationRule, AutomationExecution
+from app.models.ticket_intelligence import TicketIntelligence, TicketConversation, TicketConversationMessage, TicketExternalIdentifier
+from app.models.ticket_chat_execution import TicketChatExecution
 
 __all__ = [
     "User",
@@ -34,4 +36,9 @@ __all__ = [
     "EmailOtp",
     "AutomationRule",
     "AutomationExecution",
+    "TicketIntelligence",
+    "TicketConversation",
+    "TicketConversationMessage",
+    "TicketExternalIdentifier",
+    "TicketChatExecution",
 ]

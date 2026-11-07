@@ -1,4 +1,10 @@
-import { apiGet, apiGetPaginated, apiPost } from "../request";
+import {
+  apiDelete,
+  apiGet,
+  apiGetPaginated,
+  apiPatch,
+  apiPost,
+} from "../request";
 import { API_URLS } from "../urls";
 import type { PaginatedResult } from "../types";
 
@@ -16,13 +22,35 @@ export interface TicketDeliveryInfo {
 
 export interface ResolutionInsights {
   schema_version: string;
-  issue: { summary: string; category: string; priority: string; signals: string[] };
+  issue: {
+    summary: string;
+    category: string;
+    priority: string;
+    signals: string[];
+  };
   policy: { references: string[]; evidence_available: boolean };
-  knowledge_sources: { source: string; reference: string | null; excerpt: string | null }[];
+  knowledge_sources: {
+    source: string;
+    reference: string | null;
+    excerpt: string | null;
+  }[];
   recommended_next_action: string;
   verification_requirements: string[];
-  draft: { status: string; quality_passed: boolean | null; quality_issue_categories: string[]; review_status: string; human_review_required: boolean };
-  analytics: { issue_category: string; policy_references: string[]; resolution_outcome: string; evidence_count: number; evidence_coverage: string; processing_duration_ms: number };
+  draft: {
+    status: string;
+    quality_passed: boolean | null;
+    quality_issue_categories: string[];
+    review_status: string;
+    human_review_required: boolean;
+  };
+  analytics: {
+    issue_category: string;
+    policy_references: string[];
+    resolution_outcome: string;
+    evidence_count: number;
+    evidence_coverage: string;
+    processing_duration_ms: number;
+  };
 }
 
 export interface BackendTicket {
@@ -62,6 +90,65 @@ export interface TicketListParams {
   search?: string;
 }
 
+export interface TicketIntelligence {
+  ticket_id: string;
+  summary: string;
+  facts: Record<string, unknown>;
+  investigation: string | null;
+  resolution_summary: string | null;
+  policy_references: Array<Record<string, unknown>>;
+  version: number;
+  indexed: boolean;
+  updated_at: string;
+}
+
+export interface TicketChatCitation {
+  source_type?: string;
+  source?: string;
+  citation?: string;
+  url?: string;
+  title?: string;
+  excerpt?: string;
+  location?: string;
+}
+
+export interface TicketConversationSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketConversationMessage {
+  id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  citations: TicketChatCitation[];
+  created_at: string;
+}
+
+export interface TicketConversationDetail {
+  id: string;
+  ticket_id: string;
+  title: string;
+  messages: TicketConversationMessage[];
+}
+
+export interface TicketChatResponse {
+  execution_id: string;
+  conversation_id: string;
+  ticket_id: string;
+  status: "queued" | "running" | "completed" | "failed";
+  user_message: TicketConversationMessage;
+}
+
+export interface TicketChatExecutionStatus {
+  id: string;
+  status: "queued" | "running" | "completed" | "failed";
+  error: string | null;
+  conversation_id: string;
+}
+
 export const ticketsApi = {
   summary: (): Promise<TicketSummary> =>
     apiGet<TicketSummary>(API_URLS.tickets.summary),
@@ -69,12 +156,72 @@ export const ticketsApi = {
   list: (
     params: TicketListParams = {},
   ): Promise<PaginatedResult<BackendTicket>> =>
-    apiGetPaginated<BackendTicket>(API_URLS.tickets.list, {
-      ...params,
-    }),
+    apiGetPaginated<BackendTicket>(API_URLS.tickets.list, { ...params }),
 
   detail: (ticketId: string): Promise<BackendTicket> =>
     apiGet<BackendTicket>(API_URLS.tickets.detail(ticketId)),
+
+  updateSubject: (ticketId: string, subject: string) =>
+    apiPatch<BackendTicket>(API_URLS.tickets.detail(ticketId), { subject }),
+
+  deleteTicket: (ticketId: string) =>
+    apiDelete(API_URLS.tickets.detail(ticketId)),
+
+  lookup: (reference: string) =>
+    apiGet<{
+      ticket: BackendTicket;
+      intelligence: {
+        summary: string;
+        version: number;
+        indexed: boolean;
+      } | null;
+    }>(API_URLS.tickets.lookup, { params: { reference } }),
+
+  intelligence: (ticketId: string): Promise<TicketIntelligence> =>
+    apiGet<TicketIntelligence>(API_URLS.tickets.intelligence(ticketId)),
+
+  chat: (ticketId: string, message: string, conversationId?: string | null) =>
+    apiPost<TicketChatResponse>(
+      API_URLS.tickets.chat(ticketId),
+      { message, conversation_id: conversationId ?? null },
+      { timeout: 30000 },
+    ),
+
+  chatExecution: (
+    ticketId: string,
+    executionId: string,
+  ): Promise<TicketChatExecutionStatus> =>
+    apiGet<TicketChatExecutionStatus>(
+      API_URLS.tickets.chatExecution(ticketId, executionId),
+    ),
+
+  conversations: (ticketId: string) =>
+    apiGet<
+      | TicketConversationSummary[]
+      | { items: TicketConversationSummary[]; total: number }
+    >(API_URLS.tickets.conversations(ticketId)),
+
+  conversation: (ticketId: string, conversationId: string) =>
+    apiGet<TicketConversationDetail>(
+      API_URLS.tickets.conversation(ticketId, conversationId),
+    ),
+
+  renameConversation: (
+    ticketId: string,
+    conversationId: string,
+    title: string,
+  ) =>
+    apiPatch(API_URLS.tickets.conversation(ticketId, conversationId), {
+      title,
+    }),
+
+  deleteConversation: (ticketId: string, conversationId: string) =>
+    apiDelete(API_URLS.tickets.conversation(ticketId, conversationId)),
+
+  clearConversation: (ticketId: string, conversationId: string) =>
+    apiDelete(
+      `${API_URLS.tickets.conversation(ticketId, conversationId)}/messages`,
+    ),
 
   resolve: (ticketId: string, toolQuery?: string): Promise<BackendTicket> =>
     apiPost<BackendTicket>(API_URLS.tickets.resolve(ticketId), undefined, {

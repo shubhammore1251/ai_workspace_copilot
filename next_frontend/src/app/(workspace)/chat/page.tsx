@@ -940,21 +940,13 @@ export default function ChatPage() {
     const title =
       conversations.find((item) => item.id === conversationId)?.title ||
       "Chat export";
-    const content = [
-      `# ${title}`,
-      "",
-      ...messages.map(
-        (message) =>
-          `## ${message.role === "user" ? "You" : "Assistant"}\n\n${message.text}${message.sources.length ? `\n\nSources:\n${message.sources.map((source, index) => `${index + 1}. ${source.document} — ${source.url || source.reference}`).join("\n")}` : ""}`,
-      ),
-    ].join("\n\n---\n\n");
-    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${title.replace(/[^a-z0-9-_]+/gi, "-").replace(/^-|-$/g, "") || "chat"}.md`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    const html = `<!doctype html><html><head><title>${title}</title><style>body{font:14px Arial,sans-serif;padding:32px;color:#111}h1{font-size:22px}.role{font-weight:700;margin-top:22px}.message{white-space:pre-wrap;line-height:1.55;margin:8px 0 20px}</style></head><body><h1>${title.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!)}</h1>${messages.map((message) => `<div class="role">${message.role === "user" ? "You" : "Assistant"}</div><div class="message">${message.text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!)}</div>`).join("")}</body></html>`;
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return;
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
   };
 
   const showMessageMenu = (event: MouseEvent, message: UiMessage) => {

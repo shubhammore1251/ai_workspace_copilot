@@ -495,86 +495,20 @@ agent_graph = build_agent_graph()
 
 
 def _find_chat_ticket(db: Session, user_id: uuid.UUID, query: str, recent_context: str):
-    """Resolve one ticket deterministically inside the authenticated user's scope.
+    """Resolve explicit ticket references or bind a follow-up to the latest one."""
+    from app.services.ticket_intelligence_service import (
+        extract_ticket_references,
+        resolve_ticket_reference,
+    )
 
-    An ID in the current user message always wins. For follow-ups without an ID,
-    only the most recently referenced ticket in conversation context is considered;
-    older ticket IDs are never pooled into an unordered candidate set.
-    """
-    from app.models.support_ticket import SupportTicket
-
-    def extract_reference(text: str) -> tuple[list[str], list[str]]:
-        if not re.search(r"\b(ticket|case)\b", text, flags=re.IGNORECASE):
-            return [], []
-        uuids = re.findall(
-            r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
-            text,
-        )
-        external = re.findall(
-            r"(?i)\b(?:ticket|case)\s*(?:number|no\.?|id)?\s*[:#]?\s*#?"
-            r"([A-Z0-9]+(?:-[A-Z0-9]+){1,}|\d{3,})",
-            text,
-        )
-        return uuids, [item.casefold().strip(".,;:!?)]}") for item in external]
-
-    current_uuids, current_external = extract_reference(query)
-    context_uuids, context_external = extract_reference(recent_context)
-    # Prefer current-turn references. If absent, bind the follow-up to the latest
-    # reference in the conversation context, not every ticket ever mentioned.
-    uuids = current_uuids or context_uuids[-1:]
-    external_candidates = current_external or context_external[-1:]
-
-    for raw_id in uuids:
-        try:
-            parsed_id = uuid.UUID(raw_id)
-        except (ValueError, TypeError):
-            continue
-        ticket = db.scalar(
-            select(SupportTicket).where(
-                SupportTicket.id == parsed_id,
-                SupportTicket.user_id == user_id,
-            )
-        )
+    current = extract_ticket_references(query)
+    previous = extract_ticket_references(recent_context)
+    candidates = current or previous[-1:]
+    for reference in reversed(candidates):
+        ticket = resolve_ticket_reference(db, user_id, reference)
         if ticket is not None:
             return ticket, None
-
-    if external_candidates:
-        tickets = db.scalars(
-            select(SupportTicket)
-            .where(SupportTicket.user_id == user_id)
-            .order_by(SupportTicket.created_at.desc())
-            .limit(1000)
-        ).all()
-
-        def collect_identifiers(value: Any) -> set[str]:
-            found: set[str] = set()
-            if isinstance(value, dict):
-                for key, nested in value.items():
-                    if key.casefold() in {
-                        "ticket_number",
-                        "ticket_id",
-                        "external_ticket_id",
-                        "source_ticket_id",
-                        "source_id",
-                        "case_number",
-                    } and isinstance(nested, (str, int)):
-                        found.add(str(nested).casefold().lstrip("#"))
-                    found.update(collect_identifiers(nested))
-            elif isinstance(value, list):
-                for nested in value:
-                    found.update(collect_identifiers(nested))
-            return found
-
-        wanted = external_candidates[-1]
-        for ticket in tickets:
-            if wanted in collect_identifiers(ticket.source_metadata or {}):
-                return ticket, None
-
-    if uuids:
-        return None, uuids[-1]
-    if external_candidates:
-        return None, external_candidates[-1]
-    return None, None
+    return (None, candidates[-1]) if candidates else (None, None)
 
 
 def _is_ticket_investigation_question(query: str) -> bool:
@@ -732,6 +666,18 @@ def _run_ticket_investigation(
             history = {"available": False}
 
     context = _ticket_investigation_context(ticket, history)
+    try:
+        from app.services.ticket_intelligence_service import retrieve_ticket_context
+
+        persisted = retrieve_ticket_context(db, user_id, ticket, query)
+        context["persisted_intelligence"] = {
+            "summary": persisted.get("summary"),
+            "investigation": persisted.get("investigation"),
+            "resolution": persisted.get("resolution"),
+            "semantic_evidence": persisted.get("vector_evidence", []),
+        }
+    except Exception:
+        logger.exception("Persisted ticket intelligence retrieval failed")
     ticket_facts = context["ticket"]
     retrieval = _empty_retrieval(query)
     citations: list[dict[str, Any]] = [

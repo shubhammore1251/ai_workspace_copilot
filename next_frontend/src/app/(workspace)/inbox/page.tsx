@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   ChevronLeft,
   ChevronRight,
@@ -140,6 +141,10 @@ function toTicket(item: BackendTicket): Ticket {
 }
 
 export default function InboxPage() {
+  const router = useRouter();
+  const [lookupReference, setLookupReference] = useState("");
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(0);
@@ -191,6 +196,23 @@ export default function InboxPage() {
   }, [loadTickets]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const lookupTicket = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const reference = lookupReference.trim();
+    if (!reference || lookupLoading) return;
+    setLookupLoading(true);
+    setLookupError(null);
+    try {
+      const result = await ticketsApi.lookup(reference);
+      router.push(`/inbox/${encodeURIComponent(result.ticket.id)}`);
+    } catch (err) {
+      setLookupError(
+        err instanceof Error ? err.message : "Ticket reference was not found.",
+      );
+    } finally {
+      setLookupLoading(false);
+    }
+  };
   const clearFilters = () => {
     setQuery("");
     setFilter(initialFilters);
@@ -203,6 +225,40 @@ export default function InboxPage() {
         title="Inbox"
         description="Review incoming support requests, inspect AI triage, and approve suggested replies."
       />
+      <form
+        onSubmit={lookupTicket}
+        className="flex flex-col gap-2 rounded-xl border bg-card p-4 sm:flex-row sm:flex-wrap sm:items-center"
+      >
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">Find a ticket by reference</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Search using an internal ticket ID or an external reference such as
+            E2E-REGRESSION-REFUND-001.
+          </p>
+        </div>
+        <input
+          value={lookupReference}
+          onChange={(event) => {
+            setLookupReference(event.target.value);
+            setLookupError(null);
+          }}
+          placeholder="Enter ticket reference"
+          maxLength={500}
+          className="h-9 min-w-0 rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-72"
+        />
+        <Button
+          type="submit"
+          size="sm"
+          disabled={!lookupReference.trim() || lookupLoading}
+        >
+          {lookupLoading ? "Searching…" : "Find ticket"}
+        </Button>
+        {lookupError && (
+          <p className="text-xs text-destructive sm:basis-full">
+            {lookupError}
+          </p>
+        )}
+      </form>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-xl border bg-card p-4">
           <div className="flex items-center justify-between">

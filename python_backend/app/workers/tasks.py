@@ -421,6 +421,20 @@ def resolve_support_ticket(
                         )
                         workflow_run.completed_at = datetime.now(timezone.utc)
                     db.commit()
+            # Persist durable ticket intelligence after the final workflow state is known.
+            try:
+                from app.services.ticket_intelligence_service import (
+                    upsert_ticket_intelligence,
+                )
+
+                final_ticket = db.get(SupportTicket, ticket_uuid)
+                if final_ticket is not None:
+                    upsert_ticket_intelligence(db, final_ticket)
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Could not persist ticket intelligence for %s", ticket_id
+                )
             return {"status": "completed", "ticket_id": ticket_id}
         except Exception:
             db.rollback()
@@ -497,3 +511,188 @@ def poll_support_mailboxes_task() -> dict[str, int]:
 
     with SessionLocal() as db:
         return poll_support_mailboxes(db)
+
+
+@celery_app.task(
+    bind=True,
+    name="awc.process_ticket_chat_execution",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
+    """Generate and persist a ticket-scoped assistant answer in the worker."""
+    from app.core.config import settings
+    from app.core.execution_logging import execution_log_context
+    from app.models import (
+        TicketChatExecution,
+        TicketConversation,
+        TicketConversationMessage,
+    )
+    from app.services.ticket_intelligence_service import (
+        retrieve_ticket_context,
+        customer_ticket_history,
+        build_ticket_chat_system_prompt,
+    )
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from langchain_openai import ChatOpenAI
+    from sqlalchemy import select
+
+    execution_uuid = uuid.UUID(execution_id)
+    with SessionLocal() as db:
+        execution = db.scalar(
+            select(TicketChatExecution)
+            .where(TicketChatExecution.id == execution_uuid)
+            .with_for_update()
+        )
+        if execution is None:
+            return {"status": "missing", "execution_id": execution_id}
+        if execution.status in {"completed", "failed"}:
+            return {"status": execution.status, "execution_id": execution_id}
+
+        execution.status = "running"
+        execution.started_at = datetime.now(timezone.utc)
+        execution.celery_task_id = self.request.id
+        db.commit()
+
+        with execution_log_context(
+            user_id=execution.user_id,
+            ticket_id=execution.ticket_id,
+            conversation_id=execution.conversation_id,
+            workflow="ticket_chat",
+            execution_id=execution.id,
+        ):
+            try:
+                ticket = db.get(SupportTicket, execution.ticket_id)
+                conversation = db.get(TicketConversation, execution.conversation_id)
+                user_message = db.get(
+                    TicketConversationMessage, execution.user_message_id
+                )
+                if not ticket or not conversation or not user_message:
+                    raise RuntimeError(
+                        "Ticket conversation context is no longer available."
+                    )
+                if (
+                    ticket.user_id != execution.user_id
+                    or conversation.user_id != execution.user_id
+                    or conversation.ticket_id != ticket.id
+                    or user_message.conversation_id != conversation.id
+                ):
+                    raise PermissionError(
+                        "Ticket chat execution ownership validation failed."
+                    )
+
+                question = user_message.content.strip()
+                context = retrieve_ticket_context(
+                    db, execution.user_id, ticket, question
+                )
+                history = customer_ticket_history(db, execution.user_id, ticket)
+
+                policy_context = ""
+                policy_sources = []
+                if any(
+                    term in question.casefold()
+                    for term in (
+                        "policy",
+                        "refund",
+                        "eligible",
+                        "eligibility",
+                        "compensation",
+                        "timeline",
+                        "fee",
+                        "credit",
+                        "procedure",
+                    )
+                ):
+                    from app.services.retrieval_service import retrieve_workspace
+
+                    retrieved = retrieve_workspace(db, execution.user_id, question)
+                    policy_context = str(retrieved.get("context") or "")[:10000]
+                    policy_sources = retrieved.get("sources") or []
+
+                prior = db.scalars(
+                    select(TicketConversationMessage)
+                    .where(
+                        TicketConversationMessage.conversation_id == conversation.id,
+                        TicketConversationMessage.id != user_message.id,
+                    )
+                    .order_by(TicketConversationMessage.created_at.desc())
+                    .limit(6)
+                ).all()
+                prior.reverse()
+
+                system_prompt = build_ticket_chat_system_prompt(question)
+                messages = [SystemMessage(content=system_prompt)]
+                messages.extend(
+                    HumanMessage(content=item.content[:2500])
+                    if item.role == "user"
+                    else AIMessage(content=item.content[:2500])
+                    for item in prior
+                )
+                evidence_packet = {
+                    "current_ticket": {
+                        "id": str(ticket.id),
+                        "subject": ticket.subject,
+                        "status": ticket.status,
+                    },
+                    "ticket_facts": context.get("facts"),
+                    "ticket_summary": context.get("summary"),
+                    "ticket_evidence": context.get("vector_evidence"),
+                    "related_customer_tickets": history,
+                    "support_policy_evidence": policy_context,
+                    "latest_operator_question": question,
+                }
+                messages.append(
+                    HumanMessage(
+                        content=json.dumps(
+                            evidence_packet, ensure_ascii=False, default=str
+                        )[:20000]
+                    )
+                )
+                result = ChatOpenAI(
+                    model=settings.open_ai_model,
+                    api_key=settings.openai_api_key,
+                    reasoning_effort="medium",
+                    timeout=settings.openai_model_timeout,
+                    max_retries=2,
+                ).invoke(messages)
+                answer = (
+                    result.content.strip() if isinstance(result.content, str) else ""
+                )
+                if not answer:
+                    raise ValueError("The model returned an empty response.")
+
+                citations = [
+                    {
+                        "source_type": "support_ticket",
+                        "source": f"Ticket {ticket.id}: {ticket.subject}",
+                        "citation": f"[Ticket {ticket.id}]",
+                    }
+                ]
+                if isinstance(policy_sources, list):
+                    citations.extend(policy_sources)
+
+                db.add(
+                    TicketConversationMessage(
+                        conversation_id=conversation.id,
+                        role="assistant",
+                        content=answer,
+                        citations=citations,
+                    )
+                )
+                conversation.updated_at = datetime.now(timezone.utc)
+                execution.status = "completed"
+                execution.error_message = None
+                execution.completed_at = datetime.now(timezone.utc)
+                db.commit()
+                logger.info("Ticket assistant background generation completed")
+                return {"status": "completed", "execution_id": execution_id}
+            except Exception as exc:
+                db.rollback()
+                failed = db.get(TicketChatExecution, execution_uuid)
+                if failed:
+                    failed.status = "failed"
+                    failed.error_message = str(exc)[:2000]
+                    failed.completed_at = datetime.now(timezone.utc)
+                    db.commit()
+                logger.exception("Ticket assistant background generation failed")
+                return {"status": "failed", "execution_id": execution_id}

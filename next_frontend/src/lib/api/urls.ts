@@ -40,6 +40,13 @@ export const API_URLS = {
   tickets: {
     list: "/tickets",
     summary: "/tickets/summary",
+    lookup: "/tickets/lookup",
+    intelligence: (ticketId: string) => `/tickets/${id(ticketId)}/intelligence`,
+    chat: (ticketId: string) => `/tickets/${id(ticketId)}/chat`,
+    chatExecution: (ticketId: string, executionId: string) => `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}`,
+    conversations: (ticketId: string) => `/tickets/${id(ticketId)}/conversations`,
+    conversation: (ticketId: string, conversationId: string) =>
+      `/tickets/${id(ticketId)}/conversations/${id(conversationId)}`,
     create: "/tickets",
     detail: (ticketId: string) => `/tickets/${id(ticketId)}`,
     resolve: (ticketId: string) => `/tickets/${id(ticketId)}/resolve`,
