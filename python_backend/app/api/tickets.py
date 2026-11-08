@@ -1052,6 +1052,32 @@ def get_ticket_conversation(
         .where(TicketConversationMessage.conversation_id == conversation.id)
         .order_by(TicketConversationMessage.created_at.asc())
     ).all()
+    from app.models.file_record import FileRecord
+
+    message_ids = [item.id for item in messages]
+    files_by_message: dict[uuid.UUID, list[dict]] = {}
+    if message_ids:
+        attached_files = db.scalars(
+            select(FileRecord).where(
+                FileRecord.ticket_message_id.in_(message_ids),
+                FileRecord.user_id == user.id,
+                FileRecord.ticket_id == ticket_id,
+                FileRecord.ticket_conversation_id == conversation.id,
+                FileRecord.deletion_status == "active",
+            )
+        ).all()
+        for attached_file in attached_files:
+            files_by_message.setdefault(attached_file.ticket_message_id, []).append(
+                {
+                    "id": str(attached_file.id),
+                    "original_filename": attached_file.original_filename,
+                    "extension": attached_file.extension,
+                    "content_type": attached_file.content_type,
+                    "size_bytes": attached_file.size_bytes,
+                    "ingestion_status": attached_file.ingestion_status,
+                    "created_at": attached_file.created_at,
+                }
+            )
     return {
         "id": str(conversation.id),
         "ticket_id": str(ticket_id),
@@ -1063,6 +1089,7 @@ def get_ticket_conversation(
                 "content": item.content,
                 "citations": item.citations,
                 "tool_selection": item.tool_selection,
+                "attachments": files_by_message.get(item.id, []),
                 "created_at": item.created_at,
             }
             for item in messages

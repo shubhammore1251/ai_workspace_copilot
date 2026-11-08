@@ -55,6 +55,7 @@ def eligible_file_ids(
     conversation_id: uuid.UUID,
     *,
     scope: str = "both",
+    ticket_id: uuid.UUID | None = None,
 ) -> list[str]:
     """Return active indexed files for a user's workspace/chat retrieval scope."""
     statement = select(FileRecord.id).where(
@@ -69,14 +70,30 @@ def eligible_file_ids(
             FileRecord.file_role == "workspace_document",
         )
     elif scope == "conversation":
-        statement = statement.where(
-            (FileRecord.conversation_id == conversation_id)
-            | (FileRecord.ticket_conversation_id == conversation_id)
-        )
+        if ticket_id is not None:
+            statement = statement.where(
+                FileRecord.ticket_id == ticket_id,
+                FileRecord.ticket_conversation_id == conversation_id,
+                FileRecord.conversation_id.is_(None),
+            )
+        else:
+            statement = statement.where(
+                FileRecord.conversation_id == conversation_id,
+                FileRecord.ticket_conversation_id.is_(None),
+            )
     elif scope == "both":
+        conversation_filter = (
+            (FileRecord.ticket_id == ticket_id)
+            & (FileRecord.ticket_conversation_id == conversation_id)
+            & FileRecord.conversation_id.is_(None)
+            if ticket_id is not None
+            else (
+                (FileRecord.conversation_id == conversation_id)
+                & FileRecord.ticket_conversation_id.is_(None)
+            )
+        )
         statement = statement.where(
-            (FileRecord.conversation_id == conversation_id)
-            | (FileRecord.ticket_conversation_id == conversation_id)
+            conversation_filter
             | (
                 FileRecord.conversation_id.is_(None)
                 & FileRecord.ticket_conversation_id.is_(None)
@@ -99,6 +116,7 @@ def retrieve(
     result_k: int = 6,
     max_context_chars: int = 12000,
     attachment_file_ids: list[uuid.UUID | str] | None = None,
+    ticket_id: uuid.UUID | None = None,
 ) -> dict:
     """Search workspace policy first, then chat attachments if workspace has no hits."""
     if not query or not query.strip():
@@ -117,8 +135,16 @@ def retrieve(
             FileRecord.id.in_(requested_attachment_ids),
             FileRecord.user_id == user_id,
             (
-                (FileRecord.conversation_id == conversation_id)
-                | (FileRecord.ticket_conversation_id == conversation_id)
+                (
+                    (FileRecord.ticket_id == ticket_id)
+                    & (FileRecord.ticket_conversation_id == conversation_id)
+                    & FileRecord.conversation_id.is_(None)
+                )
+                if ticket_id is not None
+                else (
+                    (FileRecord.conversation_id == conversation_id)
+                    & FileRecord.ticket_conversation_id.is_(None)
+                )
             ),
             FileRecord.ingestion_status == "completed",
             FileRecord.deletion_status == "active",
@@ -155,6 +181,34 @@ def retrieve(
                 "what is this file",
                 "explain this document",
                 "tell me about this document",
+                "analyze the attached file",
+                "analyse the attached file",
+                "explain its relevance",
+                "attached file",
+                "attached document",
+                "analyze this file",
+                "analyse this file",
+                "review the attached",
+                "extract the complete",
+                "complete table",
+                "full table",
+                "extract the table",
+                "extract table",
+                "table from the attached",
+                "table in the attached",
+                "all rows",
+                "all columns",
+                "complete weekly",
+                "key findings",
+                "findings from this document",
+                "findings in this document",
+                "from this document",
+                "in this document",
+                "from the attached pdf",
+                "from the attached document",
+                "from the attached file",
+                "key points from",
+                "main points from",
             )
         )
         if summary_request:
@@ -210,12 +264,21 @@ def retrieve(
                 eligible_file_ids(db, user_id, conversation_id, scope="workspace")
             ),
             "conversation_file_count": len(
-                eligible_file_ids(db, user_id, conversation_id, scope="conversation")
+                eligible_file_ids(
+                    db,
+                    user_id,
+                    conversation_id,
+                    scope="conversation",
+                    ticket_id=ticket_id,
+                )
             ),
             "attachment_file_ids": eligible_attachments,
             "summary_mode": summary_request,
             "retrieval_diagnostics": {
                 "attachment": {
+                    "mode": "all_selected_file_chunks"
+                    if summary_request
+                    else "hybrid_top_k",
                     "eligible_file_count": len(eligible_attachments),
                     "vector_hit_count": len(vector_hits),
                     "bm25_hit_count": len(bm25_hits),
@@ -255,7 +318,9 @@ def retrieve(
         files = (
             workspace_files
             if scope == "workspace"
-            else eligible_file_ids(db, user_id, conversation_id, scope=scope)
+            else eligible_file_ids(
+                db, user_id, conversation_id, scope=scope, ticket_id=ticket_id
+            )
         )
         if not files:
             search_diagnostics[scope] = {

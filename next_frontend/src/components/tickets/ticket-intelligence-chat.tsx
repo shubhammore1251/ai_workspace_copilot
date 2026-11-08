@@ -70,7 +70,20 @@ import {
 
 type Props = { ticketId: string };
 
-type DisplayMessage = TicketConversationMessage & { localStatus?: "failed" };
+type DisplayAttachment = {
+  id: string;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  ingestion_status?: string;
+  download_url?: string | null;
+  localStatus?: "processing" | "failed" | "completed";
+};
+
+type DisplayMessage = Omit<TicketConversationMessage, "attachments"> & {
+  localStatus?: "failed";
+  attachments?: DisplayAttachment[];
+};
 
 type ConfirmationAction =
   | { type: "delete"; conversationId: string }
@@ -494,13 +507,18 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
     if ((!content && selectedFiles.length === 0) || sending) return;
 
-    if (selectedToolId && !selectedActionName) {
+    const hasAttachments = selectedFiles.length > 0;
+    const effectiveToolId = hasAttachments ? null : selectedToolId;
+    const effectiveActionName = hasAttachments ? null : selectedActionName;
+
+    if (effectiveToolId && !effectiveActionName) {
       toast.error("Select an action for the connected tool.");
 
       return;
     }
 
-    const isGmailSend = selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL";
+    const isGmailSend =
+      effectiveActionName?.toUpperCase() === "GMAIL_SEND_EMAIL";
     const splitEmails = (value: string) =>
       value
         .split(/[;,\s]+/)
@@ -530,38 +548,45 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     const optimisticId = `optimistic-${Date.now()}`;
 
     const timestamp = new Date().toISOString();
-    const selectedConnection = connectedTools.find(
-      (connection) => connection.id === selectedToolId,
-    );
+    const selectedConnection = effectiveToolId
+      ? connectedTools.find((connection) => connection.id === effectiveToolId)
+      : undefined;
     const optimisticToolSelection =
-      selectedConnection && selectedActionName
+      selectedConnection && effectiveActionName
         ? {
             connection_id: selectedConnection.id,
             provider: selectedConnection.provider,
-            action_name: selectedActionName,
+            action_name: effectiveActionName,
           }
         : null;
 
+    const filesToUpload = [...selectedFiles];
+    const attachmentPrompt =
+      content ||
+      "Analyze the attached file and explain its relevance to this ticket.";
+
     setMessages((current) => [
       ...current,
-
       {
         id: optimisticId,
-
         role: "user",
-
-        content,
-
+        content: attachmentPrompt,
         citations: [],
-
         tool_selection: optimisticToolSelection,
-
         created_at: timestamp,
+        attachments: filesToUpload.map((file, index) => ({
+          id: `local-${optimisticId}-${index}`,
+          original_filename: file.name,
+          content_type: file.type || "application/octet-stream",
+          size_bytes: file.size,
+          localStatus: "processing",
+        })),
       },
     ]);
 
     setDraft("");
-
+    setSelectedFiles([]);
+    if (fileInputRef.current) fileInputRef.current.value = "";
     setSending(true);
 
     try {
@@ -577,7 +602,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
       const uploadedFiles: KnowledgeFile[] = [];
 
-      for (const file of selectedFiles) {
+      for (const [fileIndex, file] of filesToUpload.entries()) {
         const form = new FormData();
 
         form.append("file", file);
@@ -591,6 +616,24 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         const uploaded = await filesApi.upload(form);
 
         uploadedFiles.push(uploaded);
+        setMessages((current) =>
+          current.map((message) =>
+            message.id !== optimisticId
+              ? message
+              : {
+                  ...message,
+                  attachments: (message.attachments || []).map(
+                    (attachment, index) =>
+                      index === fileIndex
+                        ? {
+                            ...uploaded,
+                            localStatus: "processing" as const,
+                          }
+                        : attachment,
+                  ),
+                },
+          ),
+        );
 
         await filesApi.ingest(uploaded.id, {
           scope: "ticket",
@@ -625,6 +668,25 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             `Could not index ${uploaded.original_filename}. Check the file status and retry.`,
           );
         }
+
+        setMessages((current) =>
+          current.map((message) =>
+            message.id !== optimisticId
+              ? message
+              : {
+                  ...message,
+                  attachments: (message.attachments || []).map((attachment) =>
+                    attachment.id === uploaded.id
+                      ? {
+                          ...attachment,
+                          localStatus: "completed" as const,
+                          ingestion_status: "completed",
+                        }
+                      : attachment,
+                  ),
+                },
+          ),
+        );
       }
 
       const queued = await ticketsApi.chat(
@@ -637,13 +699,12 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
         uploadedFiles.map((file) => file.id),
 
-        selectedToolId || null,
+        effectiveToolId,
 
-        selectedActionName || null,
+        effectiveActionName,
         emailComposition,
       );
 
-      setSelectedFiles([]);
       setSelectedToolId("");
       setSelectedActionName("");
       if (isGmailSend) {
@@ -714,7 +775,14 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       setMessages((current) =>
         current.map((message) =>
           message.id === optimisticId
-            ? { ...message, localStatus: "failed" }
+            ? {
+                ...message,
+                localStatus: "failed",
+                attachments: message.attachments?.map((attachment) => ({
+                  ...attachment,
+                  localStatus: "failed",
+                })),
+              }
             : message,
         ),
       );
@@ -1046,9 +1114,69 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                   }}
                   className={`max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`}
                 >
-                  <p className="whitespace-pre-wrap text-sm leading-6">
-                    {message.content}
-                  </p>
+                  {message.content && (
+                    <p className="whitespace-pre-wrap text-sm leading-6">
+                      {message.content}
+                    </p>
+                  )}
+                  {message.attachments && message.attachments.length > 0 && (
+                    <div className="mt-3 space-y-2">
+                      {message.attachments.map((attachment) => {
+                        const busy =
+                          attachment.localStatus === "processing" ||
+                          attachment.ingestion_status === "pending" ||
+                          attachment.ingestion_status === "processing";
+                        const failed =
+                          attachment.localStatus === "failed" ||
+                          attachment.ingestion_status === "failed";
+                        const sizeLabel =
+                          attachment.size_bytes < 1024 * 1024
+                            ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB`
+                            : `${(attachment.size_bytes / (1024 * 1024)).toFixed(1)} MB`;
+                        return (
+                          <div
+                            key={attachment.id}
+                            className="flex min-w-[220px] max-w-[360px] items-center gap-3 rounded-xl border border-current/15 bg-background/70 px-3 py-2 text-foreground"
+                          >
+                            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                              {busy && (
+                                <Loader2
+                                  className="absolute -inset-1 h-11 w-11 animate-spin text-primary/70"
+                                  strokeWidth={1.5}
+                                  aria-label="File processing"
+                                />
+                              )}
+                              <Paperclip className="relative h-4 w-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className="truncate text-xs font-medium"
+                                title={attachment.original_filename}
+                              >
+                                {attachment.original_filename}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {sizeLabel}
+                              </p>
+                            </div>
+                            {failed ? (
+                              <span
+                                title="File processing failed"
+                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </span>
+                            ) : (
+                              <Check
+                                className="h-4 w-4 shrink-0 text-emerald-600"
+                                aria-label="File ready"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                   {message.role === "user" && message.tool_selection && (
                     <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] font-medium text-primary-foreground/85">
                       @
@@ -1240,7 +1368,11 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             <Select
               value={selectedToolId}
               onValueChange={setSelectedToolId}
-              disabled={sending || connectedTools.length === 0}
+              disabled={
+                sending ||
+                selectedFiles.length > 0 ||
+                connectedTools.length === 0
+              }
             >
               <SelectTrigger
                 aria-label="Select connected tool"
@@ -1267,7 +1399,10 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               value={selectedActionName}
               onValueChange={setSelectedActionName}
               disabled={
-                !selectedToolId || sending || availableActions.length === 0
+                !selectedToolId ||
+                sending ||
+                selectedFiles.length > 0 ||
+                availableActions.length === 0
               }
             >
               <SelectTrigger
@@ -1354,6 +1489,13 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 className="hidden"
                 onChange={(event) => {
                   const incoming = Array.from(event.target.files ?? []);
+
+                  if (incoming.length > 0) {
+                    // File analysis is a document-only request; never combine it
+                    // with a manually selected connector action.
+                    setSelectedToolId("");
+                    setSelectedActionName("");
+                  }
 
                   setSelectedFiles((current) =>
                     [...current, ...incoming].slice(0, 10),

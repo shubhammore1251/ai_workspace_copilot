@@ -533,6 +533,7 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
         retrieve_ticket_context,
         customer_ticket_history,
         build_ticket_chat_system_prompt,
+        is_document_focused_query,
     )
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
     from langchain_openai import ChatOpenAI
@@ -608,7 +609,18 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     "terms",
                     "conditions",
                 )
-                if any(term in lowered_question for term in policy_terms):
+                # Explicitly attached files are the authoritative document source
+                # for this execution. Do not mix workspace-wide policy chunks into
+                # an attachment analysis, even when the question contains words
+                # such as "refund" or "policy".
+                # A document-focused follow-up remains attachment-grounded even
+                # when the current message does not repeat the attachment IDs.
+                document_focused_request = bool(
+                    execution.attachment_file_ids
+                ) or is_document_focused_query(question)
+                if not document_focused_request and any(
+                    term in lowered_question for term in policy_terms
+                ):
                     from app.services.retrieval_service import retrieve_workspace
 
                     workspace_retrieved = retrieve_workspace(
@@ -626,29 +638,7 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
 
                 # Ticket-conversation uploads are a separate evidence scope. This
                 # prevents a workspace hit from masking an uploaded ticket PDF/image.
-                asks_about_uploaded_files = bool(
-                    execution.attachment_file_ids
-                    or any(
-                        term in lowered_question
-                        for term in (
-                            "uploaded file",
-                            "uploaded document",
-                            "attachment",
-                            "attached file",
-                            "attached document",
-                            "uploaded pdf",
-                            "this pdf",
-                            "the pdf",
-                            "this document",
-                            "the document",
-                            "this file",
-                            "the file",
-                            "spreadsheet",
-                            "image i uploaded",
-                            "screenshot i uploaded",
-                        )
-                    )
-                )
+                asks_about_uploaded_files = document_focused_request
                 if asks_about_uploaded_files:
                     from app.services.retrieval_service import (
                         eligible_file_ids,
@@ -656,14 +646,65 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     )
 
                     conversation_file_ids = eligible_file_ids(
-                        db, execution.user_id, conversation.id, scope="conversation"
+                        db,
+                        execution.user_id,
+                        conversation.id,
+                        scope="conversation",
+                        ticket_id=ticket.id,
                     )
                     preferred_ids = [
                         str(value) for value in execution.attachment_file_ids
                     ]
-                    attachment_ids = list(
-                        dict.fromkeys(preferred_ids + conversation_file_ids)
-                    )
+                    # When the current user message explicitly selected files,
+                    # retrieve only those files. Older attachments in the same
+                    # conversation must not silently contaminate this answer.
+                    if preferred_ids:
+                        attachment_ids = list(dict.fromkeys(preferred_ids))
+                    else:
+                        # Continue a document follow-up with the most recently
+                        # attached file group, not every historical attachment.
+                        # This prevents unrelated documents from crowding out the
+                        # evidence the operator is referring to.
+                        asks_for_all_documents = any(
+                            phrase in lowered_question
+                            for phrase in (
+                                "all attachments",
+                                "all attached files",
+                                "all attached documents",
+                                "all uploaded files",
+                                "all uploaded documents",
+                                "compare the documents",
+                                "compare all documents",
+                                "compare these files",
+                                "compare both files",
+                            )
+                        )
+                        if asks_for_all_documents:
+                            attachment_ids = conversation_file_ids
+                        else:
+                            previous_attachment_execution = db.scalar(
+                                select(TicketChatExecution)
+                                .where(
+                                    TicketChatExecution.ticket_id == ticket.id,
+                                    TicketChatExecution.conversation_id
+                                    == conversation.id,
+                                    TicketChatExecution.user_id == execution.user_id,
+                                    TicketChatExecution.id != execution.id,
+                                    TicketChatExecution.attachment_file_ids != [],
+                                )
+                                .order_by(TicketChatExecution.created_at.desc())
+                                .limit(1)
+                            )
+                            attachment_ids = (
+                                list(
+                                    dict.fromkeys(
+                                        str(value)
+                                        for value in previous_attachment_execution.attachment_file_ids
+                                    )
+                                )
+                                if previous_attachment_execution
+                                else []
+                            )
                     if attachment_ids:
                         file_retrieved = retrieve(
                             db,
@@ -674,11 +715,16 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                             result_k=8,
                             max_context_chars=10000,
                             attachment_file_ids=attachment_ids,
+                            ticket_id=ticket.id,
                         )
-                        ticket_file_context = str(file_retrieved.get("context") or "")[
-                            :10000
-                        ]
+                        ticket_file_context = str(file_retrieved.get("context") or "")
                         ticket_file_sources = file_retrieved.get("sources") or []
+
+                # Keep document grounding active for follow-up turns. Previously
+                # this was based only on attachment IDs on the current message,
+                # which allowed workspace policy and ticket-vector evidence to
+                # leak into follow-up questions about the prior attachment.
+                attachment_analysis_mode = document_focused_request
 
                 web_intent_terms = (
                     "search the web",
@@ -741,6 +787,11 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     .limit(6)
                 ).all()
                 prior.reverse()
+                # Do not feed earlier attachment analyses into a new explicit
+                # attachment request. They may describe a different file and
+                # override the current document's evidence.
+                if attachment_analysis_mode:
+                    prior = []
 
                 tool_result = None
                 from app.tools.registry import resolve_provider_mentions
@@ -917,7 +968,10 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     )
                     return {"status": "completed", "execution_id": execution_id}
 
-                system_prompt = build_ticket_chat_system_prompt(question)
+                system_prompt = build_ticket_chat_system_prompt(
+                    question,
+                    attachment_analysis=attachment_analysis_mode,
+                )
                 messages = [SystemMessage(content=system_prompt)]
                 messages.extend(
                     HumanMessage(content=item.content[:2500])
@@ -926,17 +980,45 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     for item in prior
                 )
                 evidence_packet = {
+                    # Put selected attachment evidence first so the bounded prompt
+                    # serialization cannot truncate it behind unrelated ticket data.
+                    "ticket_conversation_file_evidence": ticket_file_context,
+                    "ticket_conversation_file_sources": ticket_file_sources,
                     "current_ticket": {
                         "id": str(ticket.id),
                         "subject": ticket.subject,
                         "status": ticket.status,
                     },
                     "ticket_facts": context.get("facts"),
-                    "ticket_summary": context.get("summary"),
-                    "ticket_evidence": context.get("vector_evidence"),
-                    "related_customer_tickets": history,
+                    "ticket_summary": (
+                        None if attachment_analysis_mode else context.get("summary")
+                    ),
+                    "ticket_evidence": (
+                        None
+                        if attachment_analysis_mode
+                        else context.get("vector_evidence")
+                    ),
+                    "related_customer_tickets": (
+                        None if attachment_analysis_mode else history
+                    ),
                     "support_policy_evidence": policy_context,
-                    "ticket_conversation_file_evidence": ticket_file_context,
+                    "explicit_attachment_file_ids": (
+                        [
+                            str(value)
+                            for value in (
+                                attachment_ids
+                                if asks_about_uploaded_files
+                                else execution.attachment_file_ids
+                            )
+                        ]
+                        if attachment_analysis_mode
+                        else []
+                    ),
+                    "attachment_grounding_instruction": (
+                        "For claims about the uploaded document, use only the explicitly attached file evidence and its sources above. Do not use workspace policy documents or earlier conversation attachment analyses. If the attached file does not contain the requested information, say so. Ticket facts may be used only to explain relevance to this ticket."
+                        if attachment_analysis_mode
+                        else None
+                    ),
                     "public_web_search_requested": any(
                         term in question.casefold()
                         for term in (

@@ -125,12 +125,23 @@ export interface TicketToolSelection {
   action_name: string;
 }
 
+export interface TicketConversationAttachment {
+  id: string;
+  original_filename: string;
+  extension?: string;
+  content_type: string;
+  size_bytes: number;
+  ingestion_status?: "pending" | "processing" | "completed" | "failed" | string;
+  created_at?: string;
+}
+
 export interface TicketConversationMessage {
   id: string;
   role: "user" | "assistant" | string;
   content: string;
   citations: TicketChatCitation[];
   tool_selection?: TicketToolSelection | null;
+  attachments?: TicketConversationAttachment[];
   created_at: string;
 }
 
@@ -219,19 +230,23 @@ export const ticketsApi = {
       subject: string;
       body: string;
     } | null,
-  ) =>
-    apiPost<TicketChatResponse>(
+  ) => {
+    const normalizedConnectionId = selectedConnectionId?.trim() || null;
+    const normalizedActionName = selectedActionName?.trim() || null;
+
+    return apiPost<TicketChatResponse>(
       API_URLS.tickets.chat(ticketId),
       {
         message,
         conversation_id: conversationId ?? null,
         attachment_file_ids: attachmentFileIds,
-        selected_connection_id: selectedConnectionId ?? null,
-        selected_action_name: selectedActionName ?? null,
+        selected_connection_id: normalizedConnectionId,
+        selected_action_name: normalizedActionName,
         email_composition: emailComposition ?? null,
       },
       { timeout: 30000 },
-    ),
+    );
+  },
 
   chatExecution: (
     ticketId: string,

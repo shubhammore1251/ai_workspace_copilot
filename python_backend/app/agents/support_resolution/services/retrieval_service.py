@@ -9,15 +9,24 @@ from sqlalchemy import select
 
 from app.agents.support_resolution.state import ResolutionState
 from app.models.file_record import FileRecord
-from app.services.retrieval_service import retrieve as retrieve_workspace_documents, retrieve_workspace
+from app.services.retrieval_service import (
+    retrieve as retrieve_workspace_documents,
+    retrieve_workspace,
+)
 from app.services.retrieval.base import RetrievalHit
-from app.agents.support_resolution.services.context_builder import build_knowledge_context
-from app.agents.support_resolution.services.reranking_service import merge_query_rankings
+from app.agents.support_resolution.services.context_builder import (
+    build_knowledge_context,
+)
+from app.agents.support_resolution.services.reranking_service import (
+    merge_query_rankings,
+)
 
 logger = logging.getLogger(__name__)
 
+
 def _trace(node: str, status: str = "completed", **details: Any) -> dict[str, Any]:
     return {"node": node, "status": status, **details}
+
 
 def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
     """Prefer workspace policies; retain conversation attachments as a fallback."""
@@ -26,7 +35,9 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
         :8000
     ].strip()
     if db is None or user_id is None:
-        empty_context, context_diagnostics = build_knowledge_context([], max_tokens=3500)
+        empty_context, context_diagnostics = build_knowledge_context(
+            [], max_tokens=3500
+        )
         return {
             "evidence": [],
             "knowledge_context": empty_context,
@@ -36,7 +47,9 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
                     evidence_count=0,
                     reason="database_context_unavailable",
                 ),
-                _trace("build_knowledge_context", evidence_count=0, **context_diagnostics),
+                _trace(
+                    "build_knowledge_context", evidence_count=0, **context_diagnostics
+                ),
             ],
         }
 
@@ -51,7 +64,12 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
         for query_index, retrieval_query in enumerate(queries, start=1):
             query_started = perf_counter()
             workspace_result = retrieve_workspace(
-                db, user_id, retrieval_query, candidate_k=16, result_k=8, max_context_chars=8000
+                db,
+                user_id,
+                retrieval_query,
+                candidate_k=16,
+                result_k=8,
+                max_context_chars=8000,
             )
             retrieval_diagnostics[f"workspace_query_{query_index}"] = {
                 **(workspace_result.get("retrieval_diagnostics", {}) or {}),
@@ -73,22 +91,32 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
                     location_value = metadata["sheet"]
                     citation_location = f"sheet {location_value}"
                 else:
-                    location_value = metadata.get("source") or f"chunk {metadata.get('chunk_index', index)}"
+                    location_value = (
+                        metadata.get("source")
+                        or f"chunk {metadata.get('chunk_index', index)}"
+                    )
                     citation_location = str(location_value)
-                metadata.update({
-                    "file_id": file_id,
-                    "source": source,
-                    "conversation_id": "__workspace__",
-                    "location": str(location_value),
-                    "citation": f"[{source}, {citation_location}]",
-                })
-                candidates.append(RetrievalHit(
-                    document=Document(page_content=str(item.get("content", ""))[:5000], metadata=metadata),
-                    score=float(item.get("score") or 0.0),
-                    source_method=str(item.get("retrieval_method", "hybrid")),
-                    rank=int(item.get("rank") or index),
-                    debug={"query_index": query_index},
-                ))
+                metadata.update(
+                    {
+                        "file_id": file_id,
+                        "source": source,
+                        "conversation_id": "__workspace__",
+                        "location": str(location_value),
+                        "citation": f"[{source}, {citation_location}]",
+                    }
+                )
+                candidates.append(
+                    RetrievalHit(
+                        document=Document(
+                            page_content=str(item.get("content", ""))[:5000],
+                            metadata=metadata,
+                        ),
+                        score=float(item.get("score") or 0.0),
+                        source_method=str(item.get("retrieval_method", "hybrid")),
+                        rank=int(item.get("rank") or index),
+                        debug={"query_index": query_index},
+                    )
+                )
     except Exception as exc:
         logger.warning(
             "Workspace ticket knowledge retrieval failed: %s",
@@ -133,7 +161,9 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
                         result_k=8,
                         max_context_chars=8000,
                     )
-                    retrieval_diagnostics[f"conversation:{conversation_id}:query_{query_index}"] = {
+                    retrieval_diagnostics[
+                        f"conversation:{conversation_id}:query_{query_index}"
+                    ] = {
                         **(retrieved.get("retrieval_diagnostics", {}) or {}),
                         "elapsed_ms": round((perf_counter() - query_started) * 1000, 3),
                     }
@@ -174,7 +204,9 @@ def retrieve_ticket_knowledge(state: ResolutionState) -> dict[str, Any]:
                                     metadata=metadata,
                                 ),
                                 score=float(item.get("score") or 0.0),
-                                source_method=str(item.get("retrieval_method", "hybrid")),
+                                source_method=str(
+                                    item.get("retrieval_method", "hybrid")
+                                ),
                                 rank=int(item.get("rank") or index),
                                 debug={"query_index": query_index},
                             )

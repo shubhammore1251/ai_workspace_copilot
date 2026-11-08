@@ -19,7 +19,9 @@ class FakeDB:
 
 
 def test_retrieve_returns_empty_without_eligible_files():
-    result = retrieval_service.retrieve(FakeDB(), uuid.uuid4(), "question", uuid.uuid4())
+    result = retrieval_service.retrieve(
+        FakeDB(), uuid.uuid4(), "question", uuid.uuid4()
+    )
     assert result["results"] == []
     assert result["context"] == ""
     assert result["retrieval"] == ["vector", "bm25", "rrf", "reranking"]
@@ -61,7 +63,7 @@ def test_workspace_summary_loads_chunks_across_all_eligible_files(monkeypatch):
     monkeypatch.setattr(
         retrieval_service,
         "eligible_file_ids",
-        lambda db, uid, cid, *, scope="both": (
+        lambda db, uid, cid, *, scope="both", ticket_id=None: (
             file_ids if scope == "workspace" else []
         ),
     )
@@ -69,14 +71,18 @@ def test_workspace_summary_loads_chunks_across_all_eligible_files(monkeypatch):
         retrieval_service,
         "retrieve_all_file_chunks",
         lambda **kwargs: [
-            RetrievalHit(document=doc, score=1.0, source_method="indexed_document_chunks")
+            RetrievalHit(
+                document=doc, score=1.0, source_method="indexed_document_chunks"
+            )
             for doc in docs
         ],
     )
     monkeypatch.setattr(
         retrieval_service,
         "get_vector_store",
-        lambda: (_ for _ in ()).throw(AssertionError("summary should not use top-k search")),
+        lambda: (_ for _ in ()).throw(
+            AssertionError("summary should not use top-k search")
+        ),
     )
 
     result = retrieval_service.retrieve(
@@ -103,7 +109,7 @@ def test_regular_question_keeps_existing_semantic_retrieval_path(monkeypatch):
     conversation_id = uuid.uuid4()
     calls = []
 
-    def fake_eligible(db, uid, cid, *, scope="both"):
+    def fake_eligible(db, uid, cid, *, scope="both", ticket_id=None):
         calls.append(scope)
         return []
 
@@ -115,3 +121,196 @@ def test_regular_question_keeps_existing_semantic_retrieval_path(monkeypatch):
     assert result["results"] == []
     assert result["summary_mode"] is False
     assert calls == ["workspace", "conversation"]
+
+
+def test_explicit_attachment_analysis_loads_all_chunks_for_only_selected_file(
+    monkeypatch,
+):
+    user_id = uuid.uuid4()
+    conversation_id = uuid.uuid4()
+    selected_file_id = str(uuid.uuid4())
+    unrelated_file_id = str(uuid.uuid4())
+    docs = [
+        Document(
+            page_content="Refund policy from the selected attachment.",
+            metadata={
+                "user_id": str(user_id),
+                "conversation_id": str(conversation_id),
+                "scope": "ticket",
+                "file_id": selected_file_id,
+                "filename": "CraveKart_Policy.docx",
+                "chunk_index": 0,
+            },
+        )
+    ]
+
+    class AttachmentDB:
+        def scalars(self, statement):
+            class Values:
+                def all(self):
+                    return [uuid.UUID(selected_file_id)]
+
+            return Values()
+
+    monkeypatch.setattr(
+        retrieval_service,
+        "retrieve_all_file_chunks",
+        lambda **kwargs: (
+            [
+                RetrievalHit(
+                    document=doc, score=1.0, source_method="indexed_document_chunks"
+                )
+                for doc in docs
+            ]
+            if kwargs["eligible_file_ids"] == [selected_file_id]
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        retrieval_service,
+        "eligible_file_ids",
+        lambda db, uid, cid, *, scope="both": (
+            [unrelated_file_id] if scope == "workspace" else []
+        ),
+    )
+    monkeypatch.setattr(
+        retrieval_service,
+        "get_vector_store",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("attachment analysis must load all selected-file chunks")
+        ),
+    )
+
+    result = retrieval_service.retrieve(
+        AttachmentDB(),
+        user_id,
+        "Analyze the attached file and explain its relevance to this ticket.",
+        conversation_id,
+        attachment_file_ids=[selected_file_id],
+        ticket_id=uuid.uuid4(),
+    )
+
+    assert result["retrieval_scope"] == "attachment"
+    assert result["summary_mode"] is True
+    assert result["attachment_file_ids"] == [selected_file_id]
+    assert "selected attachment" in result["context"]
+    assert unrelated_file_id not in result["attachment_file_ids"]
+
+
+def test_complete_table_extraction_loads_all_selected_attachment_chunks(monkeypatch):
+    user_id = uuid.uuid4()
+    conversation_id = uuid.uuid4()
+    selected_file_id = str(uuid.uuid4())
+    calls = []
+
+    class AttachmentDB:
+        def scalars(self, statement):
+            class Values:
+                def all(self):
+                    return [uuid.UUID(selected_file_id)]
+
+            return Values()
+
+    def load_all(**kwargs):
+        calls.append(kwargs)
+        return [
+            RetrievalHit(
+                document=Document(
+                    page_content=f"Table row {index}: ND-{1040 + index} | 31 | 22 | 71%",
+                    metadata={
+                        "user_id": str(user_id),
+                        "conversation_id": str(conversation_id),
+                        "file_id": selected_file_id,
+                        "filename": "Nimbusdesk_Knowledge_Base.pdf",
+                        "page": 2,
+                        "chunk_index": index,
+                    },
+                ),
+                score=1.0,
+                source_method="indexed_document_chunks",
+            )
+            for index in range(3)
+        ]
+
+    monkeypatch.setattr(retrieval_service, "retrieve_all_file_chunks", load_all)
+    monkeypatch.setattr(
+        retrieval_service,
+        "get_vector_store",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("complete table extraction must not use top-k retrieval")
+        ),
+    )
+
+    result = retrieval_service.retrieve(
+        AttachmentDB(),
+        user_id,
+        "Extract the complete weekly ticket analysis table from the attached PDF.",
+        conversation_id,
+        attachment_file_ids=[selected_file_id],
+        ticket_id=uuid.uuid4(),
+    )
+
+    assert result["summary_mode"] is True
+    assert len(calls) == 1
+    assert calls[0]["eligible_file_ids"] == [selected_file_id]
+    assert (
+        result["retrieval_diagnostics"]["attachment"]["mode"]
+        == "all_selected_file_chunks"
+    )
+    assert "Table row 2" in result["context"]
+
+
+def test_document_key_findings_followup_loads_all_selected_attachment_chunks(monkeypatch):
+    user_id = uuid.uuid4()
+    conversation_id = uuid.uuid4()
+    selected_file_id = str(uuid.uuid4())
+
+    class AttachmentDB:
+        def scalars(self, statement):
+            class Values:
+                def all(self):
+                    return [uuid.UUID(selected_file_id)]
+
+            return Values()
+
+    monkeypatch.setattr(
+        retrieval_service,
+        "retrieve_all_file_chunks",
+        lambda **kwargs: [
+            RetrievalHit(
+                document=Document(
+                    page_content="Page 2 table: ND-1042 | 31 | 22 | 71%",
+                    metadata={
+                        "user_id": str(user_id),
+                        "conversation_id": str(conversation_id),
+                        "file_id": selected_file_id,
+                        "filename": "Nimbusdesk_Knowledge_Base.pdf",
+                        "page": 2,
+                        "chunk_index": 1,
+                    },
+                ),
+                score=1.0,
+                source_method="indexed_document_chunks",
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        retrieval_service,
+        "get_vector_store",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("document follow-up must load all selected-file chunks")
+        ),
+    )
+
+    result = retrieval_service.retrieve(
+        AttachmentDB(),
+        user_id,
+        "Explain the key findings from this document in simple English.",
+        conversation_id,
+        attachment_file_ids=[selected_file_id],
+        ticket_id=uuid.uuid4(),
+    )
+
+    assert result["summary_mode"] is True
+    assert result["retrieval_diagnostics"]["attachment"]["mode"] == "all_selected_file_chunks"
+    assert "ND-1042" in result["context"]

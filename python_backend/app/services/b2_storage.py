@@ -17,13 +17,9 @@ def _validate_configuration() -> None:
         "B2_REGION": settings.b2_region,
     }
 
-    missing = [
-        key for key, value in required.items() if not value
-    ]
+    missing = [key for key, value in required.items() if not value]
     if missing:
-        raise RuntimeError(
-            f"Missing Backblaze configuration: {', '.join(missing)}"
-        )
+        raise RuntimeError(f"Missing Backblaze configuration: {', '.join(missing)}")
 
 
 @lru_cache(maxsize=1)
@@ -51,21 +47,25 @@ def build_object_key(
 ) -> str:
     """Build a conversation-scoped B2 object key."""
 
+    # Conversation scope is normally a single UUID. Ticket uploads deliberately
+    # use a nested scope: ``ticket-<ticket-id>/<ticket-conversation-id>``.
+    # Validate each path segment independently so this supported hierarchy does
+    # not weaken traversal protection for any individual segment.
     identifiers = {
         "user_id": user_id,
-        "conversation_id": conversation_id,
         "file_id": file_id,
         "filename": filename,
     }
 
     for name, value in identifiers.items():
-        if (
-            not value
-            or value in {".", ".."}
-            or "/" in value
-            or "\\" in value
-        ):
+        if not value or value in {".", ".."} or "/" in value or "\\" in value:
             raise ValueError(f"Invalid object-key component: {name}")
+
+    conversation_parts = conversation_id.split("/") if conversation_id else []
+    if not conversation_parts or any(
+        not part or part in {".", ".."} or "\\" in part for part in conversation_parts
+    ):
+        raise ValueError("Invalid object-key component: conversation_id")
 
     prefix = settings.b2_file_prefix.strip("/")
 
@@ -74,7 +74,7 @@ def build_object_key(
         for part in (
             prefix,
             user_id,
-            conversation_id,
+            *conversation_parts,
             file_id,
             filename,
         )
