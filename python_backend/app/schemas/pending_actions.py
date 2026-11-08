@@ -13,6 +13,8 @@ class PendingActionResponse(BaseModel):
     id: UUID
     conversation_id: UUID | None
     origin_message_id: UUID | None = None
+    ticket_conversation_id: UUID | None = None
+    ticket_origin_message_id: UUID | None = None
     provider: str
     tool_name: str
     operation_type: str

@@ -156,6 +156,8 @@ export interface TicketChatExecutionStatus {
   conversation_id: string;
   pending_action?: {
     id: string;
+    ticket_conversation_id?: string | null;
+    ticket_origin_message_id?: string | null;
     provider: string;
     tool_name: string;
     operation_type: string;
@@ -210,6 +212,13 @@ export const ticketsApi = {
     attachmentFileIds: string[] = [],
     selectedConnectionId?: string | null,
     selectedActionName?: string | null,
+    emailComposition?: {
+      to: string[];
+      cc: string[];
+      bcc: string[];
+      subject: string;
+      body: string;
+    } | null,
   ) =>
     apiPost<TicketChatResponse>(
       API_URLS.tickets.chat(ticketId),
@@ -219,6 +228,7 @@ export const ticketsApi = {
         attachment_file_ids: attachmentFileIds,
         selected_connection_id: selectedConnectionId ?? null,
         selected_action_name: selectedActionName ?? null,
+        email_composition: emailComposition ?? null,
       },
       { timeout: 30000 },
     ),

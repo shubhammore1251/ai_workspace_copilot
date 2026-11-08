@@ -20,6 +20,14 @@ from app.services.composio_tool_service import (
     get_integration_registry,
 )
 from app.services.pending_action_service import create_pending_action
+from app.services.gmail_result_normalizer import (
+    _apply_gmail_count_from_schema,
+    _extract_gmail_message_records,
+    _gmail_detail_arguments,
+    _gmail_headers,
+    _normalize_gmail_result,
+    _requested_gmail_count,
+)
 from app.models.connector_connection import ConnectorConnection
 from app.tools.registry import (
     PROVIDERS,
@@ -178,6 +186,36 @@ def _json_safe_value(value: Any) -> Any:
         return str(value)[:MAX_TOOL_OUTPUT_CHARS]
 
 
+def _missing_required_tool_arguments(tool: Any, arguments: dict[str, Any]) -> list[str]:
+    """Return required top-level tool fields that are absent or empty."""
+    schema = getattr(tool, "args_schema", None)
+    if schema is None:
+        return []
+    try:
+        if hasattr(schema, "model_json_schema"):
+            schema_data = schema.model_json_schema()
+        elif hasattr(schema, "schema"):
+            schema_data = schema.schema()
+        elif isinstance(schema, dict):
+            schema_data = schema
+        else:
+            return []
+    except Exception:
+        logger.exception(
+            "Could not inspect required arguments for tool %s",
+            getattr(tool, "name", "unknown"),
+        )
+        return []
+
+    required = schema_data.get("required", []) if isinstance(schema_data, dict) else []
+    missing = []
+    for field in required:
+        value = arguments.get(field)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            missing.append(str(field))
+    return missing
+
+
 def _normalize_tool_arguments(
     tool_name: str,
     arguments: Any,
@@ -205,6 +243,57 @@ def _normalize_tool_arguments(
                     break
         for alias in ("to", "recipient", "email"):
             normalized.pop(alias, None)
+
+        # The worker separates the current request from the prior assistant
+        # draft. Extract the recipient only from the current request so an old
+        # address appearing in the draft/history cannot become the recipient.
+        current_request = user_query
+        draft_text = ""
+        draft_marker = re.search(
+            r"PRIOR ASSISTANT DRAFT[^\n]*:\s*(.*)$",
+            user_query,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if draft_marker:
+            draft_text = draft_marker.group(1).strip()
+            current_request = user_query[: draft_marker.start()]
+
+        if not normalized.get("recipient_email"):
+            recipient_match = re.search(
+                r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+                current_request,
+                re.IGNORECASE,
+            )
+            if recipient_match:
+                normalized["recipient_email"] = recipient_match.group(0)
+
+        # Prefer the prior assistant draft's subject/body when the worker has
+        # attached one after an explicit reuse request. Do not manufacture a
+        # subject or body if neither the tool call nor the draft supplies it.
+        subject_source = draft_text or current_request
+        if not normalized.get("subject"):
+            subject_match = re.search(
+                r"(?im)^\s*subject\s*:\s*(.+?)\s*$", subject_source
+            )
+            if subject_match:
+                normalized["subject"] = subject_match.group(1).strip()
+
+        if not normalized.get("body") and draft_text:
+            body_match = re.search(
+                r"(?im)^\s*subject\s*:\s*.+?\r?\n(.*)$",
+                draft_text,
+                re.DOTALL,
+            )
+            body = body_match.group(1).strip() if body_match else draft_text
+            # Evidence/citation UI appended to an assistant response is not
+            # part of the email body.
+            body = re.split(
+                r"(?im)^\s*(?:supporting evidence|sources? & citations)\b.*$",
+                body,
+                maxsplit=1,
+            )[0].rstrip()
+            if body:
+                normalized["body"] = body
 
     # Generic "recent emails" requests must mean the Primary Inbox, not
     # Gmail's entire mailbox (which can include Promotions, Sent, etc.).
@@ -408,6 +497,7 @@ def run_tools_actions_agent(
     selected_action_name: str | None = None,
     ticket_conversation_id: uuid.UUID | None = None,
     ticket_origin_message_id: uuid.UUID | None = None,
+    structured_arguments: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the explicitly selected Composio action; LLM only prepares arguments."""
     # Connection status is an internal registry read, not a Composio action.
@@ -768,6 +858,33 @@ def run_tools_actions_agent(
             call.get("args") or {},
             user_query=query,
         )
+        if tool_name.upper() == "GMAIL_SEND_EMAIL" and structured_arguments is not None:
+            # Recipients and manually supplied content from the explicit form are
+            # authoritative; the model may only fill blank subject/body fields.
+            structured = structured_arguments
+            recipients = []
+            for field in ("to", "cc", "bcc"):
+                values = structured.get(field) or []
+                if isinstance(values, list):
+                    recipients.extend(
+                        v.strip() for v in values if isinstance(v, str) and v.strip()
+                    )
+            if not recipients:
+                return _failed(
+                    "Add at least one recipient before preparing this email.",
+                    "email_recipient_required",
+                )
+            arguments["recipient_email"] = ", ".join(recipients)
+            for field in ("subject", "body"):
+                value = structured.get(field)
+                if isinstance(value, str) and value.strip():
+                    arguments[field] = value.strip()
+            # Composio's current Gmail action accepts a single recipient field.
+            # Keep CC/BCC separately only if the selected action schema supports them.
+            if structured.get("cc"):
+                arguments["cc"] = ", ".join(structured["cc"])
+            if structured.get("bcc"):
+                arguments["bcc"] = ", ".join(structured["bcc"])
 
         tool = by_name.get(tool_name)
 
@@ -778,6 +895,7 @@ def run_tools_actions_agent(
                 details={"tool_name": tool_name},
             )
 
+        arguments = _apply_gmail_count_from_schema(tool_name, arguments, tool, query)
         access = classify_tool_name(tool_name)
 
         if access not in {"read", "write"}:
@@ -795,9 +913,13 @@ def run_tools_actions_agent(
             and selected_action_name
             and tool_name.casefold() == selected_action_name.casefold()
         )
-        if access == "write" and not selected_action_authorized and not _explicit_write_authorized(
-            query,
-            tool_name,
+        if (
+            access == "write"
+            and not selected_action_authorized
+            and not _explicit_write_authorized(
+                query,
+                tool_name,
+            )
         ):
             logger.info(
                 "Blocked write tool because the current user request did not "
@@ -821,6 +943,19 @@ def run_tools_actions_agent(
             ).model_dump(mode="json")
 
         if access == "write":
+            missing_arguments = _missing_required_tool_arguments(tool, arguments)
+            if missing_arguments:
+                return _failed(
+                    "The action could not be prepared because required details are missing: "
+                    + ", ".join(missing_arguments)
+                    + ". Please provide those details and try again. No pending action was created.",
+                    "tool_arguments_incomplete",
+                    details={
+                        "tool_name": tool_name,
+                        "missing_arguments": missing_arguments,
+                    },
+                )
+
             metadata = getattr(tool, "metadata", None) or {}
             raw_connection_id = metadata.get("connector_connection_id")
             provider = metadata.get("provider") or provider_for_tool_name(tool_name)
@@ -923,18 +1058,61 @@ def run_tools_actions_agent(
                 },
             )
 
+        if tool_name.upper() in {
+            "GMAIL_FETCH_EMAILS",
+            "GMAIL_SEARCH_EMAILS",
+            "GMAIL_LIST_MESSAGES",
+        }:
+            records = _extract_gmail_message_records(output)
+            needs_details = any(
+                not (
+                    _gmail_headers(record).get("from")
+                    and _gmail_headers(record).get("subject")
+                    and _gmail_headers(record).get("date")
+                )
+                for record in records
+            )
+            detail_tool = by_name.get("GMAIL_GET_EMAIL")
+            if needs_details and detail_tool is not None:
+                requested_count = _requested_gmail_count(query) or len(records)
+                detailed_records = []
+                for record in records[:requested_count]:
+                    message_id = record.get("id") or record.get("message_id")
+                    if not message_id:
+                        continue
+                    detail_arguments = _gmail_detail_arguments(
+                        detail_tool, str(message_id)
+                    )
+                    if detail_arguments is None:
+                        continue
+                    try:
+                        detail_output = detail_tool.invoke(detail_arguments)
+                    except Exception:
+                        logger.exception(
+                            "Gmail detail lookup failed for message %s", message_id
+                        )
+                        continue
+                    detailed_records.append(detail_output)
+                if detailed_records:
+                    output = {"messages": detailed_records}
+
+        normalized_output = (
+            _normalize_gmail_result(output)
+            if tool_name.upper().startswith("GMAIL_")
+            else output
+        )
         tool_results.append(
             {
                 "tool_name": tool_name,
                 "access": access,
-                "result": _json_safe_value(output),
+                "result": _json_safe_value(normalized_output),
             }
         )
 
         messages.append(response)
         messages.append(
             ToolMessage(
-                content=_json_safe(output),
+                content=_json_safe(normalized_output),
                 tool_call_id=str(call.get("id") or f"tool_step_{len(tool_results)}"),
                 name=tool_name,
             )

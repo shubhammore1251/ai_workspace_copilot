@@ -43,6 +43,7 @@ class TicketChatExecution(Base):
         nullable=True,
     )
     selected_action_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    email_composition: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="queued", index=True
     )

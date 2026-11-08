@@ -569,6 +569,7 @@ class TicketChatRequest(BaseModel):
     attachment_file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     selected_connection_id: uuid.UUID | None = None
     selected_action_name: str | None = Field(default=None, max_length=160)
+    email_composition: dict | None = None
 
 
 @router.get("/{ticket_id}/intelligence")
@@ -660,6 +661,38 @@ def chat_with_ticket(
         raise HTTPException(
             422, "A connected tool and action must be selected together."
         )
+    email_composition = None
+    if payload.email_composition is not None:
+        if (payload.selected_action_name or "").upper() != "GMAIL_SEND_EMAIL":
+            raise HTTPException(
+                422, "Email composition is only valid for Gmail Send Email."
+            )
+        raw = payload.email_composition
+        recipients = {}
+        for key in ("to", "cc", "bcc"):
+            values = raw.get(key) or []
+            if isinstance(values, str):
+                values = [part.strip() for part in values.split(",") if part.strip()]
+            if not isinstance(values, list) or any(
+                not isinstance(v, str) or "@" not in v for v in values
+            ):
+                raise HTTPException(422, f"Invalid email address in {key.upper()}.")
+            recipients[key] = list(
+                dict.fromkeys(v.strip() for v in values if v.strip())
+            )
+        if not any(recipients.values()):
+            raise HTTPException(422, "Enter at least one To, CC, or BCC recipient.")
+        subject = raw.get("subject", "")
+        body = raw.get("body", "")
+        if (
+            not isinstance(subject, str)
+            or len(subject) > 998
+            or not isinstance(body, str)
+            or len(body) > 50000
+        ):
+            raise HTTPException(422, "Email subject or body is invalid or too long.")
+        email_composition = {**recipients, "subject": subject.strip(), "body": body}
+
     selected_connection = None
     if payload.selected_connection_id:
         from app.models.connector_connection import ConnectorConnection
@@ -743,6 +776,7 @@ def chat_with_ticket(
         attachment_file_ids=[str(file_id) for file_id in attachment_ids],
         selected_connection_id=payload.selected_connection_id,
         selected_action_name=payload.selected_action_name,
+        email_composition=email_composition,
         status="queued",
     )
     db.add(execution)
@@ -834,6 +868,12 @@ def get_ticket_chat_execution(
     if action is not None:
         pending_action = {
             "id": str(action.id),
+            "ticket_conversation_id": str(action.ticket_conversation_id)
+            if action.ticket_conversation_id
+            else None,
+            "ticket_origin_message_id": str(action.ticket_origin_message_id)
+            if action.ticket_origin_message_id
+            else None,
             "provider": action.provider,
             "tool_name": action.tool_name,
             "operation_type": action.operation_type,

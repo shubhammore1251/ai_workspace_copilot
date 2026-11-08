@@ -22,6 +22,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  ExternalLink,
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -47,6 +48,13 @@ import { Button } from "@/components/ui/button";
 
 import { Textarea } from "@/components/ui/textarea";
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -56,7 +64,6 @@ import {
 
 import {
   ticketsApi,
-  type TicketChatCitation,
   type TicketConversationMessage,
   type TicketConversationSummary,
 } from "@/lib/api/services/tickets";
@@ -71,12 +78,6 @@ type ConfirmationAction =
   | null;
 
 type MessageContextMenu = { x: number; y: number; content: string } | null;
-
-function citationTitle(citation: TicketChatCitation) {
-  if (citation.url) return citation.title || "Open supporting source";
-
-  return "Support knowledge";
-}
 
 function connectorToolLabel(connection: ConnectorConnection): string {
   const provider = String(connection.provider || "").trim();
@@ -150,6 +151,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   );
 
   const [selectedActionName, setSelectedActionName] = useState("");
+  const [emailTo, setEmailTo] = useState("");
+  const [emailCc, setEmailCc] = useState("");
+  const [emailBcc, setEmailBcc] = useState("");
 
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
 
@@ -177,6 +181,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   const [messageContextMenu, setMessageContextMenu] =
     useState<MessageContextMenu>(null);
+
+  const [citationDrawerMessage, setCitationDrawerMessage] =
+    useState<TicketConversationMessage | null>(null);
 
   const messageScrollRef = useRef<HTMLDivElement>(null);
 
@@ -493,9 +500,47 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       return;
     }
 
+    const isGmailSend = selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL";
+    const splitEmails = (value: string) =>
+      value
+        .split(/[;,\s]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    const emailComposition = isGmailSend
+      ? {
+          to: splitEmails(emailTo),
+          cc: splitEmails(emailCc),
+          bcc: splitEmails(emailBcc),
+          subject: "",
+          body: "",
+        }
+      : null;
+    if (
+      isGmailSend &&
+      ![
+        ...(emailComposition?.to ?? []),
+        ...(emailComposition?.cc ?? []),
+        ...(emailComposition?.bcc ?? []),
+      ].length
+    ) {
+      toast.error("Enter at least one To, CC, or BCC recipient.");
+      return;
+    }
+
     const optimisticId = `optimistic-${Date.now()}`;
 
     const timestamp = new Date().toISOString();
+    const selectedConnection = connectedTools.find(
+      (connection) => connection.id === selectedToolId,
+    );
+    const optimisticToolSelection =
+      selectedConnection && selectedActionName
+        ? {
+            connection_id: selectedConnection.id,
+            provider: selectedConnection.provider,
+            action_name: selectedActionName,
+          }
+        : null;
 
     setMessages((current) => [
       ...current,
@@ -508,6 +553,8 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         content,
 
         citations: [],
+
+        tool_selection: optimisticToolSelection,
 
         created_at: timestamp,
       },
@@ -593,9 +640,17 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         selectedToolId || null,
 
         selectedActionName || null,
+        emailComposition,
       );
 
       setSelectedFiles([]);
+      setSelectedToolId("");
+      setSelectedActionName("");
+      if (isGmailSend) {
+        setEmailTo("");
+        setEmailCc("");
+        setEmailBcc("");
+      }
 
       if (fileInputRef.current) fileInputRef.current.value = "";
 
@@ -689,7 +744,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   };
 
   return (
-    <section className="grid h-[min(760px,calc(100dvh-250px))] min-h-[500px] min-w-0 grid-rows-[180px_minmax(0,1fr)] gap-3 overflow-hidden xl:grid-cols-[250px_minmax(0,1fr)] xl:grid-rows-1">
+    <section className="grid h-[min(900px,calc(100dvh-150px))] min-h-[680px] min-w-0 grid-rows-[180px_minmax(0,1fr)] gap-3 overflow-hidden xl:grid-cols-[250px_minmax(0,1fr)] xl:grid-rows-1">
       <aside className="min-h-0 overflow-y-auto rounded-xl border bg-card p-3">
         <div className="flex items-center justify-between gap-2 px-1 py-1">
           <div>
@@ -955,81 +1010,193 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             </div>
           )}
 
-          {messages.map((message) => (
-            <div
-              key={message.id}
-              className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-            >
+          {messages.map((message, messageIndex) => {
+            const previousMessage =
+              messageIndex > 0 ? messages[messageIndex - 1] : null;
+            const relatedPendingActions =
+              message.role === "assistant" &&
+              previousMessage?.role === "user" &&
+              /approval\s+(?:is\s+)?required|review\s+the\s+pending\s+action/i.test(
+                message.content,
+              )
+                ? pendingActions.filter(
+                    (action) =>
+                      action.ticket_conversation_id === activeConversationId &&
+                      action.ticket_origin_message_id === previousMessage.id &&
+                      action.status === "pending_approval",
+                  )
+                : [];
+
+            return (
               <div
-                onContextMenu={(event) => {
-                  event.preventDefault();
-
-                  setMessageContextMenu({
-                    x: Math.min(event.clientX, window.innerWidth - 180),
-
-                    y: Math.min(event.clientY, window.innerHeight - 70),
-
-                    content: message.content,
-                  });
-                }}
-                className={`max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`}
+                key={message.id}
+                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
               >
-                <p className="whitespace-pre-wrap text-sm leading-6">
-                  {message.content}
-                </p>
-                {message.role === "user" && message.tool_selection && (
-                  <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] text-primary-foreground/80">
-                    Tool: {message.tool_selection.provider || "Connected tool"}{" "}
-                    · {message.tool_selection.action_name}
-                  </div>
-                )}
+                <div
+                  onContextMenu={(event) => {
+                    event.preventDefault();
 
-                {message.localStatus === "failed" && (
-                  <p className="mt-1 text-xs text-red-300">
-                    Not sent — edit the message and try again.
+                    setMessageContextMenu({
+                      x: Math.min(event.clientX, window.innerWidth - 180),
+
+                      y: Math.min(event.clientY, window.innerHeight - 70),
+
+                      content: message.content,
+                    });
+                  }}
+                  className={`max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`}
+                >
+                  <p className="whitespace-pre-wrap text-sm leading-6">
+                    {message.content}
                   </p>
-                )}
-
-                {message.role !== "user" && message.citations?.length > 0 && (
-                  <details className="mt-3 border-t border-border/70 pt-2">
-                    <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-                      Supporting evidence ({message.citations.length})
-                    </summary>
-
-                    <div className="mt-2 space-y-2">
-                      {message.citations.map((citation, index) => (
-                        <div
-                          key={`${citation.url || citation.citation || index}`}
-                          className="rounded-lg border bg-background/70 p-2.5"
-                        >
-                          {citation.url ? (
-                            <a
-                              href={citation.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-xs font-medium text-primary hover:underline"
-                            >
-                              {citationTitle(citation)}
-                            </a>
-                          ) : (
-                            <p className="text-xs font-medium">
-                              {citationTitle(citation)}
-                            </p>
-                          )}
-
-                          {citation.excerpt && (
-                            <p className="mt-1 line-clamp-4 text-xs leading-5 text-muted-foreground">
-                              {citation.excerpt}
-                            </p>
-                          )}
-                        </div>
-                      ))}
+                  {message.role === "user" && message.tool_selection && (
+                    <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] font-medium text-primary-foreground/85">
+                      @
+                      {String(
+                        message.tool_selection.provider || "tool",
+                      ).toLowerCase()}
                     </div>
-                  </details>
-                )}
+                  )}
+
+                  {relatedPendingActions.map((action) => (
+                    <div
+                      key={action.id}
+                      className="mt-3 rounded-xl border bg-background p-3 text-foreground shadow-sm"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-xs font-semibold">
+                          Approval required
+                        </p>
+                        <span className="rounded-full bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          Pending
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        @{action.provider.toLowerCase()} · {action.summary}
+                      </p>
+                      <div className="mt-3 flex flex-wrap justify-end gap-2">
+                        <Button
+                          size="sm"
+                          disabled={actionBusy === action.id}
+                          onClick={async () => {
+                            setActionBusy(action.id);
+                            try {
+                              const result = await pendingActionsApi.approve(
+                                action.id,
+                              );
+                              setPendingActions((items) =>
+                                items.map((item) =>
+                                  item.id === action.id ? result.action : item,
+                                ),
+                              );
+                              setMessages((items) => [
+                                ...items,
+                                {
+                                  id:
+                                    result.assistant_message?.id ??
+                                    `pending-action-${action.id}-${result.action.status}`,
+                                  role: "assistant",
+                                  content: result.message,
+                                  citations: [],
+                                  created_at:
+                                    result.assistant_message?.created_at ??
+                                    new Date().toISOString(),
+                                },
+                              ]);
+                              if (result.action.status === "executed") {
+                                toast.success(result.message);
+                              } else {
+                                toast.error(result.message);
+                              }
+                            } catch (error) {
+                              toast.error(
+                                error instanceof Error
+                                  ? error.message
+                                  : "Action approval failed.",
+                              );
+                            } finally {
+                              setActionBusy(null);
+                            }
+                          }}
+                        >
+                          {actionBusy === action.id ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : null}
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy === action.id}
+                          onClick={async () => {
+                            setActionBusy(action.id);
+                            try {
+                              const result = await pendingActionsApi.deny(
+                                action.id,
+                              );
+                              setPendingActions((items) =>
+                                items.map((item) =>
+                                  item.id === action.id ? result.action : item,
+                                ),
+                              );
+                              setMessages((items) => [
+                                ...items,
+                                {
+                                  id:
+                                    result.assistant_message?.id ??
+                                    `pending-action-${action.id}-${result.action.status}`,
+                                  role: "assistant",
+                                  content: result.message,
+                                  citations: [],
+                                  created_at:
+                                    result.assistant_message?.created_at ??
+                                    new Date().toISOString(),
+                                },
+                              ]);
+                              toast.success(result.message);
+                            } catch (error) {
+                              toast.error(
+                                error instanceof Error
+                                  ? error.message
+                                  : "Action cancellation failed.",
+                              );
+                            } finally {
+                              setActionBusy(null);
+                            }
+                          }}
+                        >
+                          Deny
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {message.localStatus === "failed" && (
+                    <p className="mt-1 text-xs text-red-300">
+                      Not sent — edit the message and try again.
+                    </p>
+                  )}
+
+                  {message.role !== "user" &&
+                    message.citations?.some((citation) => citation.url) && (
+                      <button
+                        type="button"
+                        onClick={() => setCitationDrawerMessage(message)}
+                        className="mt-3 inline-flex items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary hover:underline"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Sources (
+                        {
+                          message.citations.filter((citation) => citation.url)
+                            .length
+                        }
+                        )
+                      </button>
+                    )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {sending && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1038,96 +1205,6 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             </div>
           )}
         </div>
-
-        {pendingActions.length > 0 && (
-          <div className="border-t px-3 py-2">
-            {pendingActions.map((action) => (
-              <div
-                key={action.id}
-                className="mb-2 rounded-lg border bg-muted/30 p-3 text-xs"
-              >
-                <div className="font-medium">
-                  {action.provider} · {action.tool_name}
-                </div>
-
-                <p className="mt-1 text-muted-foreground">{action.summary}</p>
-
-                <div className="mt-2 flex items-center justify-between">
-                  <span>{action.status.replace(/_/g, " ")}</span>
-
-                  {action.status === "pending_approval" && (
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        disabled={actionBusy === action.id}
-                        onClick={async () => {
-                          setActionBusy(action.id);
-
-                          try {
-                            const result = await pendingActionsApi.approve(
-                              action.id,
-                            );
-
-                            setPendingActions((items) =>
-                              items.map((item) =>
-                                item.id === action.id ? result.action : item,
-                              ),
-                            );
-
-                            toast.success(result.message);
-                          } catch (error) {
-                            toast.error(
-                              error instanceof Error
-                                ? error.message
-                                : "Action approval failed.",
-                            );
-                          } finally {
-                            setActionBusy(null);
-                          }
-                        }}
-                      >
-                        Approve
-                      </Button>
-
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={actionBusy === action.id}
-                        onClick={async () => {
-                          setActionBusy(action.id);
-
-                          try {
-                            const result = await pendingActionsApi.deny(
-                              action.id,
-                            );
-
-                            setPendingActions((items) =>
-                              items.map((item) =>
-                                item.id === action.id ? result.action : item,
-                              ),
-                            );
-
-                            toast.success(result.message);
-                          } catch (error) {
-                            toast.error(
-                              error instanceof Error
-                                ? error.message
-                                : "Action cancellation failed.",
-                            );
-                          } finally {
-                            setActionBusy(null);
-                          }
-                        }}
-                      >
-                        Reject
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
 
         <form
           onSubmit={sendMessage}
@@ -1217,10 +1294,50 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             </Select>
           </div>
 
+          {selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL" && (
+            <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
+              <p className="text-sm font-medium">Email recipients</p>
+              <input
+                value={emailTo}
+                onChange={(event) => setEmailTo(event.target.value)}
+                placeholder="To (comma-separated)"
+                disabled={sending}
+                autoComplete="email"
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  value={emailCc}
+                  onChange={(event) => setEmailCc(event.target.value)}
+                  placeholder="CC (optional)"
+                  disabled={sending}
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+                <input
+                  value={emailBcc}
+                  onChange={(event) => setEmailBcc(event.target.value)}
+                  placeholder="BCC (optional)"
+                  disabled={sending}
+                  className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Describe the email in the message box below, or ask the
+                assistant to reuse its previous draft. The assistant will
+                prepare the subject and body for your review; sending still
+                requires approval.
+              </p>
+            </div>
+          )}
+
           <Textarea
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Ask about this ticket…"
+            placeholder={
+              selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL"
+                ? 'Describe the email to draft, e.g. "Write a polite update about the refund investigation" or "Use your previous response as the email body"…'
+                : "Ask about this ticket…"
+            }
             rows={3}
             maxLength={10000}
             disabled={sending}
@@ -1357,6 +1474,52 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
           </div>
         </div>
       )}
+      <Sheet
+        open={citationDrawerMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) setCitationDrawerMessage(null);
+        }}
+      >
+        <SheetContent
+          side="left"
+          className="w-full overflow-y-auto sm:max-w-lg"
+        >
+          <SheetHeader>
+            <SheetTitle>Sources & citations</SheetTitle>
+            <SheetDescription>
+              External sources used to support this response.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="space-y-3 px-4 pb-4">
+            {(citationDrawerMessage?.citations || [])
+              .filter((citation) => citation.url)
+              .map((citation, index) => (
+                <article
+                  key={`${citation.url}-${index}`}
+                  className="rounded-lg border bg-background p-3"
+                >
+                  <a
+                    href={citation.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                  >
+                    {citation.title || citation.source || "Open source"}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {citation.source || citation.url}
+                  </p>
+                  {citation.excerpt && (
+                    <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
+                      {citation.excerpt}
+                    </p>
+                  )}
+                </article>
+              ))}
+          </div>
+        </SheetContent>
+      </Sheet>
     </section>
   );
 }

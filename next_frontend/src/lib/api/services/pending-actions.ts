@@ -6,6 +6,7 @@ export interface PendingAction {
   id: string;
   conversation_id: string | null;
   origin_message_id?: string | null;
+  ticket_conversation_id?: string | null;
   ticket_origin_message_id?: string | null;
   provider: string;
   tool_name: string;
