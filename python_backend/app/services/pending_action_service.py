@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.connector_connection import ConnectorConnection
+from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
 from app.models.pending_action import PendingAction
 from app.models.conversation import Message
 from app.services.composio_tool_service import execute_composio_tool_for_connection
@@ -86,6 +87,21 @@ def create_pending_action(
     )
     if connection is None:
         raise ValueError("The connected account is no longer available.")
+    integration = db.get(IntegrationCatalog, provider)
+    action_entry = db.get(
+        IntegrationActionCatalog, str(tool_name or "").strip().upper()
+    )
+    if (
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+        or action_entry is None
+        or not action_entry.is_enabled
+    ):
+        raise ValueError(
+            "The integration or action is unavailable in the central catalog."
+        )
     origin_message_id = None
     if conversation_id is not None:
         origin_message_id = db.scalar(
@@ -218,10 +234,18 @@ def approve_and_execute_pending_action(
         db.refresh(action)
         return action
 
+    integration = db.get(IntegrationCatalog, action.provider)
+    action_entry = db.get(IntegrationActionCatalog, action.tool_name.strip().upper())
     actual_provider = provider_for_tool_name(action.tool_name)
     access = classify_tool_name(action.tool_name, action.provider)
     if (
-        actual_provider != action.provider
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+        or action_entry is None
+        or not action_entry.is_enabled
+        or actual_provider != action.provider
         or access not in {"write"}
         or catalog_action(action.tool_name, action.provider) is None
     ):

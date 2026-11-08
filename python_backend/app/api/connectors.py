@@ -11,6 +11,7 @@ from app.api.dependencies import get_current_user, require_csrf
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.connector_connection import ConnectorConnection
+from app.models.integration_catalog import IntegrationCatalog
 from app.models.support_mailbox import SupportMailbox
 from app.models.user import User
 from app.schemas.connectors import (
@@ -160,23 +161,37 @@ FAILED_COMPOSIO_STATUSES = {"FAILED", "EXPIRED", "INACTIVE", "REVOKED"}
 PENDING_COMPOSIO_STATUSES = {"INITIALIZING", "INITIATED"}
 
 
-def get_auth_config_id(provider: str) -> str:
+def get_auth_config_id(provider: str, db: Session | None = None) -> str:
     connector = CONNECTORS.get(provider)
-
     if connector is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Connector not found",
-        )
+        raise HTTPException(status_code=404, detail="Connector not found")
 
-    auth_config_id = getattr(settings, connector["setting"], "")
+    if db is None and not bool(PROVIDER_REGISTRY.get(provider, {}).get("implemented")):
+        raise HTTPException(status_code=404, detail="Integration is unavailable")
+
+    if db is not None:
+        catalog = db.get(IntegrationCatalog, provider)
+        if (
+            catalog is None
+            or catalog.status != "active"
+            or not catalog.is_enabled
+            or not catalog.is_implemented
+        ):
+            raise HTTPException(status_code=404, detail="Integration is unavailable")
+        if catalog.auth_config_id:
+            return catalog.auth_config_id
+        # One-time environment bootstrap. Once populated, the database value is authoritative.
+        env_value = str(getattr(settings, connector["setting"], "") or "").strip()
+        if env_value:
+            catalog.auth_config_id = env_value
+            db.commit()
+            db.refresh(catalog)
+        auth_config_id = catalog.auth_config_id
+    else:
+        auth_config_id = getattr(settings, connector["setting"], "")
 
     if not auth_config_id:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Connector is not configured",
-        )
-
+        raise HTTPException(status_code=503, detail="Connector is not configured")
     return auth_config_id
 
 
@@ -259,18 +274,33 @@ def _sync_connected_account_status(
 
 
 @router.get("", response_model=list[ConnectorInfo])
-def list_connectors() -> list[ConnectorInfo]:
-    """List supported integrations and whether each is configured."""
-    return [
-        ConnectorInfo(
-            provider=provider,
-            name=connector["name"],
-            logo_url=connector["logo_url"],
-            toolkit_slug=connector["toolkit_slug"],
-            configured=bool(getattr(settings, connector["setting"], "")),
+def list_connectors(db: DbSession) -> list[ConnectorInfo]:
+    """Return the central integration catalog, including unavailable entries."""
+    rows = db.scalars(
+        select(IntegrationCatalog).order_by(IntegrationCatalog.name)
+    ).all()
+    result = []
+    for row in rows:
+        connector = CONNECTORS.get(row.provider)
+        if connector is None:
+            continue
+        configured = bool(
+            row.auth_config_id or getattr(settings, connector["setting"], "")
         )
-        for provider, connector in CONNECTORS.items()
-    ]
+        available = row.status == "active" and row.is_enabled and row.is_implemented
+        result.append(
+            ConnectorInfo(
+                provider=row.provider,
+                name=row.name,
+                logo_url=row.logo_url,
+                toolkit_slug=row.toolkit_slug,
+                configured=configured,
+                status=row.status,
+                available_to_use=available,
+                is_implemented=row.is_implemented,
+            )
+        )
+    return result
 
 
 @router.post(
@@ -285,7 +315,7 @@ def connect_provider(
     payload: ConnectRequest = ConnectRequest(),
 ) -> ConnectResponse:
     """Create an OAuth link for the authenticated user."""
-    auth_config_id = get_auth_config_id(provider)
+    auth_config_id = get_auth_config_id(provider, db)
 
     mailbox = None
     if payload.purpose == "support_inbound":

@@ -6,20 +6,7 @@ from functools import lru_cache
 from app.core.config import settings
 
 
-COMPOSIO_TOOLKITS = (
-    "gmail",
-    "googlesheets",
-    "googledrive",
-    "trello",
-    "microsoft_teams",
-    "jira",
-    "googlecalendar",
-    "slack",
-    "outlook",
-    "notion",
-    "hubspot",
-    "zendesk",
-)
+COMPOSIO_TOOLKITS = ("gmail", "slack", "trello", "zendesk")
 
 
 @lru_cache(maxsize=1)

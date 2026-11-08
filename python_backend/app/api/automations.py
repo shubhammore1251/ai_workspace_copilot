@@ -12,6 +12,7 @@ from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
 from app.models.automation_rule import AutomationExecution, AutomationRule
 from app.models.connector_connection import ConnectorConnection
+from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
 from app.models.support_ticket import SupportTicket
 from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.user import User
@@ -36,7 +37,9 @@ class AutomationRuleCreate(BaseModel):
     provider: str = Field(min_length=2, max_length=50)
     tool_name: str = Field(min_length=3, max_length=160)
     arguments_template: dict[str, Any]
-    conditions: dict[str, Any] = Field(default_factory=lambda: {"logic": "all", "rules": []})
+    conditions: dict[str, Any] = Field(
+        default_factory=lambda: {"logic": "all", "rules": []}
+    )
     execution_mode: str = Field(default="auto", pattern="^(approval|auto)$")
     is_enabled: bool = True
 
@@ -56,7 +59,9 @@ class AutomationRuleUpdate(BaseModel):
 
     @field_validator("conditions")
     @classmethod
-    def validate_rule_conditions(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def validate_rule_conditions(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
         return validate_conditions(value) if value is not None else None
 
 
@@ -127,12 +132,25 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
     if connection is None:
         raise HTTPException(404, "Connected general-purpose integration not found")
 
+    integration = db.get(IntegrationCatalog, connection.provider)
+    if (
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+    ):
+        raise HTTPException(404, "Integration is unavailable")
+
     if not connection.composio_user_id:
-        raise HTTPException(409, "The integration is missing its Composio user identifier")
+        raise HTTPException(
+            409, "The integration is missing its Composio user identifier"
+        )
 
     toolkit_slug = (connection.toolkit_slug or connection.provider).strip().lower()
     if not toolkit_slug:
-        raise HTTPException(409, "The integration is missing its Composio toolkit identifier")
+        raise HTTPException(
+            409, "The integration is missing its Composio toolkit identifier"
+        )
 
     try:
         # The DB connection row above is checked on every request. Cache only
@@ -140,7 +158,21 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
         cache_key = f"awc:composio-actions:{connection.id}:{connection.connected_account_id}:{toolkit_slug}"
         cached_actions = get_json(cache_key)
         if cached_actions is not None:
-            return {"provider": connection.provider, "actions": cached_actions}
+            enabled_names = {
+                row.action_name
+                for row in db.scalars(
+                    select(IntegrationActionCatalog).where(
+                        IntegrationActionCatalog.provider == connection.provider,
+                        IntegrationActionCatalog.is_enabled.is_(True),
+                    )
+                ).all()
+            }
+            return {
+                "provider": connection.provider,
+                "actions": [
+                    item for item in cached_actions if item.get("name") in enabled_names
+                ],
+            }
 
         discovered_tools = get_composio_client().tools.get(
             connection.composio_user_id,
@@ -150,19 +182,24 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
 
         action_map: dict[str, dict[str, Any]] = {}
         for tool in discovered_tools or []:
-            name = _composio_tool_value(tool, "name") or _composio_tool_value(tool, "slug")
+            name = _composio_tool_value(tool, "name") or _composio_tool_value(
+                tool, "slug"
+            )
             if not name:
                 continue
             name = str(name).strip().upper()
             catalog_entry = catalog_action(name, connection.provider)
-            if catalog_entry is None:
+            db_action = db.get(IntegrationActionCatalog, name)
+            if catalog_entry is None or db_action is None or not db_action.is_enabled:
                 continue
             if classify_tool_name(name, connection.provider) not in {"read", "write"}:
                 continue
             action_map[name] = {
                 "name": name,
-                "label": catalog_entry["label"],
-                "description": catalog_entry["description"],
+                "label": db_action.label,
+                "description": db_action.description,
+                "access": db_action.access,
+                "requires_approval": db_action.requires_approval,
                 "input_schema": _composio_input_schema(tool),
             }
 
@@ -219,24 +256,36 @@ def list_automation_channels(
     try:
         result = get_composio_client().tools.execute(
             tool_name,
-            arguments={"types": "public_channel,private_channel", "exclude_archived": True},
+            arguments={
+                "types": "public_channel,private_channel",
+                "exclude_archived": True,
+            },
             user_id=connection.composio_user_id,
             connected_account_id=str(connection.connected_account_id),
             dangerously_skip_version_check=True,
         )
         payload = getattr(result, "data", None) or result
         if isinstance(payload, dict):
-            rows = payload.get("channels") or payload.get("data", {}).get("channels", [])
+            rows = payload.get("channels") or payload.get("data", {}).get(
+                "channels", []
+            )
         else:
             rows = []
         channels = [
-            {"id": str(item.get("id") or item.get("channel_id")), "name": str(item.get("name") or "")}
+            {
+                "id": str(item.get("id") or item.get("channel_id")),
+                "name": str(item.get("name") or ""),
+            }
             for item in rows
-            if isinstance(item, dict) and (item.get("id") or item.get("channel_id")) and item.get("name")
+            if isinstance(item, dict)
+            and (item.get("id") or item.get("channel_id"))
+            and item.get("name")
         ]
         return {"provider": connection.provider, "channels": channels}
     except Exception as exc:
-        raise HTTPException(502, "Unable to discover channels for this integration") from exc
+        raise HTTPException(
+            502, "Unable to discover channels for this integration"
+        ) from exc
 
 
 @router.get("/rules")
@@ -260,8 +309,16 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
         payload.conditions = validate_conditions(payload.conditions)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    integration = db.get(IntegrationCatalog, payload.provider)
+    db_action = db.get(IntegrationActionCatalog, payload.tool_name.strip().upper())
     if (
-        provider_for_tool_name(payload.tool_name) != payload.provider
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+        or db_action is None
+        or not db_action.is_enabled
+        or provider_for_tool_name(payload.tool_name) != payload.provider
         or classify_tool_name(payload.tool_name, payload.provider) != "write"
         or catalog_action(payload.tool_name, payload.provider) is None
     ):

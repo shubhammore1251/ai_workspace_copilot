@@ -5,20 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, EmailStr
 
 
-Provider = Literal[
-    "gmail",
-    "googlesheets",
-    "googledrive",
-    "trello",
-    "microsoft_teams",
-    "jira",
-    "googlecalendar",
-    "slack",
-    "outlook",
-    "notion",
-    "hubspot",
-    "zendesk",
-]
+Provider = Literal["gmail", "slack", "trello", "zendesk"]
 
 ConnectionStatus = Literal[
     "pending",
@@ -34,12 +21,17 @@ class ConnectorInfo(BaseModel):
     logo_url: str
     toolkit_slug: str
     configured: bool
+    status: Literal["active", "inactive", "unavailable"] = "active"
+    available_to_use: bool = True
+    is_implemented: bool = True
 
 
 class ConnectRequest(BaseModel):
     support_mailbox_id: uuid.UUID | None = None
     purpose: Literal["support_inbound", "outbound_email", "general"] = "general"
-    display_name: str = Field(default="Primary connection", min_length=2, max_length=120)
+    display_name: str = Field(
+        default="Primary connection", min_length=2, max_length=120
+    )
 
 
 class ConnectResponse(BaseModel):
@@ -67,6 +59,7 @@ class ConnectorConnectionListResponse(BaseModel):
 
 class ConnectorMessageResponse(BaseModel):
     message: str
+
 
 class SupportMailboxCreate(BaseModel):
     support_email: EmailStr

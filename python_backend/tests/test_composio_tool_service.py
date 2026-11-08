@@ -1,4 +1,3 @@
-
 import os
 
 if not os.environ.get("DATABASE_URL", "").strip():
@@ -7,6 +6,7 @@ if not os.environ.get("DATABASE_URL", "").strip():
 import sys
 import types
 import uuid
+from types import SimpleNamespace
 from datetime import datetime, timezone
 
 from app.core.config import settings
@@ -43,7 +43,28 @@ class FakeDB:
     def __init__(self, rows):
         self.rows = rows
 
-    def scalars(self, _statement):
+    def scalars(self, statement):
+        entity = statement.column_descriptions[0].get("entity")
+        if getattr(entity, "__tablename__", None) == "integration_catalog":
+            return FakeScalars(
+                [
+                    SimpleNamespace(
+                        provider="gmail",
+                        status="active",
+                        is_enabled=True,
+                        is_implemented=True,
+                    )
+                ]
+            )
+        if getattr(entity, "__tablename__", None) == "integration_action_catalog":
+            from app.tools.registry import ACTION_CATALOG
+
+            return FakeScalars(
+                [
+                    SimpleNamespace(action_name=name, is_enabled=True)
+                    for name in ACTION_CATALOG
+                ]
+            )
         return FakeScalars(self.rows)
 
 
@@ -155,9 +176,7 @@ def test_discovery_uses_supported_get_signature_and_pins_execution_account(
         }
     ]
 
-    result = tools[0].invoke(
-        {"query": "newer_than:7d"}
-    )
+    result = tools[0].invoke({"query": "newer_than:7d"})
 
     assert result["successful"] is True
 
@@ -233,7 +252,6 @@ def test_discovered_write_tool_cannot_execute_without_approval(monkeypatch):
     assert client.tools.execution_calls == []
 
 
-
 def test_write_discovery_fetches_toolkit_once_and_exposes_read_and_write(monkeypatch):
     class FakeSendEmailTool(FakeDiscoveredTool):
         name = "GMAIL_SEND_EMAIL"
@@ -254,9 +272,7 @@ def test_write_discovery_fetches_toolkit_once_and_exposes_read_and_write(monkeyp
         db, user_id, providers=["gmail"], include_writes=True
     )
 
-    assert {tool.name for tool in tools} == {
-        "GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"
-    }
+    assert {tool.name for tool in tools} == {"GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"}
     assert len(client.tools.discovery_calls) == 1
 
 
@@ -264,7 +280,9 @@ def test_explicit_connection_selection_bypasses_gmail_support_inbound_preference
     monkeypatch,
 ):
     user_id = uuid.uuid4()
-    support_inbox = FakeConnection(purpose="support_inbound", account_id="support-account")
+    support_inbox = FakeConnection(
+        purpose="support_inbound", account_id="support-account"
+    )
     general_account = FakeConnection(purpose="general", account_id="general-account")
     db = FakeDB([support_inbox, general_account])
     client = FakeComposioClient()
@@ -331,4 +349,6 @@ def test_explicit_connection_wrapper_executes_only_its_persisted_account(monkeyp
     assert len(tools) == 1
     tools[0].invoke({"query": "in:inbox"})
     assert len(client.tools.execution_calls) == 1
-    assert client.tools.execution_calls[0]["connected_account_id"] == "bd-cooper-account"
+    assert (
+        client.tools.execution_calls[0]["connected_account_id"] == "bd-cooper-account"
+    )

@@ -11,8 +11,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.connector_connection import ConnectorConnection
+from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
 from app.services.composio_client import get_composio_client
-from app.tools.registry import PROVIDERS, PROVIDER_REGISTRY, classify_tool_name, provider_for_tool_name, catalog_action
+from app.tools.registry import (
+    PROVIDERS,
+    PROVIDER_REGISTRY,
+    classify_tool_name,
+    provider_for_tool_name,
+    catalog_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +33,19 @@ def get_connected_providers(db: Session, user_id: uuid.UUID) -> list[str]:
         )
     ).all()
 
+    catalog_rows = db.scalars(select(IntegrationCatalog)).all()
+    available = {
+        row.provider
+        for row in catalog_rows
+        if row.status == "active" and row.is_enabled and row.is_implemented
+    }
     return list(
-        dict.fromkeys(row.provider for row in rows if row.provider in PROVIDERS)
+        dict.fromkeys(
+            row.provider
+            for row in rows
+            if row.provider in PROVIDERS and row.provider in available
+        )
     )
-
 
 
 def get_integration_registry(db: Session, user_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -45,20 +61,25 @@ def get_integration_registry(db: Session, user_id: uuid.UUID) -> list[dict[str, 
             and row.connected_account_id
         ):
             connected_rows.setdefault(row.provider, []).append(row)
+    catalog_rows = db.scalars(
+        select(IntegrationCatalog).order_by(IntegrationCatalog.name)
+    ).all()
     return [
         {
-            "provider": provider,
-            "name": metadata["name"],
-            "aliases": list(metadata.get("aliases", ())),
-            "category": metadata.get("category", "other"),
-            "supported": True,
-            "connected": provider in connected_rows,
+            "provider": row.provider,
+            "name": row.name,
+            "aliases": list(PROVIDER_REGISTRY.get(row.provider, {}).get("aliases", ())),
+            "category": row.category,
+            "supported": row.status == "active"
+            and row.is_enabled
+            and row.is_implemented,
+            "connected": row.provider in connected_rows,
             "connections": [
                 {
-                    "display_name": row.display_name,
-                    "purpose": row.purpose,
+                    "display_name": connection.display_name,
+                    "purpose": connection.purpose,
                 }
-                for row in connected_rows.get(provider, [])
+                for connection in connected_rows.get(row.provider, [])
             ],
             "capabilities": {
                 "tool_schemas": "discovered_dynamically_after_intent_resolution",
@@ -67,7 +88,7 @@ def get_integration_registry(db: Session, user_id: uuid.UUID) -> list[dict[str, 
                 "destructive": "blocked_by_policy",
             },
         }
-        for provider, metadata in PROVIDER_REGISTRY.items()
+        for row in catalog_rows
     ]
 
 
@@ -101,7 +122,8 @@ def _connections_for_action(
     # Keep these checks in Python as defense in depth and for lightweight DB
     # adapters used by tests.
     rows = [
-        row for row in rows
+        row
+        for row in rows
         if row.provider == provider
         and row.status == "connected"
         and row.connected_account_id
@@ -200,6 +222,22 @@ def execute_composio_tool_for_connection(
     ):
         raise ValueError("The connected account identifiers are incomplete.")
 
+    integration = db.get(IntegrationCatalog, persisted_connection.provider)
+    action_entry = db.get(
+        IntegrationActionCatalog, str(tool_name or "").strip().upper()
+    )
+    if (
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+        or action_entry is None
+        or not action_entry.is_enabled
+    ):
+        raise PermissionError(
+            "The integration or action is unavailable in the central catalog."
+        )
+
     actual_provider = provider_for_tool_name(tool_name)
     actual_access = classify_tool_name(tool_name, persisted_connection.provider)
 
@@ -285,6 +323,72 @@ def _wrap_tool_for_connection(
     )
 
 
+def _fetch_catalog_tools(
+    client: Any,
+    composio_user_id: str,
+    provider: str,
+    action_names: list[str],
+) -> list[Any]:
+    """Fetch schemas for exact catalog-approved actions only.
+
+    Composio's SDK supports ``tools=[...]`` for exact tool-slug discovery.
+    If a bulk lookup fails, retry each slug independently so one unavailable
+    action cannot hide the remaining valid actions.
+    """
+    if not action_names:
+        return []
+
+    requested = sorted({name.strip().upper() for name in action_names if name.strip()})
+    try:
+        tools = list(client.tools.get(composio_user_id, tools=requested))
+    except Exception:
+        logger.exception(
+            "Composio exact-action discovery failed provider=%s user_id=%s requested=%s",
+            provider,
+            composio_user_id,
+            requested,
+        )
+        tools = []
+
+    returned_by_name = {
+        _tool_name(tool).strip().upper(): tool
+        for tool in tools
+        if _tool_name(tool).strip()
+    }
+    missing = [name for name in requested if name not in returned_by_name]
+
+    # A bulk response may omit unsupported slugs without failing. Isolate those
+    # lookups to distinguish a genuinely unavailable action from a bulk lookup
+    # response issue, while retaining fail-closed behavior.
+    for name in missing:
+        try:
+            individual = list(client.tools.get(composio_user_id, tools=[name]))
+        except Exception:
+            logger.warning(
+                "Composio action unavailable provider=%s user_id=%s action=%s",
+                provider,
+                composio_user_id,
+                name,
+                exc_info=True,
+            )
+            continue
+        for tool in individual:
+            actual_name = _tool_name(tool).strip().upper()
+            if actual_name == name:
+                returned_by_name[actual_name] = tool
+
+    missing = [name for name in requested if name not in returned_by_name]
+    logger.info(
+        "Composio catalog discovery provider=%s user_id=%s requested=%s returned=%s missing=%s",
+        provider,
+        composio_user_id,
+        requested,
+        sorted(returned_by_name),
+        missing,
+    )
+    return [returned_by_name[name] for name in requested if name in returned_by_name]
+
+
 def discover_composio_tools(
     db: Session,
     user_id: uuid.UUID,
@@ -293,24 +397,49 @@ def discover_composio_tools(
     include_writes: bool = False,
     connection_id: uuid.UUID | None = None,
 ) -> list[Any]:
-    """Discover tools for application-owned connections only.
+    """Discover only enabled catalog actions for application-owned connections.
 
-    When connection_id is supplied, every returned wrapper is pinned to that
-    exact user's persisted connected_account_id. Composio discovery supplies
-    schemas only; execution always uses the persisted account ID. Gmail
-    support-inbound connections are read-only. General connections may
-    expose reads and, when requested, non-destructive writes for approval.
-    Destructive, permission-changing, and unknown actions remain hidden.
+    Composio discovery supplies schemas only; execution always uses the
+    persisted account ID. The database catalog is the application allowlist,
+    and Composio must independently return each requested schema before an
+    action can be exposed. Gmail support-inbound connections remain read-only.
     """
     if not settings.composio_api_key.strip():
         return []
+
+    catalog_rows = db.scalars(select(IntegrationCatalog)).all()
+    available_providers = {
+        row.provider
+        for row in catalog_rows
+        if row.status == "active" and row.is_enabled and row.is_implemented
+    }
+    action_rows = db.scalars(
+        select(IntegrationActionCatalog).where(
+            IntegrationActionCatalog.is_enabled.is_(True)
+        )
+    ).all()
+    actions_by_provider: dict[str, list[str]] = {}
+    for row in action_rows:
+        provider = str(getattr(row, "provider", "") or "").strip().lower()
+        action_name = str(getattr(row, "action_name", "") or "").strip().upper()
+        if provider and action_name and provider in PROVIDERS:
+            actions_by_provider.setdefault(provider, []).append(action_name)
 
     client = get_composio_client()
     result: list[Any] = []
     seen: set[tuple[str, str]] = set()
 
     for provider in providers or PROVIDERS:
-        if provider not in PROVIDERS:
+        if provider not in PROVIDERS or provider not in available_providers:
+            continue
+
+        provider_actions = [
+            name
+            for name in actions_by_provider.get(provider, [])
+            if provider_for_tool_name(name) == provider
+            and catalog_action(name, provider) is not None
+        ]
+        if not provider_actions:
             continue
 
         connection_access: dict[str, tuple[ConnectorConnection, set[str]]] = {}
@@ -334,37 +463,28 @@ def discover_composio_tools(
         tools_by_composio_user: dict[str, list[Any]] = {}
         for connection, _allowed_access in connection_access.values():
             composio_user_id = connection.composio_user_id
-            if composio_user_id in tools_by_composio_user:
+            if not composio_user_id or composio_user_id in tools_by_composio_user:
                 continue
-            try:
-                tools_by_composio_user[composio_user_id] = list(
-                    client.tools.get(
-                        composio_user_id,
-                        toolkits=[provider],
-                        limit=100,
-                    )
-                )
-                logger.info(
-                    "Composio discovery provider=%s user_id=%s tool_count=%d",
-                    provider,
-                    composio_user_id,
-                    len(tools_by_composio_user[composio_user_id]),
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to discover Composio tools for provider %s",
-                    provider,
-                )
-                tools_by_composio_user[composio_user_id] = []
+            tools_by_composio_user[composio_user_id] = _fetch_catalog_tools(
+                client,
+                composio_user_id,
+                provider,
+                provider_actions,
+            )
 
         for connection, allowed_access in connection_access.values():
             for tool in tools_by_composio_user.get(connection.composio_user_id, []):
                 name = _tool_name(tool)
+                normalized_name = name.strip().upper()
                 access = classify_tool_name(name, provider)
-                if access not in allowed_access or catalog_action(name, provider) is None:
+                if (
+                    access not in allowed_access
+                    or normalized_name not in provider_actions
+                    or catalog_action(name, provider) is None
+                ):
                     continue
 
-                key = (name, str(connection.connected_account_id))
+                key = (normalized_name, str(connection.connected_account_id))
                 if key in seen:
                     continue
                 try:

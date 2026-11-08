@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models.automation_rule import AutomationExecution, AutomationRule
 from app.models.connector_connection import ConnectorConnection
+from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
 from app.models.support_ticket import SupportTicket
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 
@@ -132,7 +133,10 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
 
     logger.info(
         "Automation dispatch: event=%s ticket_id=%s user_id=%s enabled_rules=%d",
-        event, ticket.id, ticket.user_id, len(rules),
+        event,
+        ticket.id,
+        ticket.user_id,
+        len(rules),
     )
     queued_ids: list[uuid.UUID] = []
     created = 0
@@ -171,7 +175,11 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
                 logger.info(
                     "Automation rule skipped: rule_id=%s ticket_id=%s event=%s "
                     "category=%r priority=%r",
-                    rule.id, ticket.id, event, ticket.category, ticket.priority,
+                    rule.id,
+                    ticket.id,
+                    event,
+                    ticket.category,
+                    ticket.priority,
                 )
                 continue
         except ValueError:
@@ -200,8 +208,16 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
                 ConnectorConnection.purpose == "general",
             )
         )
+        integration = db.get(IntegrationCatalog, rule.provider)
+        action_entry = db.get(IntegrationActionCatalog, rule.tool_name.strip().upper())
         if (
             connection is None
+            or integration is None
+            or integration.status != "active"
+            or not integration.is_enabled
+            or not integration.is_implemented
+            or action_entry is None
+            or not action_entry.is_enabled
             or provider_for_tool_name(rule.tool_name) != rule.provider
             or classify_tool_name(rule.tool_name, rule.provider) != "write"
         ):
@@ -274,14 +290,17 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
                 db.commit()
                 logging.getLogger(__name__).info(
                     "Automation task queued: execution_id=%s celery_task_id=%s",
-                    execution_id, task.id,
+                    execution_id,
+                    task.id,
                 )
         except Exception as exc:
             db.rollback()
             execution = db.get(AutomationExecution, execution_id)
             if execution is not None:
                 execution.status = "failed"
-                execution.error = "Automation worker could not be queued: " + str(exc)[:1800]
+                execution.error = (
+                    "Automation worker could not be queued: " + str(exc)[:1800]
+                )
                 execution.detail = "Execution failed before the action started."
                 execution.completed_at = datetime.now(timezone.utc)
                 db.commit()

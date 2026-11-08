@@ -668,7 +668,12 @@ export default function ConnectionsPage() {
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {providers
-              .filter((provider) => provider.configured)
+              .filter(
+                (provider) =>
+                  provider.configured &&
+                  provider.available_to_use &&
+                  provider.is_implemented,
+              )
               .map((provider) => {
                 const connection =
                   toolConnections.find(
@@ -769,12 +774,18 @@ export default function ConnectionsPage() {
               })}
           </div>
         )}
-        {!loading && providers.every((provider) => !provider.configured) && (
-          <p className="rounded-lg border border-dashed p-5 text-sm text-muted-foreground">
-            No AI tool providers are configured on the backend. Configure the
-            relevant Composio auth config IDs in the backend environment.
-          </p>
-        )}
+        {!loading &&
+          providers.every(
+            (provider) =>
+              !provider.configured ||
+              !provider.available_to_use ||
+              !provider.is_implemented,
+          ) && (
+            <p className="rounded-lg border border-dashed p-5 text-sm text-muted-foreground">
+              No AI tool providers are configured on the backend. Configure the
+              relevant Composio auth config IDs in the backend environment.
+            </p>
+          )}
       </section>
 
       <Dialog open={mailboxDialog} onOpenChange={setMailboxDialog}>

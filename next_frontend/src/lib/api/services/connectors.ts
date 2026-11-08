@@ -14,6 +14,9 @@ export interface ConnectorInfo {
   toolkit_slug: string;
   configured: boolean;
   logo_url: string;
+  status: "active" | "inactive" | "unavailable";
+  available_to_use: boolean;
+  is_implemented: boolean;
 }
 
 export interface ConnectorConnection {
