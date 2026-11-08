@@ -400,14 +400,19 @@ def review_ticket(
 
     if decision == "escalate":
         ticket.status = "escalated"
+        ticket.resolved_at = None
     elif decision == "resolve":
         ticket.status = "resolved"
+        ticket.resolved_at = datetime.now(timezone.utc)
     elif decision == "approve":
         # Approval records permission for a human to send; it never sends here.
         ticket.status = "approved_for_manual_send"
+        ticket.resolved_at = None
     elif decision == "edit":
         ticket.status = "awaiting_review"
+        ticket.resolved_at = None
     elif decision == "reject":
+        ticket.resolved_at = None
         # Rejection starts a fresh draft-generation run. Preserve the rejected
         # draft in the resolution record for traceability.
         rejected_drafts = list(current_resolution.get("rejected_drafts") or [])

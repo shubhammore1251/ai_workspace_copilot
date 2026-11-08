@@ -43,8 +43,10 @@ export const API_URLS = {
     lookup: "/tickets/lookup",
     intelligence: (ticketId: string) => `/tickets/${id(ticketId)}/intelligence`,
     chat: (ticketId: string) => `/tickets/${id(ticketId)}/chat`,
-    chatExecution: (ticketId: string, executionId: string) => `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}`,
-    conversations: (ticketId: string) => `/tickets/${id(ticketId)}/conversations`,
+    chatExecution: (ticketId: string, executionId: string) =>
+      `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}`,
+    conversations: (ticketId: string) =>
+      `/tickets/${id(ticketId)}/conversations`,
     conversation: (ticketId: string, conversationId: string) =>
       `/tickets/${id(ticketId)}/conversations/${id(conversationId)}`,
     create: "/tickets",
@@ -88,5 +90,6 @@ export const API_URLS = {
     run: (runId: string) => `/automations/runs/${id(runId)}`,
   },
   dashboard: { summary: "/dashboard/summary" },
+  insights: { overview: "/insights/overview", generate: "/insights/generate" },
   health: "/health",
 } as const;
