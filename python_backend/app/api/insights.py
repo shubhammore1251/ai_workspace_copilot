@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.services.support_insights_service import (
     build_insights_overview,
-    generate_ai_insights,
+    get_cached_insights,
 )
 
 router = APIRouter(prefix="/insights", tags=["Support Insights"])
@@ -35,7 +35,9 @@ def get_insights_overview(
 ):
     """Return deterministic, authenticated-user support metrics."""
     _validate_period(period_days)
-    return build_insights_overview(db, user.id, period_days)
+    overview = build_insights_overview(db, user.id, period_days)
+    overview["ai_insights"] = get_cached_insights(db, user.id, 30)
+    return overview
 
 
 @router.post("/generate", dependencies=[Depends(require_csrf)])
@@ -44,6 +46,6 @@ def post_generate_insights(
     user: CurrentUser,
     period_days: int = Query(default=30, ge=7, le=90),
 ):
-    """Generate evidence-backed insights with one LLM call; no agent workflow."""
+    """Backward-compatible read-only endpoint; Celery Beat owns refresh scheduling."""
     _validate_period(period_days)
-    return generate_ai_insights(db, user.id, period_days)
+    return get_cached_insights(db, user.id, 30)

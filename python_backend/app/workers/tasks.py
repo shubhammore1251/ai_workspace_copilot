@@ -1098,3 +1098,126 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     db.commit()
                 logger.exception("Ticket assistant background generation failed")
                 return {"status": "failed", "execution_id": execution_id}
+
+
+@celery_app.task(
+    name="awc.refresh_support_insights",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def refresh_support_insights(
+    user_id: str, period_days: int, fingerprint: str
+) -> dict[str, str]:
+    """Refresh one user's cached support insights in the background."""
+    from app.services.support_insights_service import refresh_cached_insights
+
+    with SessionLocal() as db:
+        result = refresh_cached_insights(
+            db, uuid.UUID(user_id), period_days, fingerprint
+        )
+        return {key: str(value) for key, value in result.items()}
+
+
+@celery_app.task(name="awc.schedule_support_insights_refreshes", acks_late=True)
+def schedule_support_insights_refreshes() -> dict[str, int]:
+    """Discover active ticket owners and enqueue only missing/stale AI snapshots.
+
+    This task is the sole producer of insight refresh jobs. It deliberately scans
+    ticket owners rather than snapshots so an empty snapshot table bootstraps.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from app.models.insight_snapshot import InsightSnapshot
+    from app.models.support_ticket import SupportTicket
+    from app.services.support_insights_service import insights_data_fingerprint
+
+    now = datetime.now(timezone.utc)
+    period_days = 30
+    queued = 0
+    checked = 0
+    skipped_unchanged = 0
+    failed_to_enqueue = 0
+
+    with SessionLocal() as db:
+        user_ids = db.scalars(
+            select(SupportTicket.user_id)
+            .where(SupportTicket.created_at >= now - timedelta(days=period_days))
+            .distinct()
+        ).all()
+
+        for user_id in user_ids:
+            checked += 1
+            fingerprint = insights_data_fingerprint(db, user_id, period_days)
+            snapshot = db.scalar(
+                select(InsightSnapshot)
+                .where(
+                    InsightSnapshot.user_id == user_id,
+                    InsightSnapshot.period_days == period_days,
+                )
+                .with_for_update()
+            )
+
+            if snapshot is None:
+                snapshot = InsightSnapshot(
+                    user_id=user_id,
+                    period_days=period_days,
+                    data_fingerprint=fingerprint,
+                    status="pending",
+                    last_attempt_at=now,
+                )
+                db.add(snapshot)
+                should_queue = True
+            elif snapshot.status == "generating":
+                last_attempt = snapshot.last_attempt_at
+                age = (now - last_attempt).total_seconds() if last_attempt else 10**9
+                should_queue = age >= 1200
+            elif snapshot.status == "pending":
+                last_attempt = snapshot.last_attempt_at
+                age = (now - last_attempt).total_seconds() if last_attempt else 10**9
+                should_queue = age >= 1200
+            elif snapshot.status == "failed":
+                last_attempt = snapshot.last_attempt_at
+                age = (now - last_attempt).total_seconds() if last_attempt else 10**9
+                should_queue = age >= 1800
+            elif snapshot.data_fingerprint != fingerprint:
+                should_queue = True
+            else:
+                should_queue = False
+                skipped_unchanged += 1
+
+            if not should_queue:
+                continue
+
+            snapshot.data_fingerprint = fingerprint
+            snapshot.status = "pending"
+            snapshot.last_attempt_at = now
+            db.commit()
+
+            try:
+                refresh_support_insights.delay(str(user_id), period_days, fingerprint)
+                queued += 1
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Unable to enqueue support insights refresh for user %s", user_id
+                )
+                failed_to_enqueue += 1
+                failed_snapshot = db.scalar(
+                    select(InsightSnapshot).where(
+                        InsightSnapshot.user_id == user_id,
+                        InsightSnapshot.period_days == period_days,
+                    )
+                )
+                if failed_snapshot:
+                    failed_snapshot.status = "failed"
+                    failed_snapshot.last_attempt_at = now
+                    db.commit()
+
+    return {
+        "checked": checked,
+        "queued": queued,
+        "skipped_unchanged": skipped_unchanged,
+        "failed_to_enqueue": failed_to_enqueue,
+    }

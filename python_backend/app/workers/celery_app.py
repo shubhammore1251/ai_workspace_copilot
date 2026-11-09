@@ -32,5 +32,9 @@ celery_app.conf.update(
             "task": "awc.poll_support_mailboxes",
             "schedule": max(60, settings.support_email_poll_interval_seconds),
         },
+        "refresh-support-insights-hourly": {
+            "task": "awc.schedule_support_insights_refreshes",
+            "schedule": max(60, settings.support_insights_refresh_interval_seconds),
+        },
     },
 )

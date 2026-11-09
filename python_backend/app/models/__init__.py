@@ -17,6 +17,7 @@ from app.models.automation_rule import AutomationRule, AutomationExecution
 from app.models.ticket_intelligence import TicketIntelligence, TicketConversation, TicketConversationMessage, TicketExternalIdentifier
 from app.models.ticket_chat_execution import TicketChatExecution
 from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
+from app.models.insight_snapshot import InsightSnapshot
 
 __all__ = [
     "User",
@@ -44,4 +45,5 @@ __all__ = [
     "TicketChatExecution",
     "IntegrationCatalog",
     "IntegrationActionCatalog",
+    "InsightSnapshot",
 ]

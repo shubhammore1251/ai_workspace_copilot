@@ -61,3 +61,8 @@ celery -A app.workers.celery_app:celery_app beat --loglevel=info
 ```
 
 Set `SUPPORT_EMAIL_POLL_INTERVAL_SECONDS=300` in `python_backend/.env` to adjust the polling interval (minimum 60 seconds).
+
+
+### Support insights refresh schedule
+
+Set `SUPPORT_INSIGHTS_REFRESH_INTERVAL_SECONDS` in `python_backend/.env` to configure how often Celery Beat checks whether support-insights snapshots need refreshing. The default is `3600` seconds (1 hour); the minimum is `60` seconds. For local testing, use `60` (1 minute) or `180` (3 minutes). Restart Celery Beat after changing the value.

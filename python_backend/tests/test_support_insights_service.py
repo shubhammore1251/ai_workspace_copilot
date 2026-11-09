@@ -26,3 +26,46 @@ def test_ai_insights_returns_unavailable_without_openai_key(monkeypatch):
     assert result["reason"] == "openai_api_key_missing"
     assert result["recurring_issues"] == []
     assert result["recommendations"] == []
+
+
+def test_cached_insights_read_does_not_calculate_fingerprint_or_enqueue(monkeypatch):
+    class ReadOnlySession:
+        def scalar(self, statement):
+            return None
+
+    def unexpected_fingerprint(*args, **kwargs):
+        raise AssertionError("read path must not calculate a fingerprint")
+
+    monkeypatch.setattr(service, "insights_data_fingerprint", unexpected_fingerprint)
+
+    result = service.get_cached_insights(
+        ReadOnlySession(), "00000000-0000-0000-0000-000000000001", 30
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["result"] is None
+    assert result["refresh_queued"] is False
+
+
+def test_cached_insights_always_reads_canonical_30_day_snapshot():
+    class Snapshot:
+        status = "available"
+        result = {"executive_summary": "Stable snapshot"}
+        generated_at = None
+
+    class ReadOnlySession:
+        def __init__(self):
+            self.statement = None
+
+        def scalar(self, statement):
+            self.statement = statement
+            return Snapshot()
+
+    db = ReadOnlySession()
+    result = service.get_cached_insights(db, "user-id", 7)
+
+    assert result["status"] == "available"
+    assert result["result"]["executive_summary"] == "Stable snapshot"
+    assert result["analysis_period_days"] == 30
+    assert result["refresh_queued"] is False
+    assert db.statement.compile().params["period_days_1"] == 30

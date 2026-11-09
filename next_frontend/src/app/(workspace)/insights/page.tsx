@@ -13,7 +13,6 @@ import {
   Clock3,
   Lightbulb,
   RefreshCw,
-  Sparkles,
   Ticket,
   TrendingUp,
 } from "lucide-react";
@@ -44,13 +43,12 @@ import { Button } from "@/components/ui/button";
 import { insightsApi } from "@/lib/api/services/insights";
 import type {
   GeneratedInsightItem,
-  GeneratedInsights,
   InsightsOverview,
 } from "@/lib/api/services/insights";
 
 const COLORS = {
-  primary: "#5340FE",
-  secondary: "#8B7CFF",
+  primary: "#1973F4",
+  secondary: "#70A9FF",
   teal: "#20B8A5",
   warning: "#F5A623",
   danger: "#EF5B6C",
@@ -252,9 +250,6 @@ export default function InsightsPage() {
   const [overview, setOverview] = useState<InsightsOverview | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
-  const [aiResult, setAiResult] = useState<GeneratedInsights | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
 
   const loadOverview = useCallback(
     async (signal?: AbortSignal) => {
@@ -284,35 +279,14 @@ export default function InsightsPage() {
     return () => controller.abort();
   }, [loadOverview]);
 
-  useEffect(() => {
-    setAiResult(null);
-    setAiError(null);
-  }, [period]);
-
-  const generateInsights = async () => {
-    setAiLoading(true);
-    setAiError(null);
-    setAiResult(null);
-    try {
-      const result = await insightsApi.generate(period);
-      setAiResult(result);
-      if (result.status === "failed") {
-        setAiError("AI insight generation failed. Please try again.");
-      } else if (result.status === "unavailable") {
-        setAiError(
-          "AI insights are unavailable because the backend is not configured for generation.",
-        );
-      }
-    } catch (error) {
-      setAiError(
-        error instanceof Error
-          ? error.message
-          : "Unable to generate AI insights.",
-      );
-    } finally {
-      setAiLoading(false);
-    }
-  };
+  const aiResult = overview?.ai_insights?.result ?? null;
+  const aiLoading =
+    !!overview?.ai_insights &&
+    ["pending", "generating"].includes(overview.ai_insights.status);
+  const aiError =
+    overview?.ai_insights?.status === "failed" && !aiResult
+      ? "AI analysis could not be refreshed. Your previous successful analysis, if available, remains saved."
+      : null;
 
   const metrics = overview?.metrics;
   const volumeData = useMemo(
@@ -327,6 +301,22 @@ export default function InsightsPage() {
     (item) => item.count > 0,
   );
   const categoryData = overview?.categories ?? [];
+  const categoryTrendSeries = overview?.category_trends ?? [];
+  const categoryTrendMonths = Array.from(
+    new Set(
+      categoryTrendSeries.flatMap((item) =>
+        item.buckets.map((point) => point.date),
+      ),
+    ),
+  ).sort();
+  const categoryTrendData = categoryTrendMonths.map((month) => {
+    const row: Record<string, string | number> = { month };
+    categoryTrendSeries.forEach((item) => {
+      row[item.category] =
+        item.buckets.find((point) => point.date === month)?.tickets ?? 0;
+    });
+    return row;
+  });
   const priorityData = (overview?.priorities ?? []).map((item) => ({
     name: item.priority.charAt(0).toUpperCase() + item.priority.slice(1),
     count: item.count,
@@ -336,7 +326,7 @@ export default function InsightsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Support Insights"
-        description="Understand support performance, uncover recurring issues, and identify opportunities to improve customer experience."
+        description="A decision-focused view of support demand, customer friction, and operational performance."
         actions={
           <div className="flex items-center gap-2">
             <label htmlFor="insights-period" className="sr-only">
@@ -375,6 +365,118 @@ export default function InsightsPage() {
           onRetry={() => void loadOverview()}
         />
       )}
+
+      <section className="space-y-4 rounded-2xl border bg-card p-5 shadow-sm">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <BrainCircuit className="size-5 text-primary" />
+              <h2 className="text-lg font-semibold tracking-tight">
+                AI business insights
+              </h2>
+              <Pill tone="ai">Evidence-backed</Pill>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              What is changing across your support operation, why it matters,
+              and where to focus next.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            {aiLoading ? (
+              <>
+                <Spinner /> Updating analysis…
+              </>
+            ) : aiResult?.generated_at ? (
+              `Updated ${new Date(aiResult.generated_at).toLocaleString()}`
+            ) : (
+              "Scheduled analysis · rolling 30 days"
+            )}
+          </div>
+        </div>
+
+        {aiError && (
+          <ErrorState message={aiError} onRetry={() => void loadOverview()} />
+        )}
+        {aiResult?.executive_summary && (
+          <div className="rounded-2xl border border-primary/25 bg-primary/[0.045] p-5 shadow-sm">
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-primary">
+              Executive summary
+            </p>
+            <p className="text-sm leading-6">{aiResult.executive_summary}</p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <Panel
+            title="Business analysis"
+            description="AI interpretation of significant trends and operational impact"
+          >
+            {aiLoading ? (
+              <div className="space-y-3">
+                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
+                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
+              </div>
+            ) : aiResult?.business_insights?.length ? (
+              <div className="space-y-3">
+                {aiResult.business_insights.map((item, index) => (
+                  <InsightCard key={`${item.title}-${index}`} item={item} />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<AlertCircle className="size-5" />}
+                title={
+                  aiResult?.status === "available"
+                    ? "No significant business changes identified"
+                    : "No scheduled analysis is available yet"
+                }
+                description={
+                  aiResult?.status === "available"
+                    ? "There is not enough evidence to report a meaningful operational trend yet."
+                    : "The scheduled background analysis runs independently of this page. Opening or filtering this report never starts an AI run."
+                }
+              />
+            )}
+          </Panel>
+          <Panel
+            title="Recommended actions"
+            description="Practical opportunities to improve support outcomes"
+          >
+            {aiLoading ? (
+              <div className="space-y-3">
+                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
+                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
+              </div>
+            ) : aiResult?.recommendations.length ? (
+              <div className="space-y-3">
+                {aiResult.recommendations.map((item, index) => (
+                  <InsightCard
+                    key={`${item.title}-${index}`}
+                    item={item}
+                    recommendation
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<Lightbulb className="size-5" />}
+                title={
+                  aiResult?.status === "available"
+                    ? "No recommendations generated"
+                    : "Recommendations will appear here"
+                }
+                description="Recommendations are returned only when they can be supported by ticket evidence."
+              />
+            )}
+          </Panel>
+        </div>
+        {aiResult?.status === "available" && (
+          <p className="text-right text-xs text-muted-foreground">
+            Analysis completed{" "}
+            {new Date(aiResult.generated_at).toLocaleString()}
+          </p>
+        )}
+      </section>
 
       <section
         aria-label="Support performance metrics"
@@ -660,122 +762,92 @@ export default function InsightsPage() {
         </Panel>
       </div>
 
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <BrainCircuit className="size-5 text-primary" />
-              <h2 className="text-lg font-semibold tracking-tight">
-                AI-generated insights
-              </h2>
-              <Pill tone="ai">Evidence-backed</Pill>
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Patterns and recommendations grounded in your support ticket data.
-            </p>
-          </div>
-          <Button
-            onClick={generateInsights}
-            disabled={
-              aiLoading ||
-              overviewLoading ||
-              !overview ||
-              overview.data_quality.ticket_records_analyzed === 0
-            }
-          >
-            {aiLoading ? (
-              <>
-                <Spinner /> Analyzing tickets…
-              </>
-            ) : (
-              <>
-                <Sparkles className="size-4" /> Generate insights
-              </>
-            )}
-          </Button>
-        </div>
-
-        {aiError && <ErrorState message={aiError} onRetry={generateInsights} />}
-        {aiResult?.executive_summary && (
-          <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-primary">
-              Executive summary
-            </p>
-            <p className="text-sm leading-6">{aiResult.executive_summary}</p>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Panel
-            title="Recurring customer issues"
-            description="Repeated complaint patterns across tickets"
-          >
-            {aiLoading ? (
-              <div className="space-y-3">
-                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
-                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
-              </div>
-            ) : aiResult?.recurring_issues.length ? (
-              <div className="space-y-3">
-                {aiResult.recurring_issues.map((item, index) => (
-                  <InsightCard key={`${item.title}-${index}`} item={item} />
-                ))}
-              </div>
-            ) : (
-              <EmptyState
-                icon={<AlertCircle className="size-5" />}
-                title={
-                  aiResult?.status === "available"
-                    ? "No recurring issues identified"
-                    : "Generate insights to identify recurring issues"
-                }
-                description={
-                  aiResult?.status === "available"
-                    ? "The analysis did not find repeated patterns with sufficient supporting ticket evidence."
-                    : "Run an evidence-backed analysis for the selected reporting period."
-                }
-              />
-            )}
-          </Panel>
-          <Panel
-            title="Recommended actions"
-            description="Practical opportunities to improve support outcomes"
-          >
-            {aiLoading ? (
-              <div className="space-y-3">
-                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
-                <div className="h-20 animate-pulse rounded-lg bg-muted/50" />
-              </div>
-            ) : aiResult?.recommendations.length ? (
-              <div className="space-y-3">
-                {aiResult.recommendations.map((item, index) => (
-                  <InsightCard
-                    key={`${item.title}-${index}`}
-                    item={item}
-                    recommendation
+      <Panel
+        title="Category movement"
+        description={
+          period <= 30
+            ? "Daily ticket volume by category"
+            : "Weekly ticket volume by category"
+        }
+      >
+        <div className="h-72">
+          {overviewLoading ? (
+            <div className="h-full animate-pulse rounded-xl bg-muted/50" />
+          ) : categoryTrendData.length ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={categoryTrendData}
+                margin={{ top: 12, right: 12, left: -18, bottom: 0 }}
+              >
+                <CartesianGrid
+                  vertical={false}
+                  strokeDasharray="4 5"
+                  stroke="var(--border)"
+                />
+                <XAxis
+                  dataKey="month"
+                  tickLine={false}
+                  axisLine={false}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tickLine={false}
+                  axisLine={false}
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                />
+                <Tooltip content={<ChartTooltip />} />
+                {categoryTrendSeries.map((item, index) => (
+                  <Line
+                    key={item.category}
+                    type="monotone"
+                    dataKey={item.category}
+                    name={item.category}
+                    stroke={CHART_COLORS[index % CHART_COLORS.length]}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
                   />
                 ))}
-              </div>
-            ) : (
-              <EmptyState
-                icon={<Lightbulb className="size-5" />}
-                title={
-                  aiResult?.status === "available"
-                    ? "No recommendations generated"
-                    : "Recommendations will appear here"
-                }
-                description="Recommendations are returned only when they can be supported by ticket evidence."
-              />
-            )}
-          </Panel>
+              </LineChart>
+            </ResponsiveContainer>
+          ) : (
+            <ChartEmpty message="Category movement will appear as tickets accumulate across reporting days or weeks." />
+          )}
         </div>
-        {aiResult?.status === "available" && (
-          <p className="text-right text-xs text-muted-foreground">
-            Analysis completed{" "}
-            {new Date(aiResult.generated_at).toLocaleString()}
+      </Panel>
+
+      <Panel
+        title="Recurring complaint areas"
+        description="Categories with the highest ticket volume in the selected reporting window"
+      >
+        {categoryTrendSeries.length ? (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {categoryTrendSeries.slice(0, 4).map((item) => (
+              <div key={item.category} className="rounded-xl border p-3">
+                <p className="text-sm font-medium capitalize">
+                  {item.category}
+                </p>
+                <p className="mt-2 text-2xl font-semibold tabular-nums">
+                  {formatNumber(item.latest_bucket_tickets)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Tickets in latest reporting bucket
+                </p>
+                <div className="mt-2">
+                  <ChangeText
+                    value={item.change_pct}
+                    neutralLabel="No previous month comparison"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Category patterns will appear as ticket history accumulates.
           </p>
         )}
-      </section>
+      </Panel>
     </div>
   );
 }

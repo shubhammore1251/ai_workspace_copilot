@@ -23,6 +23,19 @@ export interface InsightsOverview {
   human_review_outcomes: Array<{ outcome: string; count: number }>;
   categories: Array<{ category: string; count: number }>;
   priorities: Array<{ priority: string; count: number }>;
+  category_trends: Array<{
+    category: string;
+    buckets: Array<{ date: string; tickets: number }>;
+    latest_bucket_tickets: number;
+    previous_bucket_tickets: number;
+    change_pct: number | null;
+  }>;
+  ai_insights: {
+    status: "pending" | "generating" | "available" | "failed";
+    result: GeneratedInsights | null;
+    generated_at: string | null;
+    refresh_queued: boolean;
+  };
   data_quality: {
     ticket_records_analyzed: number;
     resolution_time_available: boolean;
@@ -55,6 +68,7 @@ export interface GeneratedInsights {
   status: "available" | "unavailable" | "failed";
   reason?: string;
   executive_summary: string | null;
+  business_insights: GeneratedInsightItem[];
   recurring_issues: GeneratedInsightItem[];
   recommendations: GeneratedInsightItem[];
   generated_at: string;
@@ -70,9 +84,8 @@ export const insightsApi = {
     }),
 
   generate: (periodDays: number) =>
-    apiPost<GeneratedInsights>(
-      API_URLS.insights.generate,
-      undefined,
-      { params: { period_days: periodDays }, timeout: 120_000 },
-    ),
+    apiPost<GeneratedInsights>(API_URLS.insights.generate, undefined, {
+      params: { period_days: periodDays },
+      timeout: 120_000,
+    }),
 };
