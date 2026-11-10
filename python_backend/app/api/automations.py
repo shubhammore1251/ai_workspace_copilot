@@ -174,10 +174,28 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
                 ],
             }
 
-        discovered_tools = get_composio_client().tools.get(
-            connection.composio_user_id,
-            toolkits=[toolkit_slug],
-            limit=100,
+        enabled_action_names = sorted(
+            row.action_name
+            for row in db.scalars(
+                select(IntegrationActionCatalog).where(
+                    IntegrationActionCatalog.provider == connection.provider,
+                    IntegrationActionCatalog.is_enabled.is_(True),
+                )
+            ).all()
+            if catalog_action(row.action_name, connection.provider) is not None
+            and classify_tool_name(row.action_name, connection.provider)
+            in {"read", "write"}
+        )
+        # Discover only reviewed action slugs. HubSpot has hundreds of toolkit
+        # actions, so toolkit-wide discovery with a fixed 100-item limit can
+        # silently omit ticket operations from the automation builder.
+        discovered_tools = (
+            get_composio_client().tools.get(
+                connection.composio_user_id,
+                tools=enabled_action_names,
+            )
+            if enabled_action_names
+            else []
         )
 
         action_map: dict[str, dict[str, Any]] = {}

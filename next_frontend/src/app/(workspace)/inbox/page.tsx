@@ -6,10 +6,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Inbox,
+  Loader2,
+  RefreshCw,
   Search,
   SearchX,
   SlidersHorizontal,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   EmptyState,
   ErrorState,
@@ -65,6 +68,7 @@ const filterOptions = {
     ["teams", "Teams"],
     ["api", "API"],
     ["webhook", "Webhook"],
+    ["hubspot", "HubSpot"],
   ],
 } as const;
 
@@ -115,6 +119,7 @@ function toTicket(item: BackendTicket): Ticket {
     portal: "Webhook",
     slack: "Webhook",
     teams: "Webhook",
+    hubspot: "HubSpot",
   };
   const email = item.customer_email || "Customer email unavailable";
   return {
@@ -158,6 +163,8 @@ export default function InboxPage() {
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [hubSpotSyncing, setHubSpotSyncing] = useState(false);
+  const [hubSpotCursor, setHubSpotCursor] = useState<string | null>(null);
 
   const loadTickets = useCallback(async () => {
     setLoading(true);
@@ -213,6 +220,35 @@ export default function InboxPage() {
       setLookupLoading(false);
     }
   };
+  const syncHubSpotTickets = async () => {
+    if (hubSpotSyncing) return;
+    setHubSpotSyncing(true);
+    try {
+      const result = await ticketsApi.syncHubSpot(100, undefined, hubSpotCursor);
+      setHubSpotCursor(result.next_cursor);
+      const summary = `Fetched ${result.fetched}; imported ${result.imported}; skipped ${result.skipped}; failed ${result.failed}.`;
+      if (result.failed > 0) {
+        toast.warning(`HubSpot sync completed with errors. ${summary}`);
+      } else {
+        toast.success(`HubSpot sync completed. ${summary}`);
+      }
+      if (result.has_more) {
+        toast.info("More HubSpot tickets are available. Run sync again to import the next batch.");
+      } else {
+        setHubSpotCursor(null);
+      }
+      if (page === 0) {
+        await loadTickets();
+      } else {
+        setPage(0);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to sync HubSpot tickets.");
+    } finally {
+      setHubSpotSyncing(false);
+    }
+  };
+
   const clearFilters = () => {
     setQuery("");
     setFilter(initialFilters);
@@ -221,10 +257,31 @@ export default function InboxPage() {
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
-      <PageHeader
-        title="Inbox"
-        description="Review incoming support requests, inspect AI triage, and approve suggested replies."
-      />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <PageHeader
+          title="Inbox"
+          description="Review incoming support requests, inspect AI triage, and approve suggested replies."
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void syncHubSpotTickets()}
+          disabled={hubSpotSyncing}
+          className="shrink-0"
+        >
+          {hubSpotSyncing ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <RefreshCw className="mr-2 h-4 w-4" />
+          )}
+          {hubSpotSyncing
+            ? "Syncing HubSpot…"
+            : hubSpotCursor
+              ? "Sync next HubSpot batch"
+              : "Sync from HubSpot"}
+        </Button>
+      </div>
       <form
         onSubmit={lookupTicket}
         className="flex flex-col gap-2 rounded-xl border bg-card p-4 sm:flex-row sm:flex-wrap sm:items-center"

@@ -48,6 +48,14 @@ PROVIDER_REGISTRY: dict[str, dict[str, object]] = {
         "setting": "composio_slack_auth_config_id",
         "implemented": True,
     },
+    "hubspot": {
+        "name": "HubSpot",
+        "aliases": ("hubspot", "hub spot"),
+        "category": "crm",
+        "logo_url": "logos:hubspot",
+        "setting": "composio_hubspot_auth_config_id",
+        "implemented": True,
+    },
     "trello": {
         "name": "Trello",
         "aliases": ("trello",),
@@ -146,6 +154,93 @@ ACTION_CATALOG: dict[str, dict[str, str]] = {
         "label": "Post message",
         "description": "Post a message after approval.",
     },
+    # HubSpot CRM context actions retained from the configured toolkit allowlist.
+    "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA": {
+        "provider": "hubspot",
+        "label": "Search contacts",
+        "description": "Search HubSpot contacts by criteria.",
+    },
+    "HUBSPOT_SEARCH_COMPANIES": {
+        "provider": "hubspot",
+        "label": "Search companies",
+        "description": "Search HubSpot companies.",
+    },
+    "HUBSPOT_READ_CONTACTS": {
+        "provider": "hubspot",
+        "label": "Read contacts",
+        "description": "Retrieve HubSpot contact records.",
+    },
+    "HUBSPOT_GET_DEAL": {
+        "provider": "hubspot",
+        "label": "Get deal",
+        "description": "Retrieve a HubSpot deal.",
+    },
+    "HUBSPOT_GET_DEALS": {
+        "provider": "hubspot",
+        "label": "Get deals",
+        "description": "Retrieve HubSpot deals.",
+    },
+    "HUBSPOT_LIST_DEALS": {
+        "provider": "hubspot",
+        "label": "List deals",
+        "description": "List HubSpot deals.",
+    },
+    "HUBSPOT_SEARCH_DEALS": {
+        "provider": "hubspot",
+        "label": "Search deals",
+        "description": "Search HubSpot deals.",
+    },
+    "HUBSPOT_BATCH_READ_COMPANIES_BY_PROPERTIES": {
+        "provider": "hubspot",
+        "label": "Read companies by properties",
+        "description": "Batch-read HubSpot companies by properties.",
+    },
+    "HUBSPOT_RETRIEVE_OWNERS": {
+        "provider": "hubspot",
+        "label": "Retrieve owners",
+        "description": "Retrieve HubSpot account owners.",
+    },
+    "HUBSPOT_RETRIEVE_ALL_OBJECT_SCHEMAS": {
+        "provider": "hubspot",
+        "label": "Retrieve object schemas",
+        "description": "Retrieve available HubSpot CRM object schemas.",
+    },
+    "HUBSPOT_RETRIEVE_OBJECT_SCHEMA": {
+        "provider": "hubspot",
+        "label": "Retrieve object schema",
+        "description": "Retrieve a HubSpot CRM object schema.",
+    },
+    # Ticket actions for Inbox sync and Ticket Assistant.
+    "HUBSPOT_SEARCH_TICKETS": {
+        "provider": "hubspot",
+        "label": "Search tickets",
+        "description": "Search HubSpot support tickets.",
+    },
+    "HUBSPOT_GET_TICKET": {
+        "provider": "hubspot",
+        "label": "Get ticket",
+        "description": "Retrieve a HubSpot support ticket by ID.",
+    },
+    "HUBSPOT_GET_TICKETS": {
+        "provider": "hubspot",
+        "label": "Get tickets",
+        "description": "Retrieve HubSpot support tickets.",
+    },
+    "HUBSPOT_LIST_TICKETS": {
+        "provider": "hubspot",
+        "label": "List tickets",
+        "description": "List HubSpot support tickets.",
+    },
+    "HUBSPOT_CREATE_TICKET": {
+        "provider": "hubspot",
+        "label": "Create ticket",
+        "description": "Create a HubSpot support ticket after approval.",
+    },
+    "HUBSPOT_UPDATE_TICKET": {
+        "provider": "hubspot",
+        "label": "Update ticket",
+        "description": "Update a HubSpot support ticket after approval.",
+    },
 }
 
 
@@ -180,6 +275,7 @@ READ_VERBS = (
     "LOAD",
     "EXPORT",
     "BATCH_GET",
+    "BATCH_READ",
     "BATCH_LIST",
     "BATCH_SEARCH",
 )

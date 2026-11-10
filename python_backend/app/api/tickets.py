@@ -24,6 +24,7 @@ from app.services.ticket_ingestion import (
     customer_history,
 )
 from app.services.resolution_service import build_resolution_context
+from app.services.hubspot_ticket_sync_service import sync_hubspot_tickets
 from app.workers.tasks import resolve_support_ticket, process_ticket_chat_execution
 
 router = APIRouter(prefix="/tickets", tags=["Support Tickets"])
@@ -210,6 +211,27 @@ def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
         "inbox_badge": open_count + awaiting_review + escalated,
         "by_status": by_status,
     }
+
+
+@router.post(
+    "/sync/hubspot",
+    dependencies=[Depends(require_csrf)],
+)
+def sync_hubspot_inbox_tickets(
+    db: DbSession,
+    user: CurrentUser,
+    connection_id: uuid.UUID | None = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    after: str | None = Query(None, max_length=500),
+):
+    """Manually import a bounded batch of tickets from the user's HubSpot account."""
+    return sync_hubspot_tickets(
+        db,
+        user.id,
+        connection_id=connection_id,
+        limit=limit,
+        after=after,
+    )
 
 
 @router.get("/lookup")

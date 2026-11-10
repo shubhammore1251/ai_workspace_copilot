@@ -235,12 +235,20 @@ def persist_external_ticket(
             if source == "email" and email_delivery_metadata
             else (
                 {
-                    "provider": "webhook" if source == "webhook" else "api",
+                    "provider": "hubspot",
                     "external_ticket_id": external_ticket_id or external_id,
-                    "callback_url": callback_url,
+                    "sync_status": "imported",
                 }
-                if source in {"webhook", "api"}
-                else None
+                if source == "hubspot"
+                else (
+                    {
+                        "provider": "webhook" if source == "webhook" else "api",
+                        "external_ticket_id": external_ticket_id or external_id,
+                        "callback_url": callback_url,
+                    }
+                    if source in {"webhook", "api"}
+                    else None
+                )
             )
         ),
         status="possible_duplicate" if duplicate else "triaged",

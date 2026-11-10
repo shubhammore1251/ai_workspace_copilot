@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, EmailStr
 
 
-Provider = Literal["gmail", "slack", "trello", "zendesk"]
+Provider = Literal["gmail", "slack", "hubspot", "trello", "zendesk"]
 
 ConnectionStatus = Literal[
     "pending",

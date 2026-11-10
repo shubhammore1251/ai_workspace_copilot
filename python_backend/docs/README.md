@@ -8,6 +8,7 @@
 - [`DB_SCHEMA_MIGRATION.md`](DB_SCHEMA_MIGRATION.md) — Alembic, development schema synchronization, and safe development reset.
 - [`BACKEND_API_TEST_RUNBOOK.md`](BACKEND_API_TEST_RUNBOOK.md) — authenticated API smoke-test checklist.
 - [`COMPOSIO_TOOLKIT_GUIDE.md`](COMPOSIO_TOOLKIT_GUIDE.md) — adding supported connected-tool capabilities.
+- [`HUBSPOT_TICKET_SYNC.md`](HUBSPOT_TICKET_SYNC.md) — manual HubSpot ticket import into the Inbox.
 
 ## Code map
 

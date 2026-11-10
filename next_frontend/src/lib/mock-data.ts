@@ -19,7 +19,8 @@ export type Source =
   | "Portal"
   | "Slack"
   | "Teams"
-  | "API";
+  | "API"
+  | "HubSpot";
 export type Category =
   | "Reporting"
   | "Billing"

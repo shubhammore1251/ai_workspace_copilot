@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.db.base import Base
 from app.models.integration_catalog import IntegrationActionCatalog, IntegrationCatalog
 from scripts.seed_integration_catalog import seed_integration_catalog
+from app.tools.registry import ACTION_CATALOG
 
 
 def _session() -> Session:
@@ -19,18 +20,20 @@ def test_seed_integration_catalog_inserts_all_selected_providers_and_actions():
     with _session() as db:
         result = seed_integration_catalog(db)
 
-        assert result.integrations_inserted == 4
-        assert result.actions_inserted == 6
-        assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 4
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 6
+        assert result.integrations_inserted == 5
+        assert result.actions_inserted == 23
+        assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
+        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 23
 
         gmail = db.get(IntegrationCatalog, "gmail")
         slack = db.get(IntegrationCatalog, "slack")
+        hubspot = db.get(IntegrationCatalog, "hubspot")
         trello = db.get(IntegrationCatalog, "trello")
         zendesk = db.get(IntegrationCatalog, "zendesk")
 
         assert gmail is not None and gmail.is_enabled and gmail.is_implemented
         assert slack is not None and slack.is_enabled and slack.is_implemented
+        assert hubspot is not None and hubspot.is_enabled and hubspot.is_implemented
         assert trello is not None and not trello.is_enabled and not trello.is_implemented
         assert trello.status == "unavailable"
         assert zendesk is not None and not zendesk.is_enabled and not zendesk.is_implemented
@@ -39,6 +42,12 @@ def test_seed_integration_catalog_inserts_all_selected_providers_and_actions():
         gmail_read = db.get(IntegrationActionCatalog, "GMAIL_FETCH_EMAILS")
         gmail_write = db.get(IntegrationActionCatalog, "GMAIL_SEND_EMAIL")
         slack_write = db.get(IntegrationActionCatalog, "SLACK_CHAT_POST_MESSAGE")
+        hubspot_search = db.get(IntegrationActionCatalog, "HUBSPOT_SEARCH_TICKETS")
+        hubspot_update = db.get(IntegrationActionCatalog, "HUBSPOT_UPDATE_TICKET")
+        assert hubspot_search is not None and hubspot_search.access == "read"
+        assert hubspot_search.is_enabled and not hubspot_search.requires_approval
+        assert hubspot_update is not None and hubspot_update.access == "write"
+        assert hubspot_update.is_enabled and hubspot_update.requires_approval
         assert gmail_read is not None
         assert gmail_read.access == "read"
         assert gmail_read.is_enabled is True
@@ -61,15 +70,15 @@ def test_seed_is_idempotent_and_preserves_database_auth_config_id():
 
         second = seed_integration_catalog(db)
 
-        assert first.integrations_inserted == 4
-        assert first.actions_inserted == 6
+        assert first.integrations_inserted == 5
+        assert first.actions_inserted == 23
         assert second.integrations_inserted == 0
         assert second.actions_inserted == 0
-        assert second.integrations_updated == 4
-        assert second.actions_updated == 6
+        assert second.integrations_updated == 5
+        assert second.actions_updated == 23
         assert db.get(IntegrationCatalog, "gmail").auth_config_id == "database-managed-auth-config"
-        assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 4
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 6
+        assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
+        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 23
 
 
 def test_seed_disables_obsolete_composio_slugs():
@@ -107,25 +116,13 @@ def test_seed_disables_obsolete_composio_slugs():
             for row in db.scalars(select(IntegrationActionCatalog)).all()
             if row.is_enabled
         }
-        assert enabled == {
-            "GMAIL_FETCH_EMAILS",
-            "GMAIL_SEND_EMAIL",
-            "GMAIL_SEND_DRAFT",
-            "SLACK_LIST_CONVERSATIONS",
-            "SLACK_FETCH_CONVERSATION_HISTORY",
-            "SLACK_CHAT_POST_MESSAGE",
-        }
+        assert enabled == set(ACTION_CATALOG)
 
 
-def test_seed_contains_only_the_six_verified_actions():
-    expected = {
-        "GMAIL_FETCH_EMAILS",
-        "GMAIL_SEND_EMAIL",
-        "GMAIL_SEND_DRAFT",
-        "SLACK_LIST_CONVERSATIONS",
-        "SLACK_FETCH_CONVERSATION_HISTORY",
-        "SLACK_CHAT_POST_MESSAGE",
-    }
+def test_seed_contains_only_reviewed_actions():
+    from app.tools.registry import ACTION_CATALOG
+
+    expected = set(ACTION_CATALOG)
     with _session() as db:
         seed_integration_catalog(db)
         rows = db.scalars(select(IntegrationActionCatalog)).all()

@@ -71,6 +71,19 @@ export interface BackendTicket {
   updated_at: string;
 }
 
+export interface HubSpotSyncResult {
+  provider: "hubspot";
+  connection_id: string;
+  action: string;
+  fetched: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  has_more: boolean;
+  next_cursor: string | null;
+  errors: { ticket_id?: string; stage?: string; message: string }[];
+}
+
 export interface TicketSummary {
   total: number;
   open: number;
@@ -183,6 +196,16 @@ export interface TicketChatExecutionStatus {
 export const ticketsApi = {
   summary: (): Promise<TicketSummary> =>
     apiGet<TicketSummary>(API_URLS.tickets.summary),
+
+  syncHubSpot: (limit = 100, connectionId?: string, after?: string | null) =>
+    apiPost<HubSpotSyncResult>(API_URLS.tickets.syncHubSpot, undefined, {
+      params: {
+        limit,
+        ...(connectionId ? { connection_id: connectionId } : {}),
+        ...(after ? { after } : {}),
+      },
+      timeout: 120_000,
+    }),
 
   list: (
     params: TicketListParams = {},

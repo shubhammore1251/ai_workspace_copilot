@@ -40,6 +40,7 @@ export const API_URLS = {
   tickets: {
     list: "/tickets",
     summary: "/tickets/summary",
+    syncHubSpot: "/tickets/sync/hubspot",
     lookup: "/tickets/lookup",
     intelligence: (ticketId: string) => `/tickets/${id(ticketId)}/intelligence`,
     chat: (ticketId: string) => `/tickets/${id(ticketId)}/chat`,
