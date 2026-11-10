@@ -89,7 +89,11 @@ export const API_URLS = {
     runs: "/automations/runs",
     run: (runId: string) => `/automations/runs/${id(runId)}`,
   },
-  dashboard: { summary: "/dashboard/summary" },
+  dashboard: {
+    summary: "/dashboard/summary",
+    recentTickets: "/dashboard/recent-tickets",
+    aiActivity: "/dashboard/ai-activity",
+  },
   insights: { overview: "/insights/overview", generate: "/insights/generate" },
   health: "/health",
 } as const;
