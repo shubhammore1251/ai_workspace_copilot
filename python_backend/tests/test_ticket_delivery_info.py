@@ -58,7 +58,9 @@ def test_email_ticket_requires_original_thread_and_mailbox_metadata():
 
     assert response.delivery.channel == "gmail_thread"
     assert response.delivery.available is True
-    assert "original support email conversation" in response.delivery.description.lower()
+    assert (
+        "original support email conversation" in response.delivery.description.lower()
+    )
 
 
 def test_other_sources_do_not_claim_an_unimplemented_delivery_route():
@@ -68,3 +70,14 @@ def test_other_sources_do_not_claim_an_unimplemented_delivery_route():
 
     assert response.delivery.channel == "unconfigured"
     assert response.delivery.available is False
+
+
+def test_hubspot_ticket_explains_internal_note_alternative():
+    response = TicketResponse.model_validate(
+        make_ticket("hubspot", {"provider": "hubspot", "external_ticket_id": "123"})
+    )
+
+    assert response.delivery.channel == "unconfigured"
+    assert response.delivery.available is False
+    assert response.delivery.label == "No customer conversation linked"
+    assert "internal note" in response.delivery.description.lower()

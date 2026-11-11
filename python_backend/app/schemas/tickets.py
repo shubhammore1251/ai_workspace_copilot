@@ -1,8 +1,16 @@
 import uuid
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field, EmailStr, ConfigDict, computed_field, field_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    EmailStr,
+    ConfigDict,
+    computed_field,
+    field_serializer,
+)
 from app.services.resolution_insights import public_resolution
+
 
 class TicketCreate(BaseModel):
     customer_email: EmailStr | None = None
@@ -11,6 +19,7 @@ class TicketCreate(BaseModel):
     source: Literal["portal", "email", "slack", "teams", "api"] = "portal"
     category: str | None = Field(default=None, min_length=1, max_length=50)
     priority: Literal["normal", "high", "urgent"] | None = None
+
 
 class TicketDeliveryInfo(BaseModel):
     channel: Literal["gmail_thread", "webhook_callback", "unconfigured"]
@@ -36,8 +45,11 @@ class TicketResponse(BaseModel):
     priority: str
     triage: dict[str, Any] | None
     resolution: dict[str, Any] | None
+
     @field_serializer("resolution")
-    def serialize_resolution(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def serialize_resolution(
+        self, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
         return public_resolution(value)
 
     @computed_field
@@ -59,21 +71,36 @@ class TicketResponse(BaseModel):
         metadata = self.source_metadata or {}
         resolution = self.resolution or {}
         source = (self.source or "").lower()
-        if source in {"webhook", "api"} and str(metadata.get("callback_url") or "").strip():
+        if (
+            source in {"webhook", "api"}
+            and str(metadata.get("callback_url") or "").strip()
+        ):
             channel = "webhook_callback"
             available = True
             label = "Webhook callback"
             description = "Approving sends the reviewed response to the configured webhook callback."
-        elif (
-            source == "email"
-            and all(str(metadata.get(key) or "").strip() for key in (
-                "thread_id", "connector_connection_id", "connected_account_id", "support_email"
-            ))
+        elif source == "email" and all(
+            str(metadata.get(key) or "").strip()
+            for key in (
+                "thread_id",
+                "connector_connection_id",
+                "connected_account_id",
+                "support_email",
+            )
         ):
             channel = "gmail_thread"
             available = True
             label = "Original email conversation"
             description = "Approving sends the reviewed response as a reply in the original support email conversation."
+        elif source == "hubspot":
+            channel = "unconfigured"
+            available = False
+            label = "No customer conversation linked"
+            description = (
+                "This HubSpot ticket has no linked customer conversation, so a public "
+                "reply cannot be sent from here. Use Ticket Assistant to add an internal "
+                "note to the HubSpot ticket activity timeline."
+            )
         else:
             channel = "unconfigured"
             available = False
@@ -95,10 +122,23 @@ class TicketResponse(BaseModel):
             description=description,
             status=status,
             status_label=status_labels.get(status, status.replace("_", " ").title()),
-            mode=(str(resolution.get("email_send_mode")) if resolution.get("email_send_mode") else None),
-            attempted_at=(str(resolution.get("email_send_attempted_at")) if resolution.get("email_send_attempted_at") else None),
-            delivered_at=(str(resolution.get("email_sent_at")) if resolution.get("email_sent_at") else None),
+            mode=(
+                str(resolution.get("email_send_mode"))
+                if resolution.get("email_send_mode")
+                else None
+            ),
+            attempted_at=(
+                str(resolution.get("email_send_attempted_at"))
+                if resolution.get("email_send_attempted_at")
+                else None
+            ),
+            delivered_at=(
+                str(resolution.get("email_sent_at"))
+                if resolution.get("email_sent_at")
+                else None
+            ),
         )
+
 
 class TicketListResponse(BaseModel):
     items: list[TicketResponse]

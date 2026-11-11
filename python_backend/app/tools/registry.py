@@ -241,6 +241,11 @@ ACTION_CATALOG: dict[str, dict[str, str]] = {
         "label": "Update ticket",
         "description": "Update a HubSpot support ticket after approval.",
     },
+    "HUBSPOT_CREATE_NOTE": {
+        "provider": "hubspot",
+        "label": "Add internal ticket note",
+        "description": "Create an internal CRM note associated with a HubSpot ticket. Never use this action to send a customer-facing reply.",
+    },
 }
 
 

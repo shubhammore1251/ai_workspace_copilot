@@ -21,9 +21,9 @@ def test_seed_integration_catalog_inserts_all_selected_providers_and_actions():
         result = seed_integration_catalog(db)
 
         assert result.integrations_inserted == 5
-        assert result.actions_inserted == 23
+        assert result.actions_inserted == 24
         assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 23
+        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 24
 
         gmail = db.get(IntegrationCatalog, "gmail")
         slack = db.get(IntegrationCatalog, "slack")
@@ -71,14 +71,14 @@ def test_seed_is_idempotent_and_preserves_database_auth_config_id():
         second = seed_integration_catalog(db)
 
         assert first.integrations_inserted == 5
-        assert first.actions_inserted == 23
+        assert first.actions_inserted == 24
         assert second.integrations_inserted == 0
         assert second.actions_inserted == 0
         assert second.integrations_updated == 5
-        assert second.actions_updated == 23
+        assert second.actions_updated == 24
         assert db.get(IntegrationCatalog, "gmail").auth_config_id == "database-managed-auth-config"
         assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 23
+        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 24
 
 
 def test_seed_disables_obsolete_composio_slugs():

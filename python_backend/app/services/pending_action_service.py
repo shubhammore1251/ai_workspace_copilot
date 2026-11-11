@@ -26,6 +26,122 @@ logger = logging.getLogger(__name__)
 
 APPROVAL_TTL = timedelta(minutes=15)
 
+# Status IDs from the user's HubSpot Customer Support ticket pipeline (pipeline 0).
+# These are provider IDs, not display labels; never send labels such as "NEW".
+HUBSPOT_TICKET_PIPELINE_ID = "0"
+HUBSPOT_TICKET_STAGE_IDS = {
+    "new": "1",
+    "in progress": "4609962706",
+    "pending": "4609962707",
+    "resolved": "4609962708",
+    "closed": "4",
+}
+HUBSPOT_TICKET_VALID_STAGE_IDS = frozenset(HUBSPOT_TICKET_STAGE_IDS.values())
+
+
+def _normalize_hubspot_ticket_stage_arguments(
+    tool_name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Resolve user-facing ticket stage labels to IDs for the configured pipeline."""
+    if tool_name.strip().upper() not in {
+        "HUBSPOT_CREATE_TICKET",
+        "HUBSPOT_UPDATE_TICKET",
+    }:
+        return arguments
+
+    normalized = json.loads(json.dumps(arguments, ensure_ascii=False, default=str))
+
+    def normalize_mapping(value: Any, pipeline_id: str) -> None:
+        if isinstance(value, dict):
+            current_pipeline = str(
+                value.get("hs_pipeline", value.get("pipelineId", pipeline_id))
+            )
+            stage_key = next(
+                (key for key in value if str(key).casefold() == "hs_pipeline_stage"),
+                None,
+            )
+            status_key = (
+                next(
+                    (key for key in value if str(key).casefold() == "status"),
+                    None,
+                )
+                if tool_name.strip().upper() == "HUBSPOT_UPDATE_TICKET"
+                else None
+            )
+
+            # The model may express a HubSpot ticket stage as `status`, but
+            # HubSpot's ticket API property is `hs_pipeline_stage`. Translate
+            # only recognized stage labels/IDs and never forward `status`.
+            if status_key is not None:
+                status_value = value[status_key]
+                if status_value is None or not str(status_value).strip():
+                    raise ValueError(
+                        "HubSpot ticket status must contain a stage label."
+                    )
+                status = str(status_value).strip()
+                status_id = HUBSPOT_TICKET_STAGE_IDS.get(status.casefold())
+                if status_id is None and status in HUBSPOT_TICKET_VALID_STAGE_IDS:
+                    status_id = status
+                if status_id is None:
+                    raise ValueError(
+                        f"Unsupported HubSpot ticket stage '{status}'. Use one of: "
+                        + ", ".join(HUBSPOT_TICKET_STAGE_IDS)
+                        + "."
+                    )
+                if stage_key is not None:
+                    existing = value[stage_key]
+                    existing_text = (
+                        str(existing).strip() if existing is not None else ""
+                    )
+                    existing_id = HUBSPOT_TICKET_STAGE_IDS.get(existing_text.casefold())
+                    if (
+                        existing_id is None
+                        and existing_text in HUBSPOT_TICKET_VALID_STAGE_IDS
+                    ):
+                        existing_id = existing_text
+                    if existing_id is not None and existing_id != status_id:
+                        raise ValueError(
+                            "Conflicting HubSpot ticket stage values were supplied."
+                        )
+                else:
+                    stage_key = "hs_pipeline_stage"
+                value[stage_key] = status_id
+                value.pop(status_key, None)
+
+            if stage_key is not None:
+                raw_stage = value[stage_key]
+                if raw_stage is not None:
+                    stage = str(raw_stage).strip()
+                    stage_id = HUBSPOT_TICKET_STAGE_IDS.get(stage.casefold())
+                    if stage_id is None and stage in HUBSPOT_TICKET_VALID_STAGE_IDS:
+                        stage_id = stage
+                    if stage_id is None:
+                        raise ValueError(
+                            f"Unsupported HubSpot ticket stage '{stage}'. Use one of: "
+                            + ", ".join(HUBSPOT_TICKET_STAGE_IDS)
+                            + "."
+                        )
+                    if current_pipeline != HUBSPOT_TICKET_PIPELINE_ID:
+                        raise ValueError(
+                            "Ticket stage mapping is configured only for HubSpot pipeline 0 (Customer Support)."
+                        )
+                    value[stage_key] = stage_id
+            for child in value.values():
+                normalize_mapping(child, current_pipeline)
+        elif isinstance(value, list):
+            for child in value:
+                normalize_mapping(child, pipeline_id)
+
+    normalize_mapping(
+        normalized,
+        str(
+            normalized.get(
+                "hs_pipeline", normalized.get("pipelineId", HUBSPOT_TICKET_PIPELINE_ID)
+            )
+        ),
+    )
+    return normalized
+
 
 def _canonical_hash(arguments: dict[str, Any]) -> str:
     encoded = json.dumps(
@@ -257,8 +373,15 @@ def approve_and_execute_pending_action(
         return action
 
     try:
+        execution_arguments = _normalize_hubspot_ticket_stage_arguments(
+            action.tool_name, action.arguments
+        )
         output = execute_composio_tool_for_connection(
-            db, connection, action.tool_name, action.arguments, expected_access=access
+            db,
+            connection,
+            action.tool_name,
+            execution_arguments,
+            expected_access=access,
         )
         if isinstance(output, dict) and (
             output.get("successful") is False or output.get("success") is False

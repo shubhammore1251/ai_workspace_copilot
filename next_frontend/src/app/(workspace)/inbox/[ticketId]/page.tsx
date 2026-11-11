@@ -41,6 +41,7 @@ export default function TicketDetailPage() {
   const params = useParams<{ ticketId: string }>();
   const ticketId = params.ticketId;
   const [ticket, setTicket] = useState<BackendTicket | null>(null);
+  const [activeTab, setActiveTab] = useState("overview");
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -376,7 +377,11 @@ export default function TicketDetailPage() {
         </div>
       </div>
 
-      <Tabs defaultValue="overview" className="space-y-5">
+      <Tabs
+        value={activeTab}
+        onValueChange={setActiveTab}
+        className="space-y-5"
+      >
         <TabsList className="grid h-auto w-full grid-cols-3 sm:w-[520px]">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="assistant">Ticket Assistant</TabsTrigger>
@@ -533,7 +538,9 @@ export default function TicketDetailPage() {
                               ? "Approve & Send via Callback"
                               : delivery.channel === "gmail_thread"
                                 ? "Approve & Reply"
-                                : "Delivery Not Configured"}
+                                : ticket.source.toLowerCase() === "hubspot"
+                                  ? "Customer Reply Unavailable"
+                                  : "Delivery Not Configured"}
                     </Button>
                     <Button
                       variant="outline"
@@ -737,12 +744,31 @@ export default function TicketDetailPage() {
                       </span>
                     </div>
                   )}
-                  {!delivery.available && (
+                  {!delivery.available &&
+                  ticket.source.toLowerCase() === "hubspot" ? (
+                    <div className="space-y-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        This HubSpot ticket has no customer conversation to
+                        reply to. You can still add an internal note to its
+                        HubSpot activity timeline.
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="w-full"
+                        onClick={() => setActiveTab("assistant")}
+                      >
+                        <PenLine className="mr-2 h-4 w-4" />
+                        Open Ticket Assistant to add a note
+                      </Button>
+                    </div>
+                  ) : !delivery.available ? (
                     <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-300">
                       Sending is disabled until a supported delivery destination
                       is configured.
                     </p>
-                  )}
+                  ) : null}
                 </div>
               </Panel>
               <Panel title="Ticket details">
