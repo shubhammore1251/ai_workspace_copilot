@@ -22,7 +22,7 @@ def test_urgent_ticket_is_escalated_without_llm(monkeypatch):
     def unexpected_llm(*args, **kwargs):
         raise AssertionError("Urgent ticket must not need a model call")
 
-    monkeypatch.setattr("langchain_openai.ChatOpenAI", unexpected_llm)
+    monkeypatch.setattr("app.agents.graphs.support_resolution.nodes.generate_response.create_chat_model", unexpected_llm)
 
     result = graph.run_support_resolution(
         ticket=_ticket(priority="urgent"),
@@ -153,10 +153,9 @@ def test_draft_context_does_not_duplicate_retrieved_knowledge(monkeypatch):
             captured["messages"] = messages
             return FakeResponse()
 
-    fake_module = ModuleType("langchain_openai")
-    fake_module.ChatOpenAI = FakeChatOpenAI
+    from app.agents.graphs.support_resolution.nodes import generate_response
 
-    monkeypatch.setitem(sys.modules, "langchain_openai", fake_module)
+    monkeypatch.setattr(generate_response, "create_chat_model", FakeChatOpenAI)
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
 
     context = {
@@ -219,10 +218,9 @@ def test_response_refinement_runs_as_second_llm_pass_and_enforces_600_chars(
                 "Regards,\nCooperSpace Support Team"
             )
 
-    fake_module = ModuleType("langchain_openai")
-    fake_module.ChatOpenAI = FakeChatOpenAI
+    from app.agents.graphs.support_resolution.nodes import generate_response
 
-    monkeypatch.setitem(sys.modules, "langchain_openai", fake_module)
+    monkeypatch.setattr(generate_response, "create_chat_model", FakeChatOpenAI)
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
 
     context = {
@@ -312,10 +310,9 @@ def test_policy_dump_is_rejected_and_refinement_retried(monkeypatch):
                 "Please share your order ID so we can check the options for your order."
             )
 
-    fake_module = ModuleType("langchain_openai")
-    fake_module.ChatOpenAI = FakeChatOpenAI
+    from app.agents.graphs.support_resolution.nodes import generate_response
 
-    monkeypatch.setitem(sys.modules, "langchain_openai", fake_module)
+    monkeypatch.setattr(generate_response, "create_chat_model", FakeChatOpenAI)
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
 
     context = {
@@ -366,10 +363,9 @@ def test_invalid_policy_dump_after_retry_uses_safe_fallback(monkeypatch):
         def invoke(self, *messages):
             return FakeResponse()
 
-    fake_module = ModuleType("langchain_openai")
-    fake_module.ChatOpenAI = FakeChatOpenAI
+    from app.agents.graphs.support_resolution.nodes import generate_response
 
-    monkeypatch.setitem(sys.modules, "langchain_openai", fake_module)
+    monkeypatch.setattr(generate_response, "create_chat_model", FakeChatOpenAI)
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
 
     context = {

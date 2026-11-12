@@ -28,7 +28,8 @@ def test_composio_tool_name_policy_only_allows_known_reads_and_writes():
     from app.tools.registry import classify_tool_name
 
     assert classify_tool_name("GMAIL_FETCH_EMAILS", "gmail") == "read"
-    assert classify_tool_name("GOOGLEDRIVE_LIST_FILES", "googledrive") == "read"
+    # Google Drive is outside the currently supported integration scope.
+    assert classify_tool_name("GOOGLEDRIVE_LIST_FILES", "googledrive") is None
     assert classify_tool_name("GMAIL_SEND_EMAIL", "gmail") == "write"
     assert classify_tool_name("GOOGLEDRIVE_DELETE_FILE", "googledrive") is None
     assert classify_tool_name("SLACK_SEND_MESSAGE", "gmail") is None
@@ -107,7 +108,7 @@ def test_tools_agent_never_discovers_or_executes_write_tools(monkeypatch):
 
     monkeypatch.setattr(
         action_agent,
-        "ChatOpenAI",
+        "create_chat_model",
         FakeChatOpenAI,
     )
 
@@ -152,7 +153,7 @@ def test_tools_agent_reports_model_initialization_errors(monkeypatch):
 
     monkeypatch.setattr(
         action_agent,
-        "ChatOpenAI",
+        "create_chat_model",
         BrokenChatOpenAI,
     )
 
@@ -177,7 +178,7 @@ def test_gmail_fetch_emails_null_query_is_normalized_to_empty_string():
         "GMAIL_FETCH_EMAILS",
         {"query": None, "max_results": 3},
     ) == {
-        "query": "",
+        "query": "in:inbox category:primary",
         "max_results": 3,
     }
 
@@ -254,7 +255,7 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
             assert kwargs.get("tool_choice") == "required"
             return FakeBoundLLM()
 
-    monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+    monkeypatch.setattr(action_agent, "create_chat_model", FakeChatOpenAI)
 
     created = {}
     action_id = uuid.uuid4()
@@ -295,7 +296,8 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     assert result["data"]["pending_action"]["id"] == str(action_id)
     assert created["conversation_id"] == conversation_id
     assert created["operation_type"] == "write"
-    assert created["arguments"]["to"] == "alice@example.com"
+    assert created["arguments"]["recipient_email"] == "alice@example.com"
+    assert "to" not in created["arguments"]
     assert write_tool.invoked is False
 
 def test_gmail_list_messages_null_query_is_omitted():
@@ -306,6 +308,7 @@ def test_gmail_list_messages_null_query_is_omitted():
         {"user_id": "me", "q": None, "page_token": None, "max_results": 3},
     ) == {
         "user_id": "me",
+        "q": "in:inbox category:primary",
         "page_token": None,
         "max_results": 3,
     }
@@ -351,7 +354,7 @@ def test_gmail_read_request_limits_discovery_to_gmail(monkeypatch):
         def bind_tools(self, tools, **kwargs):
             return FakeBoundLLM()
 
-    monkeypatch.setattr(action_agent, "ChatOpenAI", FakeChatOpenAI)
+    monkeypatch.setattr(action_agent, "create_chat_model", FakeChatOpenAI)
 
     action_agent.run_tools_actions_agent(
         object(), uuid.uuid4(),
@@ -370,7 +373,10 @@ def test_gmail_requested_count_clamps_model_page_size():
         user_query="Fetch the 3 most recent emails from my connected Gmail account",
     )
 
-    assert result == {"max_results": 3}
+    assert result == {
+        "max_results": 3,
+        "q": "in:inbox category:primary",
+    }
 
 
 def test_generic_recent_email_request_is_forced_to_use_connected_read_tool(monkeypatch):
@@ -406,7 +412,7 @@ def test_generic_recent_email_request_is_forced_to_use_connected_read_tool(monke
             assert kwargs.get("tool_choice") == "required"
             return FakeBoundLLM()
 
-    monkeypatch.setattr(action_agent, "ChatOpenAI", lambda **kwargs: FakeModel())
+    monkeypatch.setattr(action_agent, "create_chat_model", lambda **kwargs: FakeModel())
 
     result = action_agent.run_tools_actions_agent(
         object(), uuid.uuid4(), "Find my three most recent emails and summarize them."

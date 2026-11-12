@@ -13,6 +13,7 @@ from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.llm import UsageContext, create_chat_model
 from app.models.support_ticket import SupportTicket
 from app.models.insight_snapshot import InsightSnapshot
 
@@ -473,10 +474,14 @@ def generate_ai_insights(
         }
 
     from langchain_core.messages import HumanMessage, SystemMessage
-    from langchain_openai import ChatOpenAI
-
-    model = ChatOpenAI(
+    model = create_chat_model(
         model=settings.open_ai_model,
+        context=UsageContext(
+            workflow="support_insights",
+            agent_name="support_insights",
+            operation="insights_generation",
+            user_id=user_id,
+        ),
         api_key=settings.openai_api_key,
         temperature=0,
         timeout=settings.openai_model_timeout,

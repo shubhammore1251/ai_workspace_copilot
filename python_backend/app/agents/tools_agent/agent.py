@@ -9,11 +9,11 @@ from typing import Any
 from sqlalchemy import select
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
-from langchain_openai import ChatOpenAI
 from sqlalchemy.orm import Session
 
 from app.agents.schemas import AgentResult
 from app.core.config import settings
+from app.llm import UsageContext, create_chat_model
 from app.services.composio_tool_service import (
     discover_composio_tools,
     get_connected_providers,
@@ -304,7 +304,19 @@ def _normalize_tool_arguments(
                 draft_text,
                 re.DOTALL,
             )
-            body = body_match.group(1).strip() if body_match else draft_text
+            has_subject_line = re.search(
+                r"(?im)^\s*subject\s*:",
+                draft_text,
+            ) is not None
+
+            # A subject-only draft is incomplete: never reuse its subject as
+            # the message body. Body-only drafts remain supported.
+            if body_match:
+                body = body_match.group(1).strip()
+            elif has_subject_line:
+                body = ""
+            else:
+                body = draft_text
 
             # Exclude evidence/citation UI appended to the assistant response.
             body = re.split(
@@ -442,30 +454,32 @@ def _explicit_write_authorized(query: str, tool_name: str) -> bool:
     )
 
 
+def _remove_negated_write_clauses(query: str) -> str:
+    """Remove clauses that explicitly prohibit mutations before intent detection.
+
+    Negation is scoped to its sentence/clause so a read-only constraint cannot
+    accidentally authorize a write action merely because it names write verbs.
+    Positive requests in separate clauses remain detectable.
+    """
+    text = str(query or "")
+    clauses = re.split(r"(?<=[.!?;\n])\s*", text)
+    negation = re.compile(
+        r"\b(?:do\s+not|don't|dont|never|must\s+not|should\s+not|"
+        r"cannot|can't|without|no\s+need\s+to)\b",
+        re.IGNORECASE,
+    )
+    return " ".join(clause for clause in clauses if not negation.search(clause))
+
+
 def _requested_write_operation(query: str, provider: str | None = None) -> str | None:
-    """Resolve the requested mutation verb without provider-specific branches."""
-    text = " ".join(query.casefold().split())
-    if re.search(
-        r"\b(?:save|keep|create)\b.{0,30}\bdraft\b|\bdraft\\s+(?:an? )?\\w+", text
-    ):
+    """Resolve a positively requested mutation, ignoring explicitly negated clauses."""
+    text = " ".join(_remove_negated_write_clauses(query).casefold().split())
+    if re.search(r"\b(?:save|keep|create)\b.{0,30}\bdraft\b|\bdraft\s+(?:an? )?\w+", text):
         return "DRAFT"
     for verb in (
-        "SEND",
-        "REPLY",
-        "FORWARD",
-        "POST",
-        "PUBLISH",
-        "CREATE",
-        "UPDATE",
-        "EDIT",
-        "MODIFY",
-        "ASSIGN",
-        "UPLOAD",
-        "MOVE",
-        "RENAME",
-        "CLOSE",
-        "RESOLVE",
-        "CANCEL",
+        "SEND", "REPLY", "FORWARD", "POST", "PUBLISH", "CREATE", "UPDATE",
+        "EDIT", "MODIFY", "ASSIGN", "UPLOAD", "MOVE", "RENAME", "CLOSE",
+        "RESOLVE", "CANCEL",
     ):
         if re.search(r"\b" + verb.casefold() + r"\b", text):
             return verb
@@ -790,8 +804,15 @@ def run_tools_actions_agent(
     )
 
     try:
-        model = ChatOpenAI(
+        model = create_chat_model(
             model=settings.open_ai_model,
+            context=UsageContext(
+                workflow="ticket_chat" if ticket_conversation_id else "integration_action",
+                agent_name="tools_agent",
+                operation="tool_selection",
+                user_id=user_id,
+                conversation_id=ticket_conversation_id or conversation_id,
+            ),
             api_key=settings.openai_api_key,
             timeout=settings.openai_model_timeout,
             max_retries=1,

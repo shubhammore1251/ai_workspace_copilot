@@ -21,6 +21,7 @@ from app.agents.graphs.support_resolution.graph import run_support_resolution
 class SupervisorState(TypedDict, total=False):
     db: Session
     user_id: uuid.UUID
+    execution_id: uuid.UUID
     ticket: Any
     tool_query: str | None
     resolution: dict[str, Any]
@@ -38,6 +39,7 @@ def _run_support_resolution(state: SupervisorState) -> dict[str, Any]:
         duplicate_of=getattr(ticket, "duplicate_of", None),
         db=state["db"],
         user_id=state["user_id"],
+        execution_id=state.get("execution_id"),
         tool_query=state.get("tool_query"),
         conversation_id=None,
         operator_query=None,
@@ -88,6 +90,7 @@ def run_support_ticket_workflow(
                 {
                     "db": db,
                     "user_id": user_id,
+                    "execution_id": execution_id,
                     "ticket": ticket,
                     "tool_query": tool_query,
                     "execution_trace": [],

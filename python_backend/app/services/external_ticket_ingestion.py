@@ -1,10 +1,12 @@
 from __future__ import annotations
+
 import re
 import uuid
 from email.utils import parseaddr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.llm import UsageContext
 from app.models.integration_credential import IntegrationEvent
 from app.models.support_ticket import SupportTicket
 from app.services.ticket_ingestion import (
@@ -189,6 +191,12 @@ def persist_external_ticket(
             sender=customer_email,
             subject_keywords=subject_keywords,
             gmail_labels=email_labels,
+            usage_context=UsageContext(
+                workflow="external_ticket_ingestion",
+                agent_name="email_classification",
+                operation="email_classification",
+                user_id=user_id,
+            ),
         )
         email_classification_data = classification.model_dump()
         if not classification.is_support_request:

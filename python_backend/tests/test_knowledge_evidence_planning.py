@@ -5,7 +5,7 @@ def test_workspace_wide_summary_bypasses_planner_when_context_exists(monkeypatch
     def unexpected_planner(*args, **kwargs):
         raise AssertionError("LLM planner should not run for explicit workspace summaries")
 
-    monkeypatch.setattr(agent, "ChatOpenAI", unexpected_planner)
+    monkeypatch.setattr(agent, "create_chat_model", unexpected_planner)
 
     plan = agent._choose_evidence_plan(
         "Search my uploaded documents and summarize the key points, citing the relevant sources.",
@@ -21,7 +21,7 @@ def test_current_information_still_selects_web_search(monkeypatch):
     def unexpected_planner(*args, **kwargs):
         raise AssertionError("Current-information requests should be deterministic")
 
-    monkeypatch.setattr(agent, "ChatOpenAI", unexpected_planner)
+    monkeypatch.setattr(agent, "create_chat_model", unexpected_planner)
 
     plan = agent._choose_evidence_plan(
         "Summarize the latest news about AI",
@@ -36,7 +36,7 @@ def test_focused_document_question_keeps_relevance_path(monkeypatch):
     def unexpected_planner(*args, **kwargs):
         raise AssertionError("Relevant focused document questions should not invoke planner")
 
-    monkeypatch.setattr(agent, "ChatOpenAI", unexpected_planner)
+    monkeypatch.setattr(agent, "create_chat_model", unexpected_planner)
 
     plan = agent._choose_evidence_plan(
         "What evidence is required for a contamination report?",

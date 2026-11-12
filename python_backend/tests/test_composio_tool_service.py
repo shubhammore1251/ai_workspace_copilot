@@ -61,7 +61,11 @@ class FakeDB:
 
             return FakeScalars(
                 [
-                    SimpleNamespace(action_name=name, is_enabled=True)
+                    SimpleNamespace(
+                        action_name=name,
+                        provider=ACTION_CATALOG[name]["provider"],
+                        is_enabled=True,
+                    )
                     for name in ACTION_CATALOG
                 ]
             )
@@ -99,15 +103,10 @@ class FakeToolsAPI:
         self.execution_calls = []
         self.discovered_tools = discovered_tools or [FakeDiscoveredTool()]
 
-    def get(self, user_id, *, toolkits, limit):
-        self.discovery_calls.append(
-            {
-                "user_id": user_id,
-                "toolkits": toolkits,
-                "limit": limit,
-            }
-        )
-        return self.discovered_tools
+    def get(self, user_id, *, tools):
+        self.discovery_calls.append({"user_id": user_id, "tools": tools})
+        requested = set(tools)
+        return [tool for tool in self.discovered_tools if tool.name in requested]
 
     def execute(self, tool_name, **kwargs):
         self.execution_calls.append(
@@ -168,13 +167,19 @@ def test_discovery_uses_supported_get_signature_and_pins_execution_account(
     assert tools[0].metadata["provider"] == "gmail"
     assert tools[0].metadata["connected_account_id"] == "gmail-account-1"
 
-    assert client.tools.discovery_calls == [
-        {
-            "user_id": "app-user-1",
-            "toolkits": ["gmail"],
-            "limit": 100,
-        }
-    ]
+    # Discovery requests the complete catalog-approved action set in one
+    # bulk call, then retries any actions omitted by Composio individually.
+    # Every call must use the SDK's supported `tools=[...]` signature.
+    assert client.tools.discovery_calls
+    discovery_call = client.tools.discovery_calls[0]
+    assert discovery_call["user_id"] == "app-user-1"
+    assert "GMAIL_FETCH_EMAILS" in discovery_call["tools"]
+    assert all(
+        call["user_id"] == "app-user-1"
+        and isinstance(call["tools"], list)
+        and call["tools"]
+        for call in client.tools.discovery_calls
+    )
 
     result = tools[0].invoke({"query": "newer_than:7d"})
 
@@ -273,7 +278,21 @@ def test_write_discovery_fetches_toolkit_once_and_exposes_read_and_write(monkeyp
     )
 
     assert {tool.name for tool in tools} == {"GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"}
-    assert len(client.tools.discovery_calls) == 1
+
+    # The service performs one bulk catalog lookup and may make an individual
+    # retry for a catalog action omitted from the bulk response.
+    assert client.tools.discovery_calls
+    bulk_request = client.tools.discovery_calls[0]
+    assert bulk_request["user_id"] == "app-user-1"
+    assert {"GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"}.issubset(
+        set(bulk_request["tools"])
+    )
+    assert all(
+        call["user_id"] == "app-user-1"
+        and isinstance(call["tools"], list)
+        and call["tools"]
+        for call in client.tools.discovery_calls
+    )
 
 
 def test_explicit_connection_selection_bypasses_gmail_support_inbound_preference(

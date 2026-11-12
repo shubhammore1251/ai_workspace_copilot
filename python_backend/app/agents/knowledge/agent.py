@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
+from app.llm import UsageContext, create_chat_model
 
 from app.agents.knowledge.nodes import retrieve_documents
 from app.core.config import settings
@@ -199,8 +199,13 @@ def _choose_evidence_plan(
             reason="Fallback: workspace context is available",
         )
 
-    planner = ChatOpenAI(
+    planner = create_chat_model(
         model=settings.open_ai_model,
+        context=UsageContext(
+            workflow="knowledge_agent",
+            agent_name="knowledge",
+            operation="evidence_planning",
+        ),
         api_key=settings.openai_api_key,
         reasoning_effort="medium",
         timeout=settings.openai_model_timeout,

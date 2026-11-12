@@ -415,7 +415,7 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
         is_document_focused_query,
     )
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-    from langchain_openai import ChatOpenAI
+    from app.llm import UsageContext, create_chat_model
     from sqlalchemy import select
 
     execution_uuid = uuid.UUID(execution_id)
@@ -944,8 +944,17 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                         )[:20000]
                     )
                 )
-                result = ChatOpenAI(
+                result = create_chat_model(
                     model=settings.open_ai_model,
+                    context=UsageContext(
+                        workflow="ticket_chat",
+                        agent_name="ticket_chat",
+                        operation="response_generation",
+                        user_id=execution.user_id,
+                        ticket_id=execution.ticket_id,
+                        conversation_id=execution.conversation_id,
+                        execution_id=execution.id,
+                    ),
                     api_key=settings.openai_api_key,
                     reasoning_effort="medium",
                     timeout=settings.openai_model_timeout,

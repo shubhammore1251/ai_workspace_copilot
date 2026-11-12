@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.llm import UsageContext, create_chat_model
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ def classify_support_email(
     sender: str | None = None,
     subject_keywords: list[str] | None = None,
     gmail_labels: list[str] | None = None,
+    usage_context: UsageContext | None = None,
 ) -> EmailClassification:
     """Use the configured OpenAI model to classify one inbound support email."""
     if not settings.openai_api_key.strip():
@@ -89,10 +91,13 @@ def classify_support_email(
 
     try:
         from langchain_core.messages import HumanMessage, SystemMessage
-        from langchain_openai import ChatOpenAI
-
-        model = ChatOpenAI(
+        model = create_chat_model(
             model=settings.open_ai_model,
+            context=usage_context or UsageContext(
+                workflow="email_ingestion",
+                agent_name="email_classification",
+                operation="email_classification",
+            ),
             api_key=settings.openai_api_key,
             reasoning_effort="low",
             timeout=settings.openai_model_timeout,

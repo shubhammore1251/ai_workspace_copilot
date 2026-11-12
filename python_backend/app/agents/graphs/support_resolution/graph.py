@@ -193,6 +193,7 @@ def run_support_resolution(
     duplicate_of: Any = None,
     db: Session | None = None,
     user_id: Any = None,
+    execution_id: Any = None,
     tool_query: str | None = None,
     conversation_id: Any = None,
     operator_query: str | None = None,
@@ -214,6 +215,7 @@ def run_support_resolution(
             {
                 "db": None,
                 "user_id": user_id,
+                "execution_id": execution_id,
                 "conversation_id": conversation_id,
                 "operator_query": operator_query,
                 "ticket": ticket_data,
@@ -228,6 +230,7 @@ def run_support_resolution(
             {
                 "db": db,
                 "user_id": user_id,
+                "execution_id": execution_id,
                 "conversation_id": conversation_id,
                 "operator_query": operator_query,
                 "ticket": ticket_data,

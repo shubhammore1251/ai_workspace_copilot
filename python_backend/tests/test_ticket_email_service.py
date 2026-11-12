@@ -229,7 +229,7 @@ def test_provider_rejection_is_persisted_as_retryable_failure(monkeypatch):
     assert "insufficient permissions" in ticket.resolution["email_send_error"]
 
 
-def test_composio_reply_uses_discovered_slug_and_normalizes_sdk_response(monkeypatch):
+def test_composio_reply_discovers_gmail_toolkit_and_normalizes_sdk_response(monkeypatch):
     class ArgsSchema:
         model_fields = {
             "recipient_email": object(),
@@ -252,6 +252,7 @@ def test_composio_reply_uses_discovered_slug_and_normalizes_sdk_response(monkeyp
         def get(self, user_id, *, toolkits, limit):
             assert user_id == "composio-user"
             assert toolkits == ["gmail"]
+            assert limit == 100
             return [Tool()]
 
         def execute(self, tool_slug, **kwargs):

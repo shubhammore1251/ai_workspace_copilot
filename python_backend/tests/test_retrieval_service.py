@@ -169,7 +169,7 @@ def test_explicit_attachment_analysis_loads_all_chunks_for_only_selected_file(
     monkeypatch.setattr(
         retrieval_service,
         "eligible_file_ids",
-        lambda db, uid, cid, *, scope="both": (
+        lambda db, uid, cid, *, scope="both", ticket_id=None: (
             [unrelated_file_id] if scope == "workspace" else []
         ),
     )

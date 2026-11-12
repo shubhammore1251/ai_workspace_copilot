@@ -8,7 +8,8 @@ from pathlib import Path
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_openai import OpenAIEmbeddings
+from app.llm import UsageContext
+from app.llm.embeddings import TrackedOpenAIEmbeddings
 from openpyxl import load_workbook
 from pypdf import PdfReader
 from docx import Document as DocxDocument
@@ -46,12 +47,19 @@ CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 200
 
 
-def get_vector_store() -> Chroma:
+def get_vector_store(
+    usage_context: UsageContext | None = None,
+) -> Chroma:
     if not settings.openai_api_key.strip():
         raise RuntimeError("OpenAI API key is not configured")
 
-    embeddings = OpenAIEmbeddings(
+    embeddings = TrackedOpenAIEmbeddings(
         model=settings.openai_embedding_model,
+        context=usage_context or UsageContext(
+            workflow="document_ingestion",
+            agent_name="document_ingestion",
+            operation="document_embeddings",
+        ),
         api_key=settings.openai_api_key,
     )
 
@@ -457,6 +465,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 extracted_text, extraction_type, model_name = extract_media_content(
                     path,
                     file_record.extension,
+                    file_record=file_record,
                 )
 
                 save_extraction(
@@ -507,7 +516,16 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         update_ingestion_progress(
             db, file_id, stage="generating_embeddings", progress=60
         )
-        store = get_vector_store()
+        store = get_vector_store(
+            usage_context=UsageContext(
+                workflow="document_ingestion",
+                agent_name="document_ingestion",
+                operation="document_embeddings",
+                user_id=file_record.user_id,
+                ticket_id=file_record.ticket_id,
+                metadata={"file_id": str(file_record.id)},
+            )
+        )
 
         # Every Chroma/BM25 document carries workspace or conversation scope.
         for document in documents:

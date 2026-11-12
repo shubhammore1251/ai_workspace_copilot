@@ -18,6 +18,8 @@ from app.models.ticket_intelligence import TicketIntelligence, TicketConversatio
 from app.models.ticket_chat_execution import TicketChatExecution
 from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
 from app.models.insight_snapshot import InsightSnapshot
+from app.models.llm_usage import LLMUsage
+from app.models.llm_model_pricing import LLMModelPricing
 
 __all__ = [
     "User",
@@ -46,4 +48,6 @@ __all__ = [
     "IntegrationCatalog",
     "IntegrationActionCatalog",
     "InsightSnapshot",
+    "LLMUsage",
+    "LLMModelPricing",
 ]

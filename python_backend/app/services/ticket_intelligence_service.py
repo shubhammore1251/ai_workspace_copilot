@@ -386,7 +386,8 @@ def index_ticket_intelligence(
         return False
     from langchain_chroma import Chroma
     from langchain_core.documents import Document
-    from langchain_openai import OpenAIEmbeddings
+    from app.llm import UsageContext
+    from app.llm.embeddings import TrackedOpenAIEmbeddings
     from pathlib import Path
 
     persist = Path(settings.chroma_persist_directory)
@@ -396,8 +397,16 @@ def index_ticket_intelligence(
     store = Chroma(
         collection_name="awc_ticket_intelligence",
         persist_directory=str(persist),
-        embedding_function=OpenAIEmbeddings(
-            model=settings.openai_embedding_model, api_key=settings.openai_api_key
+        embedding_function=TrackedOpenAIEmbeddings(
+            model=settings.openai_embedding_model,
+            api_key=settings.openai_api_key,
+            context=UsageContext(
+                workflow="ticket_intelligence",
+                agent_name="ticket_intelligence",
+                operation="ticket_embeddings",
+                user_id=ticket.user_id,
+                ticket_id=ticket.id,
+            ),
         ),
     )
     store.delete(where={"ticket_id": str(ticket.id)})
@@ -477,7 +486,8 @@ def retrieve_ticket_context(
     if settings.openai_api_key.strip():
         try:
             from langchain_chroma import Chroma
-            from langchain_openai import OpenAIEmbeddings
+            from app.llm import UsageContext
+            from app.llm.embeddings import TrackedOpenAIEmbeddings
             from pathlib import Path
 
             persist = Path(settings.chroma_persist_directory)
@@ -486,9 +496,16 @@ def retrieve_ticket_context(
             store = Chroma(
                 collection_name="awc_ticket_intelligence",
                 persist_directory=str(persist),
-                embedding_function=OpenAIEmbeddings(
+                embedding_function=TrackedOpenAIEmbeddings(
                     model=settings.openai_embedding_model,
                     api_key=settings.openai_api_key,
+                    context=UsageContext(
+                        workflow="ticket_chat",
+                        agent_name="ticket_intelligence",
+                        operation="ticket_context_embeddings",
+                        user_id=user_id,
+                        ticket_id=ticket.id,
+                    ),
                 ),
             )
             docs = store.similarity_search(

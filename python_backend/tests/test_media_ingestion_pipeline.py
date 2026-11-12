@@ -62,6 +62,8 @@ def test_audio_ingestion_extracts_transcript_then_indexes_it(
         id=uuid.uuid4(),
         user_id=uuid.uuid4(),
         conversation_id=uuid.uuid4(),
+        ticket_id=None,
+        ticket_conversation_id=None,
         storage_key="private/audio.wav",
         extension=".wav",
         original_filename="meeting.wav",
@@ -82,7 +84,7 @@ def test_audio_ingestion_extracts_transcript_then_indexes_it(
     monkeypatch.setattr(
         document_ingestion,
         "extract_media_content",
-        lambda path, extension: (
+        lambda path, extension, file_record=None: (
             "Revenue increased by 12 percent.",
             "audio_transcription",
             "test-transcriber",
@@ -94,7 +96,7 @@ def test_audio_ingestion_extracts_transcript_then_indexes_it(
         lambda db, file_record, **kwargs: extraction_events.append(kwargs),
     )
     monkeypatch.setattr(
-        document_ingestion, "get_vector_store", lambda: store
+        document_ingestion, "get_vector_store", lambda **kwargs: store
     )
     monkeypatch.setattr(
         document_ingestion, "stage_file_chunks", lambda **kwargs: None

@@ -6,6 +6,7 @@ from typing import Any
 from app.agents.graphs.support_resolution.state import ResolutionState
 from app.agents.graphs.support_resolution.prompts.resolution import DRAFT_SYSTEM_PROMPT, REFINEMENT_SYSTEM_PROMPT
 from app.core.config import settings
+from app.llm import UsageContext, create_chat_model
 from app.services.customer_response_formatter import CustomerResponseValidationError, format_customer_response
 from app.services.customer_response_quality import customer_response_quality_issues, safe_customer_response_fallback
 
@@ -110,10 +111,17 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
         try:
             generation_status = "running"
             from langchain_core.messages import HumanMessage, SystemMessage
-            from langchain_openai import ChatOpenAI
-
-            llm = ChatOpenAI(
+            ticket_data = context.get("ticket") or {}
+            llm = create_chat_model(
                 model=settings.open_ai_model,
+                context=UsageContext(
+                    workflow="support_resolution",
+                    agent_name="support_resolution",
+                    operation="customer_response_generation",
+                    user_id=state.get("user_id"),
+                    ticket_id=ticket_data.get("id"),
+                    execution_id=state.get("execution_id"),
+                ),
                 api_key=settings.openai_api_key,
                 timeout=settings.openai_model_timeout,
                 reasoning_effort="medium",

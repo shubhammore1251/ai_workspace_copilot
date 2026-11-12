@@ -29,9 +29,7 @@ def install_fake_chat_openai(monkeypatch, result):
             assert schema is service.EmailClassification
             return fake_model
 
-    module = ModuleType("langchain_openai")
-    module.ChatOpenAI = FakeChatOpenAI
-    monkeypatch.setitem(sys.modules, "langchain_openai", module)
+    monkeypatch.setattr(service, "create_chat_model", FakeChatOpenAI)
 
     messages_module = ModuleType("langchain_core.messages")
 
