@@ -20,7 +20,7 @@ from app.services.automation_service import SUPPORTED_EVENTS, validate_condition
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 from app.services.composio_client import get_composio_client
 from app.core.cache import get_json, set_json
-from app.tools.registry import catalog_action
+from app.tools.registry import ACTION_CATALOG, catalog_action
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +170,18 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
             return {
                 "provider": connection.provider,
                 "actions": [
-                    item for item in cached_actions if item.get("name") in enabled_names
+                    {
+                        **item,
+                        "user_action_id": ACTION_CATALOG[item["name"]][
+                            "user_action_id"
+                        ],
+                        "ticket_assistant": bool(
+                            ACTION_CATALOG[item["name"]]["ticket_assistant"]
+                        ),
+                    }
+                    for item in cached_actions
+                    if item.get("name") in enabled_names
+                    and item.get("name") in ACTION_CATALOG
                 ],
             }
 
@@ -218,6 +229,8 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
                 "description": db_action.description,
                 "access": db_action.access,
                 "requires_approval": db_action.requires_approval,
+                "user_action_id": str(catalog_entry["user_action_id"]),
+                "ticket_assistant": bool(catalog_entry["ticket_assistant"]),
                 "input_schema": _composio_input_schema(tool),
             }
 

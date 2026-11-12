@@ -15,7 +15,7 @@ def _ticket(priority="normal", category="bug"):
 
 
 def test_urgent_ticket_is_escalated_without_llm(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
 
@@ -42,7 +42,7 @@ def test_urgent_ticket_is_escalated_without_llm(monkeypatch):
 
 
 def test_missing_information_uses_safe_fallback_without_api_key(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     monkeypatch.setattr(graph.settings, "openai_api_key", "")
 
@@ -64,7 +64,7 @@ def test_missing_information_uses_safe_fallback_without_api_key(monkeypatch):
 
 
 def test_support_workflow_runs_all_specialists_and_requires_review(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     monkeypatch.setattr(graph.settings, "openai_api_key", "")
 
@@ -103,7 +103,7 @@ def test_support_workflow_runs_all_specialists_and_requires_review(monkeypatch):
 
 
 def test_tools_agent_is_skipped_without_explicit_operator_query(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     monkeypatch.setattr(graph.settings, "openai_api_key", "")
 
@@ -128,7 +128,7 @@ def test_tools_agent_is_skipped_without_explicit_operator_query(monkeypatch):
 
 
 def test_customer_draft_prompt_prioritizes_relevance_and_hides_internal_policy():
-    from app.agents.support_resolution.graph import DRAFT_SYSTEM_PROMPT
+    from app.agents.graphs.support_resolution.graph import DRAFT_SYSTEM_PROMPT
 
     assert "not writing a policy summary" in DRAFT_SYSTEM_PROMPT
     assert "normally 2-4 short sentences" in DRAFT_SYSTEM_PROMPT
@@ -138,7 +138,7 @@ def test_customer_draft_prompt_prioritizes_relevance_and_hides_internal_policy()
 
 
 def test_draft_context_does_not_duplicate_retrieved_knowledge(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     class FakeResponse:
         content = "Please share your order ID so we can check the refund status."
@@ -194,7 +194,7 @@ def test_draft_context_does_not_duplicate_retrieved_knowledge(monkeypatch):
 def test_response_refinement_runs_as_second_llm_pass_and_enforces_600_chars(
     monkeypatch,
 ):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     class FakeResponse:
         def __init__(self, content):
@@ -264,7 +264,7 @@ def test_response_refinement_runs_as_second_llm_pass_and_enforces_600_chars(
 
 
 def test_character_limit_preserves_customer_response_closing():
-    from app.agents.support_resolution.graph import (
+    from app.agents.graphs.support_resolution.graph import (
         _enforce_customer_response_limit,
     )
 
@@ -281,7 +281,7 @@ def test_character_limit_preserves_customer_response_closing():
 
 
 def test_policy_dump_is_rejected_and_refinement_retried(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     class FakeResponse:
         def __init__(self, content):
@@ -350,7 +350,7 @@ def test_policy_dump_is_rejected_and_refinement_retried(monkeypatch):
 
 
 def test_invalid_policy_dump_after_retry_uses_safe_fallback(monkeypatch):
-    from app.agents.support_resolution import graph
+    from app.agents.graphs.support_resolution import graph
 
     class FakeResponse:
         content = (
@@ -421,8 +421,8 @@ def test_customer_response_quality_validator_rejects_bullets_and_internal_approv
     )
 
 def test_knowledge_agent_does_not_rerank_retrieval_service_results_again(monkeypatch):
-    from app.agents.support_resolution import graph
-    from app.agents.support_resolution.services import retrieval_service as support_retrieval_service
+    from app.agents.graphs.support_resolution import graph
+    from app.agents.graphs.support_resolution.services import retrieval_service as support_retrieval_service
 
     expected_score = 0.87654321
     monkeypatch.setattr(

@@ -64,8 +64,12 @@ export interface AutomationChannel {
 
 export interface AutomationAction {
   name: string;
+  user_action_id?: string;
+  ticket_assistant?: boolean;
   label?: string;
   description: string;
+  access?: "read" | "write";
+  requires_approval?: boolean;
   input_schema: Record<string, unknown> | null;
 }
 
@@ -202,6 +206,11 @@ export const automationRulesApi = {
             return [
               {
                 name: item.name,
+                user_action_id:
+                  typeof item.user_action_id === "string" ? item.user_action_id : undefined,
+                ticket_assistant: item.ticket_assistant === true,
+                access: item.access === "read" || item.access === "write" ? item.access : undefined,
+                requires_approval: item.requires_approval === true,
                 label: typeof item.label === "string" ? item.label : undefined,
                 description:
                   typeof item.description === "string" ? item.description : "",

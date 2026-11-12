@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Any
-from app.agents.support_resolution.services.evidence_processor import process_evidence
-from app.agents.support_resolution.services.context_builder import build_knowledge_context
+from app.agents.graphs.support_resolution.services.evidence_processor import process_evidence
+from app.agents.graphs.support_resolution.services.context_builder import build_knowledge_context
 
 def run(state: dict[str, Any]) -> dict[str, Any]:
     evidence, diagnostics = process_evidence(state.get("evidence") or [], limit=8)

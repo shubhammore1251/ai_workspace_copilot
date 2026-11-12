@@ -1,13 +1,30 @@
-# Agent execution boundaries
+# Agent architecture
 
-## Active ticket workflows
+## Graph orchestration
 
-- **Ticket ingestion / support resolution:** the existing support-resolution LangGraph workflow remains active for email and webhook ticket ingestion. It retrieves operational data and knowledge, processes evidence, builds context, generates a draft, and evaluates the result.
-- **Ticket Intelligence conversation:** `awc.process_ticket_chat_execution` is the conversational worker. It loads ticket facts, persisted ticket intelligence, conversation history, workspace documents, and ticket-conversation attachments. It does not invoke the Global Chat supervisor for ordinary questions.
-- **Tools Agent:** invoked only when a user explicitly selects a connected account and action in Ticket Intelligence. Read operations execute through the existing Composio tool service. Mutating actions are persisted as pending approvals and are not executed by the chat worker.
-- **Web search:** exposed as an optional capability in the ticket worker for explicit public/current-information requests. It supplements internal ticket and workspace evidence; it does not replace it.
+- **Ticket-ingestion Supervisor graph:** `app/agents/graphs/supervisor/graph.py`
+  receives ingested tickets and delegates their processing to the Support
+  Resolution graph.
+- **Support Resolution graph:** `app/agents/graphs/support_resolution/graph.py`
+  coordinates ticket understanding, triage, customer context, operational
+  lookups, knowledge retrieval, evidence processing, response generation,
+  evaluation, and the human-review gate.
 
-## Retained but not used by Ticket Intelligence
+## Specialist agents
 
-- `supervisor/graph.py` is retained for the legacy Global Chat flow. Its route is not registered in the workspace navigation or API conversation router while Ticket Intelligence is the primary chat surface.
-- Global Chat conversation models, services, components, and page source are retained for potential reuse. They are not deleted.
+- **Triage Agent:** `app/agents/triage/` provides ticket classification used by
+  the Support Resolution graph.
+- **Knowledge Agent:** `app/agents/knowledge/` contains the reusable knowledge
+  workflow and evidence-planning functionality. The Support Resolution graph
+  currently performs ticket-scoped retrieval through its own
+  `services/retrieval_service.py`; it does not invoke the Knowledge Agent graph.
+- **Tools Agent:** `app/agents/tools_agent/` provides integration action
+  discovery and execution. It is used by Ticket Intelligence chat when an
+  integration action is explicitly selected, and by bounded read-only
+  operational lookups in Support Resolution.
+
+## Ticket Intelligence conversation
+
+The ticket-specific chat execution is handled by the dedicated ticket chat
+worker in `app/workers/tasks.py`. It is separate from ticket-ingestion graph
+orchestration and does not route through the Global Chat Supervisor workflow.

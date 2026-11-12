@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Any
-from app.agents.support_resolution.services.context_builder import build_generation_context, prepare_resolution_context
+from app.agents.graphs.support_resolution.services.context_builder import build_generation_context, prepare_resolution_context
 
 def run(state: dict[str, Any]) -> dict[str, Any]:
     prepared = prepare_resolution_context(state)

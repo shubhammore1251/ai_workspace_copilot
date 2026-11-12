@@ -3,8 +3,8 @@ import hashlib
 import json
 import logging
 from typing import Any
-from app.agents.support_resolution.state import ResolutionState
-from app.agents.support_resolution.prompts.resolution import DRAFT_SYSTEM_PROMPT, REFINEMENT_SYSTEM_PROMPT
+from app.agents.graphs.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.prompts.resolution import DRAFT_SYSTEM_PROMPT, REFINEMENT_SYSTEM_PROMPT
 from app.core.config import settings
 from app.services.customer_response_formatter import CustomerResponseValidationError, format_customer_response
 from app.services.customer_response_quality import customer_response_quality_issues, safe_customer_response_fallback
@@ -61,7 +61,7 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
     action, context = state["recommended_action"], state["prepared_context"]
     tool_result = state.get("tool_result")
     if tool_result is not None and context.get("operational_lookup") is None:
-        from app.agents.support_resolution.services.context_builder import _bound_operational_payload
+        from app.agents.graphs.support_resolution.services.context_builder import _bound_operational_payload
         context = {**context, "operational_lookup": _bound_operational_payload(tool_result)}
     draft: str | None = None
     draft_status, error = "not_generated", None

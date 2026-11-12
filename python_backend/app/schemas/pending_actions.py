@@ -3,7 +3,6 @@ from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
-from app.schemas.conversations import MessageResponse
 
 
 PendingActionStatus = Literal["pending_approval", "approved", "denied", "executing", "executed", "failed", "expired"]
@@ -33,4 +32,4 @@ class PendingActionDecisionResponse(BaseModel):
     action: PendingActionResponse
     message: str
     # Persisted in and returned for the same conversation as the original request.
-    assistant_message: MessageResponse | None = None
+    assistant_message: dict[str, Any] | None = None

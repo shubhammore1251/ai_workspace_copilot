@@ -1,11 +1,11 @@
 from __future__ import annotations
 from typing import Any
-from app.agents.support_resolution.services.response_evaluator import evaluate_customer_response
+from app.agents.graphs.support_resolution.services.response_evaluator import evaluate_customer_response
 from app.services.customer_response_quality import safe_customer_response_fallback
 
 def run(state: dict[str, Any]) -> dict[str, Any]:
     """Evaluate safety/completeness, fall back on deterministic failure, then apply review gate."""
-    from app.agents.support_resolution.evaluators.review_gate import apply_human_review_gate
+    from app.agents.graphs.support_resolution.evaluators.review_gate import apply_human_review_gate
     response = str(state.get("draft_response") or "")
     ticket = state.get("ticket") or {}
     evaluation = evaluate_customer_response(

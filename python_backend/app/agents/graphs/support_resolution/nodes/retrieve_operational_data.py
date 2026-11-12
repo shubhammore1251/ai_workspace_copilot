@@ -2,8 +2,8 @@ from __future__ import annotations
 import logging
 import uuid
 from typing import Any
-from app.agents.support_resolution.state import ResolutionState
-from app.agents.support_resolution.services.context_builder import _extract_ticket_identifiers
+from app.agents.graphs.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.services.context_builder import _extract_ticket_identifiers
 from app.services.ticket_ingestion import customer_history, detect_duplicate
 
 logger = logging.getLogger(__name__)

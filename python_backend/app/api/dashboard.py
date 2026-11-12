@@ -11,7 +11,6 @@ from app.api.dependencies import get_current_user
 from app.core.cache import get_json, set_json
 from app.core.config import settings
 from app.db.session import get_db
-from app.models.agent_execution import AgentExecution
 from app.models.support_ticket import SupportTicket
 from app.models.ticket_chat_execution import TicketChatExecution
 from app.models.ticket_workflow_run import TicketWorkflowRun
@@ -232,13 +231,6 @@ def get_ai_activity(db: DbSession, user: CurrentUser, limit: int = 6) -> dict:
         .order_by(TicketChatExecution.created_at.desc())
         .limit(safe_limit)
     ).all()
-    agent_rows = db.scalars(
-        select(AgentExecution)
-        .where(AgentExecution.user_id == user.id)
-        .order_by(AgentExecution.updated_at.desc())
-        .limit(safe_limit)
-    ).all()
-
     events: list[dict[str, Any]] = []
     for run, subject, category, priority in workflow_rows:
         status = run.status
@@ -276,18 +268,6 @@ def get_ai_activity(db: DbSession, user: CurrentUser, limit: int = 6) -> dict:
                 "kind": "ticket_assistant",
             }
         )
-    for execution in agent_rows:
-        events.append(
-            {
-                "id": f"agent:{execution.id}",
-                "title": "AI agent execution",
-                "detail": f"Agent execution {execution.status.replace('_', ' ')}",
-                "status": execution.status,
-                "occurred_at": _iso(execution.updated_at or execution.created_at),
-                "kind": "agent_execution",
-            }
-        )
-
     events.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
     return {
         "items": events[:safe_limit],

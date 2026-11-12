@@ -7,17 +7,17 @@ from typing import Any
 from langchain_core.documents import Document
 from sqlalchemy import select
 
-from app.agents.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.state import ResolutionState
 from app.models.file_record import FileRecord
 from app.services.retrieval_service import (
     retrieve as retrieve_workspace_documents,
     retrieve_workspace,
 )
 from app.services.retrieval.base import RetrievalHit
-from app.agents.support_resolution.services.context_builder import (
+from app.agents.graphs.support_resolution.services.context_builder import (
     build_knowledge_context,
 )
-from app.agents.support_resolution.services.reranking_service import (
+from app.agents.graphs.support_resolution.services.reranking_service import (
     merge_query_rankings,
 )
 

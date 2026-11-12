@@ -8,13 +8,11 @@ from sqlalchemy import select
 
 from app.db.session import SessionLocal
 from app.models import (
-    AgentExecution,
     Message,
     SupportTicket,
     FileRecord,
     TicketWorkflowRun,
 )
-from app.services.chat_service import process_chat_message
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -24,125 +22,6 @@ logger = logging.getLogger(__name__)
 def healthcheck() -> dict[str, str]:
     """Small operational task used to verify the broker and worker."""
     return {"status": "ok", "service": "ai-workspace-copilot-worker"}
-
-
-@celery_app.task(
-    bind=True,
-    name="awc.process_chat_execution",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def process_chat_execution(
-    self,
-    execution_id: str,
-    selected_connection_id: str | None = None,
-    selected_action_name: str | None = None,
-) -> dict[str, str]:
-    """Run one persisted chat execution and save its result in PostgreSQL."""
-    execution_uuid = uuid.UUID(execution_id)
-
-    with SessionLocal() as db:
-        execution = db.scalar(
-            select(AgentExecution)
-            .where(AgentExecution.id == execution_uuid)
-            .with_for_update()
-        )
-        if execution is None:
-            return {"status": "missing", "execution_id": execution_id}
-        if execution.status in {"completed", "failed"}:
-            return {"status": execution.status, "execution_id": execution_id}
-
-        execution.status = "running"
-        execution.started_at = datetime.now(timezone.utc)
-        execution.celery_task_id = self.request.id
-        db.commit()
-
-        user_id = execution.user_id
-        conversation_id = execution.conversation_id
-        user_message_id = execution.user_message_id
-        user_message = db.get(Message, user_message_id)
-        if user_message is None:
-            execution.status = "failed"
-            execution.error_message = "The original user message no longer exists."
-            execution.completed_at = datetime.now(timezone.utc)
-            db.commit()
-            return {"status": "failed", "execution_id": execution_id}
-        content = user_message.content
-
-        # A conversation turn that includes uploads must not start retrieval
-        # until every attached file has finished ingestion successfully.
-        attached_files = list(
-            db.scalars(
-                select(FileRecord).where(
-                    FileRecord.user_id == user_id,
-                    FileRecord.conversation_id == conversation_id,
-                    FileRecord.message_id == user_message_id,
-                    FileRecord.deletion_status == "active",
-                )
-            ).all()
-        )
-        incomplete_files = [
-            record
-            for record in attached_files
-            if record.ingestion_status != "completed"
-        ]
-        if incomplete_files:
-            failed_names = [
-                record.original_filename
-                for record in incomplete_files
-                if record.ingestion_status == "failed"
-            ]
-            execution.status = "failed"
-            execution.error_message = (
-                "One or more attached files could not be indexed: "
-                + ", ".join(failed_names)
-                if failed_names
-                else "Attached files are not fully indexed yet. Please retry."
-            )[:2000]
-            execution.completed_at = datetime.now(timezone.utc)
-            db.commit()
-            return {"status": "failed", "execution_id": execution_id}
-
-        try:
-            user_message, assistant_message, citations, metadata = process_chat_message(
-                db=db,
-                user_id=user_id,
-                conversation_id=conversation_id,
-                content=content,
-                existing_user_message_id=user_message_id,
-                selected_connection_id=uuid.UUID(selected_connection_id)
-                if selected_connection_id
-                else None,
-                selected_action_name=selected_action_name,
-            )
-            execution = db.get(AgentExecution, execution_uuid)
-            if execution is None:
-                return {"status": "missing", "execution_id": execution_id}
-
-            execution.status = "completed"
-            execution.assistant_message_id = assistant_message.id
-            execution.citations = json.loads(json.dumps(citations, default=str))
-            execution.execution_metadata = json.loads(json.dumps(metadata, default=str))
-            execution.error_message = None
-            execution.completed_at = datetime.now(timezone.utc)
-            db.commit()
-            return {"status": "completed", "execution_id": execution_id}
-
-        except Exception as exc:
-            db.rollback()
-            logger.exception("Background chat execution %s failed", execution_id)
-            failed = db.get(AgentExecution, execution_uuid)
-            if failed is not None:
-                failed.status = "failed"
-                failed.error_message = (
-                    str(
-                        getattr(exc, "detail", None)
-                        or "The agent workflow failed. Please retry."
-                    )
-                )[:2000]
-                failed.completed_at = datetime.now(timezone.utc)
-                db.commit()
-            return {"status": "failed", "execution_id": execution_id}
 
 
 @celery_app.task(
@@ -247,7 +126,7 @@ def resolve_support_ticket(
     self, ticket_id: str, user_id: str, tool_query: str | None = None
 ) -> dict[str, str]:
     """Generate a support draft and deliver it automatically only when the safety gate passes."""
-    from app.agents.supervisor.graph import run_support_ticket_workflow
+    from app.agents.graphs.supervisor.graph import run_support_ticket_workflow
 
     ticket_uuid = uuid.UUID(ticket_id)
     user_uuid = uuid.UUID(user_id)

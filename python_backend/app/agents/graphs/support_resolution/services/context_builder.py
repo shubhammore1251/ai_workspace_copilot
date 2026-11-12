@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from app.models.workspace import Workspace
 from app.services.ticket_ingestion import is_general_policy_question
-from app.agents.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.state import ResolutionState
 
 logger = logging.getLogger(__name__)
 

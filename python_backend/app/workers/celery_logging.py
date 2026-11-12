@@ -15,7 +15,6 @@ _ACTIVE: dict[str, tuple[Any, float, str, str, str]] = {}
 def _identity(task_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]):
     values = dict(kwargs or {})
     positional = {
-        "awc.process_chat_execution": ("execution_id",),
         "awc.process_ticket_chat_execution": ("execution_id",),
         "awc.execute_automation": ("execution_id",),
         "awc.resolve_support_ticket": ("ticket_id", "user_id", "tool_query"),
@@ -25,7 +24,6 @@ def _identity(task_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]):
         values.setdefault(key, value)
 
     entity_map = {
-        "awc.process_chat_execution": ("chat_execution", "execution_id"),
         "awc.process_ticket_chat_execution": ("ticket_chat_execution", "execution_id"),
         "awc.execute_automation": ("automation_execution", "execution_id"),
         "awc.resolve_support_ticket": ("ticket", "ticket_id"),

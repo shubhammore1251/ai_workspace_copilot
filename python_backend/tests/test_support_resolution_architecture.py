@@ -1,14 +1,14 @@
 from langchain_core.documents import Document
 
-from app.agents.support_resolution.services.context_builder import (
+from app.agents.graphs.support_resolution.services.context_builder import (
     build_generation_context,
     build_knowledge_context,
     estimate_tokens,
 )
-from app.agents.support_resolution.services.evidence_processor import process_evidence
-from app.agents.support_resolution.services.query_rewriter import build_ticket_queries
-from app.agents.support_resolution.services.reranking_service import merge_query_rankings
-from app.agents.support_resolution.services.response_evaluator import evaluate_customer_response
+from app.agents.graphs.support_resolution.services.evidence_processor import process_evidence
+from app.agents.graphs.support_resolution.services.query_rewriter import build_ticket_queries
+from app.agents.graphs.support_resolution.services.reranking_service import merge_query_rankings
+from app.agents.graphs.support_resolution.services.response_evaluator import evaluate_customer_response
 from app.services.retrieval.base import RetrievalHit
 
 
@@ -85,7 +85,7 @@ def test_response_evaluator_flags_internal_policy_leakage():
 
 
 def test_retrieval_metrics_report_recall_precision_mrr_and_ndcg():
-    from app.agents.support_resolution.evaluators.retrieval_metrics import evaluate_retrieval
+    from app.agents.graphs.support_resolution.evaluators.retrieval_metrics import evaluate_retrieval
 
     metrics = evaluate_retrieval(
         ["irrelevant", "relevant-a", "relevant-b"],
@@ -100,7 +100,7 @@ def test_retrieval_metrics_report_recall_precision_mrr_and_ndcg():
 
 def test_retrieval_metrics_handle_unlabeled_queries_and_invalid_k():
     import pytest
-    from app.agents.support_resolution.evaluators.retrieval_metrics import evaluate_retrieval
+    from app.agents.graphs.support_resolution.evaluators.retrieval_metrics import evaluate_retrieval
 
     assert evaluate_retrieval(["a"], set())["recall_at_k"] is None
     with pytest.raises(ValueError, match="k must be positive"):

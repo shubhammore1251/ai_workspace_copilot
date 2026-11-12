@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Any
-from app.agents.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.state import ResolutionState
 from app.services.ticket_ingestion import is_general_policy_question
 
 def _trace(node: str, status: str = "completed", **details: Any) -> dict[str, Any]:

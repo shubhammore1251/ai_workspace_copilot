@@ -120,7 +120,7 @@ def providers_by_category(category: str) -> list[str]:
 # Product-facing action catalog. Composio may expose hundreds of toolkit
 # operations; only these reviewed actions are selectable in the workspace UI.
 # Keys are exact Composio action names so unknown/future operations fail closed.
-ACTION_CATALOG: dict[str, dict[str, str]] = {
+ACTION_CATALOG: dict[str, dict[str, object]] = {
     # Only actions verified working end-to-end are enabled in the initial
     # catalog. Add further actions individually after their Composio slug,
     # schema, and execution path have been verified.
@@ -128,128 +128,176 @@ ACTION_CATALOG: dict[str, dict[str, str]] = {
         "provider": "gmail",
         "label": "Fetch emails",
         "description": "Read recent emails from the connected inbox.",
+        "user_action_id": "gmail.fetch_emails",
+        "ticket_assistant": True,
     },
     "GMAIL_SEND_EMAIL": {
         "provider": "gmail",
         "label": "Send email",
         "description": "Send an email after approval.",
+        "user_action_id": "gmail.send_email",
+        "ticket_assistant": True,
     },
     "GMAIL_SEND_DRAFT": {
         "provider": "gmail",
         "label": "Send draft",
         "description": "Send an existing draft after approval.",
+        "user_action_id": "gmail.send_draft",
+        "ticket_assistant": True,
     },
     "SLACK_LIST_CONVERSATIONS": {
         "provider": "slack",
         "label": "List channels",
         "description": "List channels in the connected Slack workspace.",
+        "user_action_id": "slack.list_channels",
+        "ticket_assistant": True,
     },
     "SLACK_FETCH_CONVERSATION_HISTORY": {
         "provider": "slack",
         "label": "Read channel messages",
         "description": "Read recent messages from a channel.",
+        "user_action_id": "slack.read_channel_messages",
+        "ticket_assistant": True,
     },
     "SLACK_CHAT_POST_MESSAGE": {
         "provider": "slack",
         "label": "Post message",
         "description": "Post a message after approval.",
+        "user_action_id": "slack.post_message",
+        "ticket_assistant": True,
     },
     # HubSpot CRM context actions retained from the configured toolkit allowlist.
     "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA": {
         "provider": "hubspot",
         "label": "Search contacts",
         "description": "Search HubSpot contacts by criteria.",
+        "user_action_id": "hubspot.find_contacts",
+        "ticket_assistant": True,
     },
     "HUBSPOT_SEARCH_COMPANIES": {
         "provider": "hubspot",
         "label": "Search companies",
         "description": "Search HubSpot companies.",
+        "user_action_id": "hubspot.search.companies",
+        "ticket_assistant": False,
     },
     "HUBSPOT_READ_CONTACTS": {
         "provider": "hubspot",
         "label": "Read contacts",
         "description": "Retrieve HubSpot contact records.",
+        "user_action_id": "hubspot.read.contacts",
+        "ticket_assistant": False,
     },
     "HUBSPOT_GET_DEAL": {
         "provider": "hubspot",
         "label": "Get deal",
         "description": "Retrieve a HubSpot deal.",
+        "user_action_id": "hubspot.get.deal",
+        "ticket_assistant": False,
     },
     "HUBSPOT_GET_DEALS": {
         "provider": "hubspot",
         "label": "Get deals",
         "description": "Retrieve HubSpot deals.",
+        "user_action_id": "hubspot.get.deals",
+        "ticket_assistant": False,
     },
     "HUBSPOT_LIST_DEALS": {
         "provider": "hubspot",
         "label": "List deals",
         "description": "List HubSpot deals.",
+        "user_action_id": "hubspot.list.deals",
+        "ticket_assistant": False,
     },
     "HUBSPOT_SEARCH_DEALS": {
         "provider": "hubspot",
         "label": "Search deals",
         "description": "Search HubSpot deals.",
+        "user_action_id": "hubspot.search.deals",
+        "ticket_assistant": False,
     },
     "HUBSPOT_BATCH_READ_COMPANIES_BY_PROPERTIES": {
         "provider": "hubspot",
         "label": "Read companies by properties",
         "description": "Batch-read HubSpot companies by properties.",
+        "user_action_id": "hubspot.batch.read.companies.by.properties",
+        "ticket_assistant": False,
     },
     "HUBSPOT_RETRIEVE_OWNERS": {
         "provider": "hubspot",
         "label": "Retrieve owners",
         "description": "Retrieve HubSpot account owners.",
+        "user_action_id": "hubspot.retrieve.owners",
+        "ticket_assistant": False,
     },
     "HUBSPOT_RETRIEVE_ALL_OBJECT_SCHEMAS": {
         "provider": "hubspot",
         "label": "Retrieve object schemas",
         "description": "Retrieve available HubSpot CRM object schemas.",
+        "user_action_id": "hubspot.retrieve.all.object.schemas",
+        "ticket_assistant": False,
     },
     "HUBSPOT_RETRIEVE_OBJECT_SCHEMA": {
         "provider": "hubspot",
         "label": "Retrieve object schema",
         "description": "Retrieve a HubSpot CRM object schema.",
+        "user_action_id": "hubspot.retrieve.object.schema",
+        "ticket_assistant": False,
     },
     # Ticket actions for Inbox sync and Ticket Assistant.
     "HUBSPOT_SEARCH_TICKETS": {
         "provider": "hubspot",
         "label": "Search tickets",
         "description": "Search HubSpot support tickets.",
+        "user_action_id": "hubspot.find_tickets",
+        "ticket_assistant": True,
     },
     "HUBSPOT_GET_TICKET": {
         "provider": "hubspot",
         "label": "Get ticket",
         "description": "Retrieve a HubSpot support ticket by ID.",
+        "user_action_id": "hubspot.get.ticket",
+        "ticket_assistant": False,
     },
     "HUBSPOT_GET_TICKETS": {
         "provider": "hubspot",
         "label": "Get tickets",
         "description": "Retrieve HubSpot support tickets.",
+        "user_action_id": "hubspot.get.tickets",
+        "ticket_assistant": False,
     },
     "HUBSPOT_LIST_TICKETS": {
         "provider": "hubspot",
         "label": "List tickets",
         "description": "List HubSpot support tickets.",
+        "user_action_id": "hubspot.list.tickets",
+        "ticket_assistant": False,
     },
     "HUBSPOT_CREATE_TICKET": {
         "provider": "hubspot",
         "label": "Create ticket",
         "description": "Create a HubSpot support ticket after approval.",
+        "user_action_id": "hubspot.create_ticket",
+        "ticket_assistant": True,
     },
     "HUBSPOT_UPDATE_TICKET": {
         "provider": "hubspot",
         "label": "Update ticket",
         "description": "Update a HubSpot support ticket after approval.",
+        "user_action_id": "hubspot.update_ticket",
+        "ticket_assistant": True,
     },
     "HUBSPOT_CREATE_NOTE": {
         "provider": "hubspot",
         "label": "Add internal ticket note",
         "description": "Create an internal CRM note associated with a HubSpot ticket. Never use this action to send a customer-facing reply.",
+        "user_action_id": "hubspot.add_internal_ticket_note",
+        "ticket_assistant": True,
     },
 }
 
 
-def catalog_action(name: str, provider: str | None = None) -> dict[str, str] | None:
+def catalog_action(name: str, provider: str | None = None) -> dict[str, object] | None:
     """Return a reviewed product action; unknown Composio actions stay hidden."""
     action = ACTION_CATALOG.get(str(name or "").strip().upper())
     if action is None or (provider is not None and action["provider"] != provider):

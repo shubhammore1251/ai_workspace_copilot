@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Any
-from app.agents.support_resolution.services.query_rewriter import build_ticket_queries
-from app.agents.support_resolution.services.retrieval_service import retrieve_ticket_knowledge
+from app.agents.graphs.support_resolution.services.query_rewriter import build_ticket_queries
+from app.agents.graphs.support_resolution.services.retrieval_service import retrieve_ticket_knowledge
 
 def run(state: dict[str, Any]) -> dict[str, Any]:
     """Create deterministic ticket queries and retrieve owner-scoped policy evidence."""

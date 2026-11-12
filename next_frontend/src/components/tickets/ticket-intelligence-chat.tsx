@@ -130,35 +130,6 @@ function connectorToolLabel(connection: ConnectorConnection): string {
   return "Connected tool";
 }
 
-const TICKET_ASSISTANT_ACTIONS: Record<string, Record<string, string>> = {
-  gmail: {
-    GMAIL_FETCH_EMAILS: "Find emails",
-    GMAIL_SEND_EMAIL: "Send email",
-    GMAIL_SEND_DRAFT: "Send existing draft",
-  },
-  slack: {
-    SLACK_LIST_CONVERSATIONS: "Browse channels",
-    SLACK_FETCH_CONVERSATION_HISTORY: "Read channel messages",
-    SLACK_CHAT_POST_MESSAGE: "Post message",
-  },
-  hubspot: {
-    HUBSPOT_SEARCH_TICKETS: "Find tickets",
-    HUBSPOT_CREATE_NOTE: "Add internal ticket note",
-    HUBSPOT_CREATE_TICKET: "Create ticket",
-    HUBSPOT_UPDATE_TICKET: "Update ticket",
-    HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA: "Find contacts",
-    HUBSPOT_SEARCH_DEALS: "Find deals",
-  },
-};
-
-function ticketAssistantActionLabel(provider: string, actionName: string) {
-  return (
-    TICKET_ASSISTANT_ACTIONS[provider.toLowerCase()]?.[
-      actionName.toUpperCase()
-    ] ?? null
-  );
-}
-
 function normalizeConversations(
   response:
     | TicketConversationSummary[]
@@ -193,15 +164,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   );
 
   const [selectedActionName, setSelectedActionName] = useState("");
-  const selectedTool = connectedTools.find(
-    (tool) => tool.id === selectedToolId,
+  const visibleActions = availableActions.filter(
+    (action) => action.ticket_assistant === true,
   );
-  const visibleActions = availableActions.flatMap((action) => {
-    const label = selectedTool
-      ? ticketAssistantActionLabel(selectedTool.provider, action.name)
-      : null;
-    return label ? [{ ...action, label }] : [];
-  });
   const [emailTo, setEmailTo] = useState("");
   const [emailCc, setEmailCc] = useState("");
   const [emailBcc, setEmailBcc] = useState("");

@@ -8,38 +8,38 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings  # Backward-compatible test/config access.
 from app.agents.triage.nodes import run_triage_node
-from app.agents.support_resolution.state import ResolutionState
-from app.agents.support_resolution.prompts.resolution import (
+from app.agents.graphs.support_resolution.state import ResolutionState
+from app.agents.graphs.support_resolution.prompts.resolution import (
     DRAFT_SYSTEM_PROMPT,
     REFINEMENT_SYSTEM_PROMPT,
 )
-from app.agents.support_resolution.nodes.generate_response import (
+from app.agents.graphs.support_resolution.nodes.generate_response import (
     MAX_CUSTOMER_RESPONSE_CHARS,
 )
-from app.agents.support_resolution.nodes.understand_ticket import (
+from app.agents.graphs.support_resolution.nodes.understand_ticket import (
     run as understand_ticket_node,
 )
-from app.agents.support_resolution.nodes.retrieve_operational_data import (
+from app.agents.graphs.support_resolution.nodes.retrieve_operational_data import (
     run_customer_context as retrieve_customer_context_node,
     run_read_only_lookups as retrieve_operational_data_node,
 )
-from app.agents.support_resolution.nodes.retrieve_knowledge import (
+from app.agents.graphs.support_resolution.nodes.retrieve_knowledge import (
     run as retrieve_knowledge_node,
 )
-from app.agents.support_resolution.nodes.process_evidence import (
+from app.agents.graphs.support_resolution.nodes.process_evidence import (
     run as process_evidence_node,
 )
-from app.agents.support_resolution.nodes.build_context import run as build_context_node
-from app.agents.support_resolution.nodes.generate_response import (
+from app.agents.graphs.support_resolution.nodes.build_context import run as build_context_node
+from app.agents.graphs.support_resolution.nodes.generate_response import (
     run as generate_response_node,
 )
-from app.agents.support_resolution.nodes.evaluate_response import (
+from app.agents.graphs.support_resolution.nodes.evaluate_response import (
     run as evaluate_response_node,
 )
 
 
 def _extract_ticket_identifiers(ticket: dict[str, Any]) -> dict[str, str]:
-    from app.agents.support_resolution.services.context_builder import (
+    from app.agents.graphs.support_resolution.services.context_builder import (
         _extract_ticket_identifiers as extract,
     )
 
@@ -49,7 +49,7 @@ def _extract_ticket_identifiers(ticket: dict[str, Any]) -> dict[str, str]:
 def _enforce_customer_response_limit(
     value: str, limit: int = MAX_CUSTOMER_RESPONSE_CHARS
 ) -> str:
-    from app.agents.support_resolution.nodes.generate_response import (
+    from app.agents.graphs.support_resolution.nodes.generate_response import (
         _enforce_customer_response_limit as enforce,
     )
 
@@ -62,7 +62,7 @@ def _run_triage(state: ResolutionState) -> dict[str, Any]:
 
 
 def _load_customer_context(state: ResolutionState) -> dict[str, Any]:
-    from app.agents.support_resolution.nodes.retrieve_operational_data import (
+    from app.agents.graphs.support_resolution.nodes.retrieve_operational_data import (
         load_customer_context,
     )
 
@@ -71,7 +71,7 @@ def _load_customer_context(state: ResolutionState) -> dict[str, Any]:
 
 def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
     """Backward-compatible adapter to the dedicated support retrieval service."""
-    from app.agents.support_resolution.services.retrieval_service import (
+    from app.agents.graphs.support_resolution.services.retrieval_service import (
         retrieve_ticket_knowledge,
     )
 
@@ -79,7 +79,7 @@ def _retrieve_knowledge(state: ResolutionState) -> dict[str, Any]:
 
 
 def _prepare_context(state: ResolutionState) -> dict[str, Any]:
-    from app.agents.support_resolution.services.context_builder import (
+    from app.agents.graphs.support_resolution.services.context_builder import (
         prepare_resolution_context,
     )
 
@@ -87,7 +87,7 @@ def _prepare_context(state: ResolutionState) -> dict[str, Any]:
 
 
 def _build_support_tool_query(state: ResolutionState) -> str | None:
-    from app.agents.support_resolution.nodes.retrieve_operational_data import (
+    from app.agents.graphs.support_resolution.nodes.retrieve_operational_data import (
         build_support_tool_query,
     )
 
@@ -95,7 +95,7 @@ def _build_support_tool_query(state: ResolutionState) -> str | None:
 
 
 def _run_tools_agent(state: ResolutionState) -> dict[str, Any]:
-    from app.agents.support_resolution.nodes.retrieve_operational_data import (
+    from app.agents.graphs.support_resolution.nodes.retrieve_operational_data import (
         run_read_only_lookups,
     )
 
@@ -103,7 +103,7 @@ def _run_tools_agent(state: ResolutionState) -> dict[str, Any]:
 
 
 def _draft_response(state: ResolutionState) -> dict[str, Any]:
-    from app.agents.support_resolution.nodes.generate_response import (
+    from app.agents.graphs.support_resolution.nodes.generate_response import (
         generate_customer_response,
     )
 
@@ -111,7 +111,7 @@ def _draft_response(state: ResolutionState) -> dict[str, Any]:
 
 
 def _human_review_gate(state: ResolutionState) -> dict[str, Any]:
-    from app.agents.support_resolution.evaluators.review_gate import (
+    from app.agents.graphs.support_resolution.evaluators.review_gate import (
         apply_human_review_gate,
     )
 
