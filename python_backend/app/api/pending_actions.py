@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
-from app.models import Conversation, Message, User
+from app.models import TicketConversation, TicketConversationMessage, User
 from app.schemas.pending_actions import (
     PendingActionApprovalRequest,
     PendingActionDecisionResponse,
@@ -89,33 +89,94 @@ def revise_action(
 def _action_outcome_message(action) -> str:
     provider = str(action.provider or "").lower()
     arguments = action.arguments or {}
+    tool_name = str(action.tool_name or "").upper()
     if action.status == "executed":
-        if provider in {"gmail", "google_mail"}:
+        if provider in {"gmail", "google_mail"} or "GMAIL_SEND_EMAIL" in tool_name:
             recipient = str(
                 arguments.get("recipient_email") or arguments.get("to") or ""
             ).strip()
             return (
-                f"Action completed successfully. Email sent to {recipient}."
+                f"Email sent successfully to {recipient}."
                 if recipient
-                else "Action completed successfully. Email sent."
+                else "Email sent successfully."
             )
-        if provider == "slack":
+        if provider == "slack" or "SLACK_CHAT_POST_MESSAGE" in tool_name:
             return "Slack message posted successfully."
-        return "Action completed successfully."
+        return f"{action.tool_name} completed successfully."
     if action.status == "failed":
-        return "The action could not be completed. Please try again. If the problem continues, check the connected account and destination."
+        detail = str(action.error_detail or action.error_code or "Unknown execution error").strip()
+        detail = detail[:600]
+        return f"{action.tool_name} failed. {detail}"
     if action.status == "denied":
-        return "Action cancelled. No external change was made."
+        return f"{action.tool_name} was cancelled. No external change was made."
     if action.status == "expired":
-        return "Approval expired. No action was executed."
-    return f"Action status: {action.status}."
+        return f"Approval for {action.tool_name} expired. No action was executed."
+    return f"{action.tool_name} status: {action.status}."
 
 
 def _assistant_result_message(
     db: Session, user_id: uuid.UUID, action
-) -> Message | None:
-    """Do not append a duplicate assistant bubble; the originating action card owns its outcome."""
-    return None
+) -> dict[str, object] | None:
+    """Persist one assistant outcome in the originating ticket conversation.
+
+    The action ID in tool_selection makes this operation idempotent, so a
+    repeated decision request cannot create duplicate result bubbles.
+    """
+    conversation_id = action.ticket_conversation_id
+    if conversation_id is None:
+        return None
+
+    conversation = db.scalar(
+        select(TicketConversation).where(
+            TicketConversation.id == conversation_id,
+            TicketConversation.user_id == user_id,
+        )
+    )
+    if conversation is None:
+        return None
+
+    existing_messages = db.scalars(
+        select(TicketConversationMessage).where(
+            TicketConversationMessage.conversation_id == conversation_id,
+            TicketConversationMessage.role == "assistant",
+        )
+    ).all()
+    action_id = str(action.id)
+    existing = next(
+        (
+            item for item in existing_messages
+            if isinstance(item.tool_selection, dict)
+            and item.tool_selection.get("pending_action_id") == action_id
+        ),
+        None,
+    )
+    if existing is None:
+        existing = TicketConversationMessage(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=_action_outcome_message(action),
+            citations=[],
+            tool_selection={
+                "kind": "pending_action_result",
+                "pending_action_id": action_id,
+                "provider": action.provider,
+                "tool_name": action.tool_name,
+                "status": action.status,
+            },
+        )
+        db.add(existing)
+        conversation.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(existing)
+
+    return {
+        "id": str(existing.id),
+        "role": existing.role,
+        "content": existing.content,
+        "citations": existing.citations or [],
+        "tool_selection": existing.tool_selection,
+        "created_at": existing.created_at,
+    }
 
 
 @router.post(
