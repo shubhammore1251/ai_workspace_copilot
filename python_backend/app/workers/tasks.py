@@ -659,6 +659,7 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     .where(
                         TicketConversationMessage.conversation_id == conversation.id,
                         TicketConversationMessage.id != user_message.id,
+                        TicketConversationMessage.role.in_(["user", "assistant"]),
                     )
                     .order_by(TicketConversationMessage.created_at.desc())
                     .limit(6)
@@ -925,14 +926,18 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                             "The connected-tool operation completed, but the provider returned no summary."
                         )
 
-                    db.add(
-                        TicketConversationMessage(
-                            conversation_id=conversation.id,
-                            role="assistant",
-                            content=answer,
-                            citations=[],
+                    # A revision updates the existing pending action in place.
+                    # Do not create a new assistant chat bubble for this internal
+                    # operation; the approval card is the user-facing result.
+                    if execution.revision_pending_action_id is None:
+                        db.add(
+                            TicketConversationMessage(
+                                conversation_id=conversation.id,
+                                role="assistant",
+                                content=answer,
+                                citations=[],
+                            )
                         )
-                    )
                     conversation.updated_at = datetime.now(timezone.utc)
                     execution.status = "completed"
                     execution.error_message = (

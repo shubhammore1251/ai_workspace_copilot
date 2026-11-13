@@ -1017,14 +1017,11 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         );
       }
 
-      const [actions, conversation] = await Promise.all([
-        pendingActionsApi.list({
-          status: "all",
-          limit: 100,
-          ticket_conversation_id: queued.conversation_id,
-        }),
-        ticketsApi.conversation(ticketId, queued.conversation_id),
-      ]);
+      const actions = await pendingActionsApi.list({
+        status: "all",
+        limit: 100,
+        ticket_conversation_id: queued.conversation_id,
+      });
       const updatedAction = actions.find((item) => item.id === action.id);
       if (!updatedAction) {
         throw new Error(
@@ -1041,7 +1038,8 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         updatedAction,
         ...current.filter((item) => item.id !== updatedAction.id),
       ]);
-      setMessages(conversation.messages || []);
+      // Keep the conversation transcript unchanged. The revised payload is
+      // reflected directly in this existing approval card.
       setAiRevisionActionId(null);
       setAiRevisionInstruction("");
       toast.success(

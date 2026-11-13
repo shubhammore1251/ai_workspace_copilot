@@ -818,7 +818,9 @@ def chat_with_ticket(
 
     user_message = TicketConversationMessage(
         conversation_id=conversation.id,
-        role="user",
+        # AI revisions are internal operations on an existing approval, not
+        # user-facing chat turns. The worker still uses this row as its input.
+        role=("revision" if payload.revision_pending_action_id is not None else "user"),
         content=payload.message,
         tool_selection=tool_selection,
     )
@@ -1130,7 +1132,10 @@ def get_ticket_conversation(
         raise HTTPException(status_code=404, detail="Ticket conversation not found.")
     messages = db.scalars(
         select(TicketConversationMessage)
-        .where(TicketConversationMessage.conversation_id == conversation.id)
+        .where(
+            TicketConversationMessage.conversation_id == conversation.id,
+            TicketConversationMessage.role.in_(["user", "assistant"]),
+        )
         .order_by(TicketConversationMessage.created_at.asc())
     ).all()
     from app.models.file_record import FileRecord
