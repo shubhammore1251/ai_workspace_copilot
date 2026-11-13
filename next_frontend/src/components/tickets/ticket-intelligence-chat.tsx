@@ -1824,20 +1824,28 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                                       : item,
                                   ),
                                 );
-                                setMessages((items) => [
-                                  ...items,
-                                  {
-                                    id:
-                                      result.assistant_message?.id ??
-                                      `pending-action-${action.id}-${result.action.status}`,
-                                    role: "assistant",
-                                    content: result.message,
-                                    citations: [],
-                                    created_at:
-                                      result.assistant_message?.created_at ??
-                                      new Date().toISOString(),
-                                  },
-                                ]);
+                                const outcomeMessage: DisplayMessage = {
+                                  id:
+                                    result.assistant_message?.id ??
+                                    `pending-action-${action.id}-result`,
+                                  role: "assistant",
+                                  content: result.message,
+                                  citations: [],
+                                  created_at:
+                                    result.assistant_message?.created_at ??
+                                    new Date().toISOString(),
+                                };
+                                setMessages((items) =>
+                                  items.some(
+                                    (item) => item.id === outcomeMessage.id,
+                                  )
+                                    ? items.map((item) =>
+                                        item.id === outcomeMessage.id
+                                          ? outcomeMessage
+                                          : item,
+                                      )
+                                    : [...items, outcomeMessage],
+                                );
                                 if (result.action.status === "executed") {
                                   toast.success(result.message);
                                 } else {
@@ -1881,20 +1889,28 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                                       : item,
                                   ),
                                 );
-                                setMessages((items) => [
-                                  ...items,
-                                  {
-                                    id:
-                                      result.assistant_message?.id ??
-                                      `pending-action-${action.id}-${result.action.status}`,
-                                    role: "assistant",
-                                    content: result.message,
-                                    citations: [],
-                                    created_at:
-                                      result.assistant_message?.created_at ??
-                                      new Date().toISOString(),
-                                  },
-                                ]);
+                                const outcomeMessage: DisplayMessage = {
+                                  id:
+                                    result.assistant_message?.id ??
+                                    `pending-action-${action.id}-result`,
+                                  role: "assistant",
+                                  content: result.message,
+                                  citations: [],
+                                  created_at:
+                                    result.assistant_message?.created_at ??
+                                    new Date().toISOString(),
+                                };
+                                setMessages((items) =>
+                                  items.some(
+                                    (item) => item.id === outcomeMessage.id,
+                                  )
+                                    ? items.map((item) =>
+                                        item.id === outcomeMessage.id
+                                          ? outcomeMessage
+                                          : item,
+                                      )
+                                    : [...items, outcomeMessage],
+                                );
                                 toast.success(result.message);
                               } catch (error) {
                                 toast.error(

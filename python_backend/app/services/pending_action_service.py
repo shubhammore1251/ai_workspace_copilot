@@ -378,7 +378,8 @@ def deny_pending_action(
     if action.expires_at <= now:
         action.status = "expired"
         db.commit()
-        raise HTTPException(status_code=409, detail="Approval request has expired")
+        db.refresh(action)
+        return action
     action.status = "denied"
     action.denied_at = now
     db.commit()
