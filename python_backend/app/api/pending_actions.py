@@ -11,13 +11,16 @@ from app.api.dependencies import get_current_user, require_csrf
 from app.db.session import get_db
 from app.models import Conversation, Message, User
 from app.schemas.pending_actions import (
+    PendingActionApprovalRequest,
     PendingActionDecisionResponse,
     PendingActionResponse,
+    PendingActionRevisionRequest,
 )
 from app.services.pending_action_service import (
     approve_and_execute_pending_action,
     deny_pending_action,
     list_pending_actions,
+    revise_pending_action,
 )
 
 router = APIRouter(prefix="/pending-actions", tags=["Pending Actions"])
@@ -46,6 +49,43 @@ def get_pending_actions(
     )
 
 
+@router.patch(
+    "/{action_id}/revise",
+    response_model=PendingActionResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def revise_action(
+    action_id: uuid.UUID,
+    payload: PendingActionRevisionRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    from fastapi import HTTPException
+    from app.services.pending_action_service import _owned_action
+
+    current = _owned_action(db, current_user.id, action_id)
+    if current.ticket_conversation_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Only ticket-scoped approvals can be revised here.",
+        )
+    try:
+        return revise_pending_action(
+            db,
+            user_id=current_user.id,
+            action_id=action_id,
+            ticket_conversation_id=current.ticket_conversation_id,
+            connection_id=current.connector_connection_id,
+            provider=current.provider,
+            tool_name=current.tool_name,
+            arguments=payload.arguments,
+            expected_arguments_sha256=payload.expected_arguments_sha256,
+            replace_arguments=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 def _action_outcome_message(action) -> str:
     provider = str(action.provider or "").lower()
     arguments = action.arguments or {}
@@ -60,20 +100,10 @@ def _action_outcome_message(action) -> str:
                 else "Action completed successfully. Email sent."
             )
         if provider == "slack":
-            channel = str(
-                arguments.get("channel_name")
-                or arguments.get("channel")
-                or arguments.get("channel_id")
-                or ""
-            ).strip()
-            return (
-                f"Action completed successfully. Slack message posted in {channel}."
-                if channel
-                else "Action completed successfully. Slack message posted."
-            )
+            return "Slack message posted successfully."
         return "Action completed successfully."
     if action.status == "failed":
-        return "Action failed. The external service did not confirm that the operation succeeded."
+        return "The action could not be completed. Please try again. If the problem continues, check the connected account and destination."
     if action.status == "denied":
         return "Action cancelled. No external change was made."
     if action.status == "expired":
@@ -93,8 +123,18 @@ def _assistant_result_message(
     response_model=PendingActionDecisionResponse,
     dependencies=[Depends(require_csrf)],
 )
-def approve_action(action_id: uuid.UUID, db: DbSession, current_user: CurrentUser):
-    action = approve_and_execute_pending_action(db, current_user.id, action_id)
+def approve_action(
+    action_id: uuid.UUID,
+    payload: PendingActionApprovalRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    action = approve_and_execute_pending_action(
+        db,
+        current_user.id,
+        action_id,
+        expected_arguments_sha256=payload.expected_arguments_sha256,
+    )
     message = _action_outcome_message(action)
     assistant_message = _assistant_result_message(db, current_user.id, action)
     return {

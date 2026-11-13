@@ -130,3 +130,26 @@ def test_read_only_slack_request_does_not_classify_prohibited_post_as_write():
         "Do not create, modify, or send any messages. This is read-only."
     )
     assert _requested_write_operation(query) is None
+
+
+def test_gmail_placeholder_content_is_not_meaningful():
+    from app.agents.tools_agent.agent import (
+        _is_meaningful_write_text,
+        _parse_generated_email_content,
+    )
+
+    assert not _is_meaningful_write_text(":")
+    assert not _is_meaningful_write_text("Subject:")
+    assert not _is_meaningful_write_text("   ")
+    assert _is_meaningful_write_text("Refund status update")
+    assert _is_meaningful_write_text("Hello Rahul, your refund is being reviewed.")
+
+    assert _parse_generated_email_content(
+        '{"subject": ":", "body": ":"}'
+    ) is None
+    assert _parse_generated_email_content(
+        '{"subject": "Refund update", "body": "Your refund is being reviewed."}'
+    ) == {
+        "subject": "Refund update",
+        "body": "Your refund is being reviewed.",
+    }

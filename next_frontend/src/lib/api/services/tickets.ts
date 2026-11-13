@@ -187,6 +187,7 @@ export interface TicketChatExecutionStatus {
     operation_type: string;
     summary: string;
     arguments: Record<string, unknown>;
+    arguments_sha256: string;
     status: string;
     requested_at: string;
     expires_at: string;
@@ -253,6 +254,7 @@ export const ticketsApi = {
       subject: string;
       body: string;
     } | null,
+    revisionPendingActionId?: string | null,
   ) => {
     const normalizedConnectionId = selectedConnectionId?.trim() || null;
     const normalizedActionName = selectedActionName?.trim() || null;
@@ -266,6 +268,7 @@ export const ticketsApi = {
         selected_connection_id: normalizedConnectionId,
         selected_action_name: normalizedActionName,
         email_composition: emailComposition ?? null,
+        revision_pending_action_id: revisionPendingActionId ?? null,
       },
       { timeout: 30000 },
     );

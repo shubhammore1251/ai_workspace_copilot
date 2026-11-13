@@ -79,6 +79,7 @@ export const API_URLS = {
   pendingActions: {
     list: "/pending-actions",
     approve: (actionId: string) => `/pending-actions/${id(actionId)}/approve`,
+    revise: (actionId: string) => `/pending-actions/${id(actionId)}/revise`,
     deny: (actionId: string) => `/pending-actions/${id(actionId)}/deny`,
   },
   automations: {

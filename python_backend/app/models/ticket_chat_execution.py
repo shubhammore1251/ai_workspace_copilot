@@ -43,6 +43,11 @@ class TicketChatExecution(Base):
         nullable=True,
     )
     selected_action_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    revision_pending_action_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("pending_actions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     email_composition: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="queued", index=True

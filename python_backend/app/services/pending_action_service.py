@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -192,6 +194,9 @@ def create_pending_action(
 ) -> PendingAction:
     if operation_type not in {"write", "destructive", "permission"}:
         raise ValueError("Only external mutations can require approval.")
+    payload_error = _approval_payload_error(tool_name, arguments)
+    if payload_error:
+        raise ValueError(payload_error)
     connection = db.scalar(
         select(ConnectorConnection).where(
             ConnectorConnection.id == connection_id,
@@ -243,6 +248,84 @@ def create_pending_action(
         expires_at=datetime.now(timezone.utc) + APPROVAL_TTL,
     )
     db.add(action)
+    db.commit()
+    db.refresh(action)
+    return action
+
+
+def revise_pending_action(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    action_id: uuid.UUID,
+    ticket_conversation_id: uuid.UUID | None,
+    connection_id: uuid.UUID,
+    provider: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    expected_arguments_sha256: str | None = None,
+    replace_arguments: bool = False,
+) -> PendingAction:
+    """Replace the payload of one still-pending action after ownership checks."""
+    action = _owned_action(db, user_id, action_id, lock=True)
+    if expected_arguments_sha256 is not None and action.arguments_sha256 != expected_arguments_sha256:
+        raise ValueError("This approval was changed elsewhere. Refresh it before saving your revision.")
+    if action.status != "pending_approval":
+        raise ValueError(
+            f"Only pending approvals can be revised (current status: {action.status})."
+        )
+    if action.ticket_conversation_id != ticket_conversation_id:
+        raise ValueError("The pending action belongs to a different ticket conversation.")
+    if (
+        action.connector_connection_id != connection_id
+        or action.provider.casefold() != str(provider).casefold()
+        or action.tool_name.casefold() != str(tool_name).casefold()
+    ):
+        raise ValueError("A revision must use the same connected account and action.")
+    if replace_arguments:
+        arguments = dict(arguments)
+    else:
+        merged_arguments = dict(action.arguments or {})
+        if str(tool_name).strip().upper() in {"SLACK_CHAT_POST_MESSAGE", "SLACK_REPLY_TO_MESSAGE"}:
+            for key in (
+                "text", "message", "content", "message_text", "markdown_text",
+                "message_content", "body", "content_text",
+            ):
+                merged_arguments.pop(key, None)
+        for key, value in arguments.items():
+            if isinstance(value, dict) and isinstance(merged_arguments.get(key), dict):
+                merged_arguments[key] = {**merged_arguments[key], **value}
+            else:
+                merged_arguments[key] = value
+        arguments = merged_arguments
+
+    payload_error = _approval_payload_error(tool_name, arguments)
+    if payload_error:
+        raise ValueError(payload_error)
+
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user_id,
+            ConnectorConnection.provider == provider,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+        )
+    )
+    if connection is None:
+        raise ValueError("The connected account is no longer available.")
+
+    action.arguments = arguments
+    action.arguments_sha256 = _canonical_hash(arguments)
+    action.summary = _summary(provider, tool_name, arguments)
+    action.expires_at = datetime.now(timezone.utc) + APPROVAL_TTL
+    action.error_code = None
+    action.error_detail = None
+    action.result = None
+    action.approved_at = None
+    action.denied_at = None
+    action.executed_at = None
+    action.status = "pending_approval"
     db.commit()
     db.refresh(action)
     return action
@@ -303,8 +386,157 @@ def deny_pending_action(
     return action
 
 
+def _execute_approved_action_with_safe_retries(
+    db: Session,
+    connection: ConnectorConnection,
+    action: PendingAction,
+    arguments: dict[str, Any],
+    access: str,
+) -> Any:
+    """Retry only explicit Slack transient rejections; never retry ambiguous transport failures.
+
+    Slack message writes can be duplicated when a timeout occurs after the provider
+    accepted the request. Therefore network/timeout exceptions are deliberately not
+    retried. Only structured provider rejections or explicit rate-limit responses
+    are safe to retry.
+    """
+    is_slack = action.provider.casefold() == "slack"
+    max_attempts = 3 if is_slack else 1
+    transient_markers = (
+        "ratelimited",
+        "rate_limited",
+        "internal_error",
+        "service_unavailable",
+        "temporarily_unavailable",
+        "server_error",
+    )
+    last_error: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            output = execute_composio_tool_for_connection(
+                db, connection, action.tool_name, arguments, expected_access=access
+            )
+            if isinstance(output, dict) and (
+                output.get("successful") is False or output.get("success") is False
+            ):
+                error_text = str(output.get("error") or output.get("message") or "")
+                normalized = error_text.casefold()
+                retryable = is_slack and any(
+                    marker in normalized for marker in transient_markers
+                )
+                if not retryable or attempt == max_attempts - 1:
+                    raise RuntimeError(
+                        error_text
+                        or "The provider reported that the operation was unsuccessful."
+                    )
+                retry_after = output.get("retry_after") or output.get("retryAfter")
+                try:
+                    delay = (
+                        min(max(float(retry_after), 0.0), 5.0)
+                        if retry_after is not None
+                        else (0.5 * (2**attempt))
+                    )
+                except (TypeError, ValueError):
+                    delay = 0.5 * (2**attempt)
+                time.sleep(delay)
+                continue
+            return output
+        except Exception as exc:
+            last_error = exc
+            # Only explicit rate-limit rejections are safe to retry. A timeout,
+            # connection reset or generic exception may follow a successful write.
+            error_text = str(exc).casefold()
+            explicit_rate_limit = is_slack and any(
+                marker in error_text
+                for marker in (
+                    "ratelimited",
+                    "rate_limited",
+                    "http 429",
+                    "status code 429",
+                )
+            )
+            if not explicit_rate_limit or attempt == max_attempts - 1:
+                raise
+            match = re.search(r"retry[-_ ]after[:= ]+(\d+(?:\.\d+)?)", error_text)
+            delay = min(float(match.group(1)), 5.0) if match else (0.5 * (2**attempt))
+            time.sleep(delay)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("The Slack operation could not be completed.")
+
+
+
+def _meaningful_text(value: Any) -> bool:
+    """Return False for blank strings and punctuation/label placeholders."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    normalized = re.sub(r"\s+", " ", text).casefold()
+    if normalized in {
+        ":", ";", "-", "--", "...", "…", "n/a", "none", "null",
+        "subject:", "body:", "message:", "[subject]", "[body]",
+    }:
+        return False
+    return re.fullmatch(r"[\s:;,.!?…\-–—_]+", text) is None and re.fullmatch(
+        r"(?:subject|body|message)\s*:\s*", text, re.IGNORECASE
+    ) is None
+
+def _approval_payload_error(tool_name: str, arguments: Any) -> str | None:
+    """Fail closed when a write payload cannot be meaningfully reviewed."""
+    args = arguments if isinstance(arguments, dict) else {}
+
+    def present(*keys: str) -> bool:
+        for key in keys:
+            value = args.get(key)
+            if isinstance(value, str) and _meaningful_text(value):
+                return True
+            if isinstance(value, (dict, list)) and value:
+                return True
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return True
+        return False
+
+    name = str(tool_name or "").strip().upper()
+    if name == "GMAIL_SEND_EMAIL":
+        required = (("recipient_email", "to"), ("subject",), ("body", "message"))
+        labels = ("recipient", "subject", "body")
+        for keys, label in zip(required, labels):
+            if not present(*keys):
+                return f"Email {label} is missing; no email was sent."
+    elif name == "GMAIL_SEND_DRAFT":
+        if not present("draft_id"):
+            return "Gmail draft ID is missing; no draft was sent."
+        if not present("subject") or not present("body", "message"):
+            return (
+                "The existing Gmail draft content was not included in the approval "
+                "payload. Retrieve and preview the draft before sending it."
+            )
+    elif name in {"SLACK_CHAT_POST_MESSAGE", "SLACK_REPLY_TO_MESSAGE"}:
+        if not present("channel", "channel_id"):
+            return "Slack channel is missing; no message was posted."
+        if not present("text", "message", "content", "message_text", "markdown_text", "message_content", "body", "content_text"):
+            return "Slack message content is missing; no message was posted."
+    elif name == "HUBSPOT_CREATE_NOTE":
+        if not present("hs_note_body", "body", "content"):
+            return "HubSpot internal note content is missing; no note was created."
+    elif name == "HUBSPOT_CREATE_TICKET":
+        if not present("properties"):
+            return "HubSpot ticket properties are missing; no ticket was created."
+    elif name == "HUBSPOT_UPDATE_TICKET":
+        if not present("ticket_id", "hs_object_id", "object_id"):
+            return "HubSpot ticket identifier is missing; no ticket was updated."
+        if not present("properties"):
+            return "HubSpot update fields are missing; no ticket was updated."
+    return None
+
+
 def approve_and_execute_pending_action(
-    db: Session, user_id: uuid.UUID, action_id: uuid.UUID
+    db: Session,
+    user_id: uuid.UUID,
+    action_id: uuid.UUID,
+    expected_arguments_sha256: str | None = None,
 ) -> PendingAction:
     # Lock and commit the transition before external I/O to prevent duplicate approvals.
     action = _owned_action(db, user_id, action_id, lock=True)
@@ -314,10 +546,27 @@ def approve_and_execute_pending_action(
             status_code=409,
             detail=f"Action cannot be approved from status '{action.status}'",
         )
+    if (
+        expected_arguments_sha256 is not None
+        and expected_arguments_sha256 != action.arguments_sha256
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="This approval was revised. Refresh the conversation and review the latest payload before approving.",
+        )
     if action.expires_at <= now:
         action.status = "expired"
         db.commit()
         raise HTTPException(status_code=409, detail="Approval request has expired")
+    payload_error = _approval_payload_error(action.tool_name, action.arguments)
+    if payload_error:
+        action.status = "failed"
+        action.error_code = "approval_payload_incomplete"
+        action.error_detail = payload_error
+        db.commit()
+        db.refresh(action)
+        return action
+
     if _canonical_hash(action.arguments) != action.arguments_sha256:
         action.status = "failed"
         action.error_code = "approved_payload_integrity_check_failed"
@@ -376,23 +625,9 @@ def approve_and_execute_pending_action(
         execution_arguments = _normalize_hubspot_ticket_stage_arguments(
             action.tool_name, action.arguments
         )
-        output = execute_composio_tool_for_connection(
-            db,
-            connection,
-            action.tool_name,
-            execution_arguments,
-            expected_access=access,
+        output = _execute_approved_action_with_safe_retries(
+            db, connection, action, execution_arguments, access
         )
-        if isinstance(output, dict) and (
-            output.get("successful") is False or output.get("success") is False
-        ):
-            raise RuntimeError(
-                str(
-                    output.get("error")
-                    or output.get("message")
-                    or "The provider reported that the operation was unsuccessful."
-                )
-            )
         safe_output = json.loads(json.dumps(output, ensure_ascii=False, default=str))
         if not isinstance(safe_output, dict):
             safe_output = {"value": safe_output}

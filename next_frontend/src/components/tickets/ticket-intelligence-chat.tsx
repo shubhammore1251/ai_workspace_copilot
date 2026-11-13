@@ -130,6 +130,106 @@ function connectorToolLabel(connection: ConnectorConnection): string {
   return "Connected tool";
 }
 
+function approvalFieldLabel(value: string): string {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
+function approvalValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "string") {
+    if (!isMeaningfulApprovalValue(value)) return "Not generated";
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => approvalValue(item)).join("\n");
+  }
+  return JSON.stringify(value, null, 2) ?? String(value);
+}
+
+function isMeaningfulApprovalValue(value: unknown): boolean {
+  if (typeof value !== "string") return value !== undefined && value !== null;
+  const text = value.trim();
+  if (!text) return false;
+  if (
+    /^(?::|;|-|--|\.{3}|…|n\/a|none|null|subject:|body:|message:|\[subject\]|\[body\])$/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return (
+    !/^[\s:;,.!?…\-–—_]+$/.test(text) &&
+    !/^(subject|body|message)\s*:\s*$/i.test(text)
+  );
+}
+
+function approvalPreviewIssue(action: PendingAction): string | null {
+  const args = action.arguments || {};
+  const value = (...keys: string[]) =>
+    keys.map((key) => args[key]).find(isMeaningfulApprovalValue);
+  const name = action.tool_name.toUpperCase();
+  if (name === "GMAIL_SEND_EMAIL") {
+    if (!value("recipient_email", "to")) return "Recipient is missing.";
+    if (!value("subject")) return "Email subject is missing.";
+    if (!value("body", "message")) return "Email body is missing.";
+  } else if (name === "GMAIL_SEND_DRAFT") {
+    if (!value("draft_id")) return "Draft ID is missing.";
+    if (!value("subject") || !value("body", "message")) {
+      return "The existing draft content is not included in this approval payload. Retrieve and preview the draft before it can be sent.";
+    }
+  } else if (
+    name === "SLACK_CHAT_POST_MESSAGE" ||
+    name === "SLACK_REPLY_TO_MESSAGE"
+  ) {
+    if (!value("channel", "channel_id")) return "Slack channel is missing.";
+    if (!value("text", "message", "content"))
+      return "Slack message content is missing.";
+  } else if (name === "HUBSPOT_CREATE_NOTE") {
+    if (!value("hs_note_body", "body", "content"))
+      return "Internal note content is missing.";
+  } else if (name === "HUBSPOT_CREATE_TICKET") {
+    if (!value("properties")) return "Ticket properties are missing.";
+  } else if (name === "HUBSPOT_UPDATE_TICKET") {
+    if (!value("ticket_id", "hs_object_id", "object_id"))
+      return "Ticket identifier is missing.";
+    if (!value("properties")) return "Ticket update fields are missing.";
+  }
+  return null;
+}
+
+function approvalEntries(arguments_: Record<string, unknown>) {
+  const preferred = [
+    "recipient_email",
+    "to",
+    "cc",
+    "bcc",
+    "subject",
+    "body",
+    "message",
+    "text",
+    "channel",
+    "draft_id",
+    "ticket_id",
+    "properties",
+    "hs_ticket_subject",
+    "hs_ticket_priority",
+    "hs_pipeline_stage",
+    "content",
+    "note",
+  ];
+  const keys = Object.keys(arguments_);
+  const ordered = [
+    ...preferred.filter((key) => keys.includes(key)),
+    ...keys.filter((key) => !preferred.includes(key)),
+  ];
+  return ordered.map((key) => [key, arguments_[key]] as const);
+}
+
 function normalizeConversations(
   response:
     | TicketConversationSummary[]
@@ -167,6 +267,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   const visibleActions = availableActions.filter(
     (action) => action.ticket_assistant === true,
   );
+  const selectedAction = visibleActions.find(
+    (action) => action.name === selectedActionName,
+  );
   const [emailTo, setEmailTo] = useState("");
   const [emailCc, setEmailCc] = useState("");
   const [emailBcc, setEmailBcc] = useState("");
@@ -174,6 +277,21 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
 
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  const [revisionPendingActionId, setRevisionPendingActionId] = useState<
+    string | null
+  >(null);
+  const [editingPendingActionId, setEditingPendingActionId] = useState<
+    string | null
+  >(null);
+  const [editedPendingArguments, setEditedPendingArguments] = useState<
+    Record<string, string>
+  >({});
+  const [aiRevisionActionId, setAiRevisionActionId] = useState<string | null>(
+    null,
+  );
+  const [aiRevisionInstruction, setAiRevisionInstruction] = useState("");
+  const [revisionAiBusyId, setRevisionAiBusyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -215,6 +333,8 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         const result = await ticketsApi.conversation(ticketId, id);
 
         setActiveConversationId(result.id);
+
+        setRevisionPendingActionId(null);
 
         setMessages(Array.isArray(result.messages) ? result.messages : []);
 
@@ -342,6 +462,21 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   }, [connectedTools, selectedToolId]);
 
   useEffect(() => {
+    if (!revisionPendingActionId) return;
+    const revisionAction = pendingActions.find(
+      (action) => action.id === revisionPendingActionId,
+    );
+    if (
+      revisionAction &&
+      availableActions.some(
+        (action) => action.name === revisionAction.tool_name,
+      )
+    ) {
+      setSelectedActionName(revisionAction.tool_name);
+    }
+  }, [availableActions, pendingActions, revisionPendingActionId]);
+
+  useEffect(() => {
     const el = messageScrollRef.current;
 
     if (el) el.scrollTop = el.scrollHeight;
@@ -381,6 +516,8 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     setMessages([]);
 
     setPendingActions([]);
+
+    setRevisionPendingActionId(null);
 
     setDraft("");
 
@@ -511,8 +648,15 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     if ((!content && selectedFiles.length === 0) || sending) return;
 
     const hasAttachments = selectedFiles.length > 0;
-    const effectiveToolId = hasAttachments ? null : selectedToolId;
-    const effectiveActionName = hasAttachments ? null : selectedActionName;
+    const revisionAction = revisionPendingActionId
+      ? pendingActions.find((action) => action.id === revisionPendingActionId)
+      : undefined;
+    const effectiveToolId = hasAttachments
+      ? null
+      : revisionAction?.connector_connection_id || selectedToolId;
+    const effectiveActionName = hasAttachments
+      ? null
+      : revisionAction?.tool_name || selectedActionName;
 
     if (effectiveToolId && !effectiveActionName) {
       toast.error("Select an action for the connected tool.");
@@ -527,24 +671,35 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
         .split(/[;,\s]+/)
         .map((item) => item.trim())
         .filter(Boolean);
-    const emailComposition = isGmailSend
-      ? {
-          to: splitEmails(emailTo),
-          cc: splitEmails(emailCc),
-          bcc: splitEmails(emailBcc),
-          subject: "",
-          body: "",
-        }
-      : null;
+    const emailComposition =
+      isGmailSend && !revisionAction
+        ? {
+            to: splitEmails(emailTo),
+            cc: splitEmails(emailCc),
+            bcc: splitEmails(emailBcc),
+            subject: "",
+            body: "",
+          }
+        : null;
     if (
       isGmailSend &&
-      ![
+      !revisionAction &&
+      !(emailComposition?.to ?? []).length
+    ) {
+      toast.error("Enter at least one recipient in the To field.");
+      return;
+    }
+
+    if (
+      isGmailSend &&
+      !revisionAction &&
+      [
         ...(emailComposition?.to ?? []),
         ...(emailComposition?.cc ?? []),
         ...(emailComposition?.bcc ?? []),
-      ].length
+      ].some((address) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))
     ) {
-      toast.error("Enter at least one To, CC, or BCC recipient.");
+      toast.error("Enter valid email addresses in the recipient fields.");
       return;
     }
 
@@ -706,11 +861,18 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
         effectiveActionName,
         emailComposition,
+        revisionAction?.id ?? null,
       );
 
-      setSelectedToolId("");
-      setSelectedActionName("");
-      if (isGmailSend) {
+      if (revisionAction) {
+        setSelectedToolId(effectiveToolId || "");
+        setSelectedActionName(effectiveActionName || "");
+      } else {
+        setSelectedToolId("");
+        setSelectedActionName("");
+      }
+      setRevisionPendingActionId(null);
+      if (isGmailSend && !revisionAction) {
         setEmailTo("");
         setEmailCc("");
         setEmailBcc("");
@@ -797,6 +959,102 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       );
     } finally {
       setSending(false);
+    }
+  };
+
+  const retryPendingActionWithAI = async (action: PendingAction) => {
+    const instruction = aiRevisionInstruction.trim();
+    if (!instruction || revisionAiBusyId) return;
+    if (!activeConversationId) {
+      toast.error("Open the ticket conversation before revising this action.");
+      return;
+    }
+
+    const currentPayload = approvalEntries(action.arguments || {})
+      .map(
+        ([key, value]) => `${approvalFieldLabel(key)}: ${approvalValue(value)}`,
+      )
+      .join("\n");
+    const revisionMessage =
+      `Please revise this ${action.provider} action (${action.tool_name}) before I approve it. ` +
+      `Current proposed details:\n${currentPayload}\n\nMy requested changes: ${instruction}`;
+
+    setRevisionAiBusyId(action.id);
+    try {
+      const queued = await ticketsApi.chat(
+        ticketId,
+        revisionMessage,
+        activeConversationId,
+        [],
+        action.connector_connection_id,
+        action.tool_name,
+        null,
+        action.id,
+      );
+
+      let status: "queued" | "running" | "completed" | "failed" = queued.status;
+      for (
+        let attempt = 0;
+        attempt < 180 && status !== "completed" && status !== "failed";
+        attempt++
+      ) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const execution = await ticketsApi.chatExecution(
+          ticketId,
+          queued.execution_id,
+        );
+        status = execution.status;
+        if (status === "failed") {
+          throw new Error(
+            execution.error || "The AI could not revise this approval.",
+          );
+        }
+      }
+
+      if (status !== "completed") {
+        throw new Error(
+          "The AI revision timed out. The existing approval was not changed.",
+        );
+      }
+
+      const [actions, conversation] = await Promise.all([
+        pendingActionsApi.list({
+          status: "all",
+          limit: 100,
+          ticket_conversation_id: queued.conversation_id,
+        }),
+        ticketsApi.conversation(ticketId, queued.conversation_id),
+      ]);
+      const updatedAction = actions.find((item) => item.id === action.id);
+      if (!updatedAction) {
+        throw new Error(
+          "The revised approval could not be found. Refresh the conversation.",
+        );
+      }
+      if (updatedAction.arguments_sha256 === action.arguments_sha256) {
+        throw new Error(
+          "The AI did not produce any changes. Refine your instructions and retry.",
+        );
+      }
+
+      setPendingActions((current) => [
+        updatedAction,
+        ...current.filter((item) => item.id !== updatedAction.id),
+      ]);
+      setMessages(conversation.messages || []);
+      setAiRevisionActionId(null);
+      setAiRevisionInstruction("");
+      toast.success(
+        "Approval updated. Review the revised content before approving.",
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to revise this approval.",
+      );
+    } finally {
+      setRevisionAiBusyId(null);
     }
   };
 
@@ -1081,253 +1339,609 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             </div>
           )}
 
-          {messages.map((message, messageIndex) => {
-            const previousMessage =
-              messageIndex > 0 ? messages[messageIndex - 1] : null;
-            const relatedPendingActions =
-              message.role === "assistant" &&
-              previousMessage?.role === "user" &&
-              /approval\s+(?:is\s+)?required|review\s+the\s+pending\s+action/i.test(
-                message.content,
-              )
-                ? pendingActions.filter(
-                    (action) =>
-                      action.ticket_conversation_id === activeConversationId &&
-                      action.ticket_origin_message_id === previousMessage.id &&
-                      action.status === "pending_approval",
-                  )
-                : [];
+          {(() => {
+            // Each pending action belongs to the exact user message that
+            // initiated it. Do not attach every conversation action to every
+            // assistant approval instruction.
+            const approvalActionsByMessageId = new Map<
+              string,
+              PendingAction[]
+            >();
+            const claimedOriginMessageIds = new Set<string>();
+            const approvalInstructionPattern =
+              /approval\\s+(?:is\\s+)?required|review\\s+the\\s+pending\\s+action|this action needs your approval/i;
 
-            return (
-              <div
-                key={message.id}
-                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-              >
+            messages.forEach((candidate, candidateIndex) => {
+              if (
+                candidate.role !== "assistant" ||
+                !approvalInstructionPattern.test(candidate.content)
+              ) {
+                return;
+              }
+
+              const originatingUserMessage = messages
+                .slice(0, candidateIndex)
+                .reverse()
+                .find((item) => item.role === "user");
+
+              if (!originatingUserMessage) return;
+
+              const originMessageId = originatingUserMessage.id;
+              if (claimedOriginMessageIds.has(originMessageId)) return;
+              claimedOriginMessageIds.add(originMessageId);
+
+              const matchingActions = pendingActions.filter(
+                (action) =>
+                  action.ticket_conversation_id === activeConversationId &&
+                  action.ticket_origin_message_id === originMessageId,
+              );
+
+              if (matchingActions.length > 0) {
+                approvalActionsByMessageId.set(candidate.id, matchingActions);
+              }
+            });
+
+            // Legacy actions without an origin ID are shown once, not on
+            // every approval instruction in the conversation.
+            const legacyActions = pendingActions.filter(
+              (action) =>
+                action.ticket_conversation_id === activeConversationId &&
+                !action.ticket_origin_message_id,
+            );
+            if (legacyActions.length > 0) {
+              const firstApprovalMessage = messages.find(
+                (candidate) =>
+                  candidate.role === "assistant" &&
+                  approvalInstructionPattern.test(candidate.content),
+              );
+              if (firstApprovalMessage) {
+                const existing =
+                  approvalActionsByMessageId.get(firstApprovalMessage.id) || [];
+                approvalActionsByMessageId.set(firstApprovalMessage.id, [
+                  ...existing,
+                  ...legacyActions,
+                ]);
+              }
+            }
+
+            return messages.map((message) => {
+              const relatedActions =
+                approvalActionsByMessageId.get(message.id) || [];
+              const relatedPendingActions = relatedActions.filter(
+                (action) => action.status === "pending_approval",
+              );
+              const hideApprovalInstruction = relatedActions.length > 0;
+
+              return (
                 <div
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-
-                    setMessageContextMenu({
-                      x: Math.min(event.clientX, window.innerWidth - 180),
-
-                      y: Math.min(event.clientY, window.innerHeight - 70),
-
-                      content: message.content,
-                    });
-                  }}
-                  className={`max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`}
+                  key={message.id}
+                  className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
                 >
-                  {message.content && (
-                    <p className="whitespace-pre-wrap text-sm leading-6">
-                      {message.content}
-                    </p>
-                  )}
-                  {message.attachments && message.attachments.length > 0 && (
-                    <div className="mt-3 space-y-2">
-                      {message.attachments.map((attachment) => {
-                        const busy =
-                          attachment.localStatus === "processing" ||
-                          attachment.ingestion_status === "pending" ||
-                          attachment.ingestion_status === "processing";
-                        const failed =
-                          attachment.localStatus === "failed" ||
-                          attachment.ingestion_status === "failed";
-                        const sizeLabel =
-                          attachment.size_bytes < 1024 * 1024
-                            ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB`
-                            : `${(attachment.size_bytes / (1024 * 1024)).toFixed(1)} MB`;
-                        return (
-                          <div
-                            key={attachment.id}
-                            className="flex min-w-[220px] max-w-[360px] items-center gap-3 rounded-xl border border-current/15 bg-background/70 px-3 py-2 text-foreground"
-                          >
-                            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
-                              {busy && (
-                                <Loader2
-                                  className="absolute -inset-1 h-11 w-11 animate-spin text-primary/70"
-                                  strokeWidth={1.5}
-                                  aria-label="File processing"
+                  <div
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+
+                      setMessageContextMenu({
+                        x: Math.min(event.clientX, window.innerWidth - 180),
+
+                        y: Math.min(event.clientY, window.innerHeight - 70),
+
+                        content: message.content,
+                      });
+                    }}
+                    className={
+                      hideApprovalInstruction
+                        ? "w-full"
+                        : `max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`
+                    }
+                  >
+                    {message.content && !hideApprovalInstruction && (
+                      <p className="whitespace-pre-wrap text-sm leading-6">
+                        {message.content}
+                      </p>
+                    )}
+                    {message.attachments && message.attachments.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        {message.attachments.map((attachment) => {
+                          const busy =
+                            attachment.localStatus === "processing" ||
+                            attachment.ingestion_status === "pending" ||
+                            attachment.ingestion_status === "processing";
+                          const failed =
+                            attachment.localStatus === "failed" ||
+                            attachment.ingestion_status === "failed";
+                          const sizeLabel =
+                            attachment.size_bytes < 1024 * 1024
+                              ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB`
+                              : `${(attachment.size_bytes / (1024 * 1024)).toFixed(1)} MB`;
+                          return (
+                            <div
+                              key={attachment.id}
+                              className="flex min-w-[220px] max-w-[360px] items-center gap-3 rounded-xl border border-current/15 bg-background/70 px-3 py-2 text-foreground"
+                            >
+                              <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                                {busy && (
+                                  <Loader2
+                                    className="absolute -inset-1 h-11 w-11 animate-spin text-primary/70"
+                                    strokeWidth={1.5}
+                                    aria-label="File processing"
+                                  />
+                                )}
+                                <Paperclip className="relative h-4 w-4" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className="truncate text-xs font-medium"
+                                  title={attachment.original_filename}
+                                >
+                                  {attachment.original_filename}
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  {sizeLabel}
+                                </p>
+                              </div>
+                              {failed ? (
+                                <span
+                                  title="File processing failed"
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </span>
+                              ) : (
+                                <Check
+                                  className="h-4 w-4 shrink-0 text-emerald-600"
+                                  aria-label="File ready"
                                 />
                               )}
-                              <Paperclip className="relative h-4 w-4" />
                             </div>
-                            <div className="min-w-0 flex-1">
-                              <p
-                                className="truncate text-xs font-medium"
-                                title={attachment.original_filename}
-                              >
-                                {attachment.original_filename}
-                              </p>
-                              <p className="text-[11px] text-muted-foreground">
-                                {sizeLabel}
-                              </p>
-                            </div>
-                            {failed ? (
-                              <span
-                                title="File processing failed"
-                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </span>
-                            ) : (
-                              <Check
-                                className="h-4 w-4 shrink-0 text-emerald-600"
-                                aria-label="File ready"
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {message.role === "user" && message.tool_selection && (
-                    <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] font-medium text-primary-foreground/85">
-                      @
-                      {String(
-                        message.tool_selection.provider || "tool",
-                      ).toLowerCase()}
-                    </div>
-                  )}
-
-                  {relatedPendingActions.map((action) => (
-                    <div
-                      key={action.id}
-                      className="mt-3 rounded-xl border bg-background p-3 text-foreground shadow-sm"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <p className="text-xs font-semibold">
-                          Approval required
-                        </p>
-                        <span className="rounded-full bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                          Pending
-                        </span>
+                          );
+                        })}
                       </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        @{action.provider.toLowerCase()} · {action.summary}
-                      </p>
-                      <div className="mt-3 flex flex-wrap justify-end gap-2">
-                        <Button
-                          size="sm"
-                          disabled={actionBusy === action.id}
-                          onClick={async () => {
-                            setActionBusy(action.id);
-                            try {
-                              const result = await pendingActionsApi.approve(
-                                action.id,
-                              );
-                              setPendingActions((items) =>
-                                items.map((item) =>
-                                  item.id === action.id ? result.action : item,
-                                ),
-                              );
-                              setMessages((items) => [
-                                ...items,
-                                {
-                                  id:
-                                    result.assistant_message?.id ??
-                                    `pending-action-${action.id}-${result.action.status}`,
-                                  role: "assistant",
-                                  content: result.message,
-                                  citations: [],
-                                  created_at:
-                                    result.assistant_message?.created_at ??
-                                    new Date().toISOString(),
-                                },
-                              ]);
-                              if (result.action.status === "executed") {
-                                toast.success(result.message);
-                              } else {
-                                toast.error(result.message);
-                              }
-                            } catch (error) {
-                              toast.error(
-                                error instanceof Error
-                                  ? error.message
-                                  : "Action approval failed.",
-                              );
-                            } finally {
-                              setActionBusy(null);
-                            }
-                          }}
-                        >
-                          {actionBusy === action.id ? (
-                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                          ) : null}
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={actionBusy === action.id}
-                          onClick={async () => {
-                            setActionBusy(action.id);
-                            try {
-                              const result = await pendingActionsApi.deny(
-                                action.id,
-                              );
-                              setPendingActions((items) =>
-                                items.map((item) =>
-                                  item.id === action.id ? result.action : item,
-                                ),
-                              );
-                              setMessages((items) => [
-                                ...items,
-                                {
-                                  id:
-                                    result.assistant_message?.id ??
-                                    `pending-action-${action.id}-${result.action.status}`,
-                                  role: "assistant",
-                                  content: result.message,
-                                  citations: [],
-                                  created_at:
-                                    result.assistant_message?.created_at ??
-                                    new Date().toISOString(),
-                                },
-                              ]);
-                              toast.success(result.message);
-                            } catch (error) {
-                              toast.error(
-                                error instanceof Error
-                                  ? error.message
-                                  : "Action cancellation failed.",
-                              );
-                            } finally {
-                              setActionBusy(null);
-                            }
-                          }}
-                        >
-                          Deny
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-
-                  {message.localStatus === "failed" && (
-                    <p className="mt-1 text-xs text-red-300">
-                      Not sent — edit the message and try again.
-                    </p>
-                  )}
-
-                  {message.role !== "user" &&
-                    message.citations?.some((citation) => citation.url) && (
-                      <button
-                        type="button"
-                        onClick={() => setCitationDrawerMessage(message)}
-                        className="mt-3 inline-flex items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary hover:underline"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Sources (
-                        {
-                          message.citations.filter((citation) => citation.url)
-                            .length
-                        }
-                        )
-                      </button>
                     )}
+                    {message.role === "user" && message.tool_selection && (
+                      <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] font-medium text-primary-foreground/85">
+                        @
+                        {String(
+                          message.tool_selection.provider || "tool",
+                        ).toLowerCase()}
+                      </div>
+                    )}
+
+                    {relatedPendingActions.map((action) => (
+                      <div
+                        key={action.id}
+                        className="mt-3 rounded-xl border bg-background p-3 text-foreground shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-xs font-semibold">
+                            Approval required
+                          </p>
+                          <span className="rounded-full bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                            Pending
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          @{action.provider.toLowerCase()} · {action.tool_name}
+                        </p>
+                        <div className="mt-3 rounded-lg border bg-muted/30 p-3">
+                          <p className="mb-2 text-xs font-semibold">
+                            Review exactly what will be sent or changed
+                          </p>
+                          {editingPendingActionId === action.id ? (
+                            <div className="space-y-3">
+                              {approvalEntries(action.arguments || {}).map(
+                                ([key, value]) => (
+                                  <div key={key} className="min-w-0">
+                                    <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                                      {approvalFieldLabel(key)}
+                                    </label>
+                                    <Textarea
+                                      value={editedPendingArguments[key] ?? ""}
+                                      onChange={(event) =>
+                                        setEditedPendingArguments(
+                                          (current) => ({
+                                            ...current,
+                                            [key]: event.target.value,
+                                          }),
+                                        )
+                                      }
+                                      rows={
+                                        [
+                                          "body",
+                                          "text",
+                                          "message",
+                                          "content",
+                                          "hs_note_body",
+                                        ].includes(key)
+                                          ? 6
+                                          : 2
+                                      }
+                                      className="mt-1 min-h-0 resize-y bg-background text-sm"
+                                    />
+                                  </div>
+                                ),
+                              )}
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={actionBusy === action.id}
+                                  onClick={() => {
+                                    setEditingPendingActionId(null);
+                                    setEditedPendingArguments({});
+                                  }}
+                                >
+                                  Cancel
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  disabled={actionBusy === action.id}
+                                  onClick={async () => {
+                                    setActionBusy(action.id);
+                                    try {
+                                      const nextArguments: Record<
+                                        string,
+                                        unknown
+                                      > = {
+                                        ...(action.arguments || {}),
+                                      };
+                                      for (const [
+                                        key,
+                                        rawValue,
+                                      ] of Object.entries(
+                                        editedPendingArguments,
+                                      )) {
+                                        const original =
+                                          action.arguments?.[key];
+                                        if (
+                                          Array.isArray(original) ||
+                                          (original !== null &&
+                                            typeof original === "object")
+                                        ) {
+                                          nextArguments[key] =
+                                            JSON.parse(rawValue);
+                                        } else if (
+                                          typeof original === "number"
+                                        ) {
+                                          const parsed = Number(rawValue);
+                                          if (!Number.isFinite(parsed)) {
+                                            throw new Error(
+                                              `${approvalFieldLabel(key)} must be a valid number.`,
+                                            );
+                                          }
+                                          nextArguments[key] = parsed;
+                                        } else if (
+                                          typeof original === "boolean"
+                                        ) {
+                                          if (
+                                            !["true", "false"].includes(
+                                              rawValue.trim().toLowerCase(),
+                                            )
+                                          ) {
+                                            throw new Error(
+                                              `${approvalFieldLabel(key)} must be true or false.`,
+                                            );
+                                          }
+                                          nextArguments[key] =
+                                            rawValue.trim().toLowerCase() ===
+                                            "true";
+                                        } else if (
+                                          original === null &&
+                                          rawValue.trim() === "null"
+                                        ) {
+                                          nextArguments[key] = null;
+                                        } else {
+                                          nextArguments[key] = rawValue;
+                                        }
+                                      }
+                                      const updated =
+                                        await pendingActionsApi.revise(
+                                          action.id,
+                                          action.arguments_sha256,
+                                          nextArguments,
+                                        );
+                                      setPendingActions((items) =>
+                                        items.map((item) =>
+                                          item.id === action.id
+                                            ? updated
+                                            : item,
+                                        ),
+                                      );
+                                      setEditingPendingActionId(null);
+                                      setEditedPendingArguments({});
+                                      toast.success(
+                                        "Changes saved. Review the updated approval before approving.",
+                                      );
+                                    } catch (error) {
+                                      toast.error(
+                                        error instanceof Error
+                                          ? error.message
+                                          : "Unable to save changes.",
+                                      );
+                                    } finally {
+                                      setActionBusy(null);
+                                    }
+                                  }}
+                                >
+                                  {actionBusy === action.id ? (
+                                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                                  ) : null}
+                                  Save changes
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <dl className="space-y-3">
+                              {approvalEntries(action.arguments || {}).map(
+                                ([key, value]) => (
+                                  <div key={key} className="min-w-0">
+                                    <dt className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                                      {approvalFieldLabel(key)}
+                                    </dt>
+                                    <dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-5">
+                                      {approvalValue(value)}
+                                    </dd>
+                                  </div>
+                                ),
+                              )}
+                            </dl>
+                          )}
+                          {Object.keys(action.arguments || {}).length === 0 && (
+                            <p className="text-sm text-destructive">
+                              No action details were generated. Do not approve
+                              this request.
+                            </p>
+                          )}
+                        </div>
+                        {approvalPreviewIssue(action) && (
+                          <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                            Cannot approve: {approvalPreviewIssue(action)}
+                          </p>
+                        )}
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Approval executes this exact payload. Save edits or
+                          retry with AI to update it before approval.
+                        </p>
+                        {aiRevisionActionId === action.id && (
+                          <div className="mt-3 space-y-2 rounded-lg border bg-muted/20 p-3">
+                            <Textarea
+                              value={aiRevisionInstruction}
+                              onChange={(event) =>
+                                setAiRevisionInstruction(event.target.value)
+                              }
+                              placeholder="Describe how the assistant should revise this action…"
+                              rows={3}
+                              maxLength={5000}
+                              disabled={revisionAiBusyId === action.id}
+                            />
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={revisionAiBusyId === action.id}
+                                onClick={() => {
+                                  setAiRevisionActionId(null);
+                                  setAiRevisionInstruction("");
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                size="sm"
+                                disabled={
+                                  !aiRevisionInstruction.trim() ||
+                                  revisionAiBusyId === action.id
+                                }
+                                onClick={() => retryPendingActionWithAI(action)}
+                              >
+                                {revisionAiBusyId === action.id ? (
+                                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="mr-1 h-3.5 w-3.5" />
+                                )}
+                                Generate revision
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="mt-3 flex flex-wrap justify-end gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              actionBusy === action.id ||
+                              revisionAiBusyId === action.id
+                            }
+                            onClick={() => {
+                              setSelectedToolId("");
+                              setSelectedActionName("");
+                              setEmailTo("");
+                              setEmailCc("");
+                              setEmailBcc("");
+                              setRevisionPendingActionId(null);
+                              setAiRevisionActionId(null);
+                              setEditingPendingActionId(action.id);
+                              setEditedPendingArguments(
+                                Object.fromEntries(
+                                  Object.entries(action.arguments || {}).map(
+                                    ([key, value]) => [
+                                      key,
+                                      typeof value === "string"
+                                        ? value
+                                        : (JSON.stringify(value, null, 2) ??
+                                          ""),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }}
+                          >
+                            <Pencil className="mr-1 h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              actionBusy === action.id ||
+                              revisionAiBusyId === action.id
+                            }
+                            onClick={() => {
+                              setSelectedToolId("");
+                              setSelectedActionName("");
+                              setEmailTo("");
+                              setEmailCc("");
+                              setEmailBcc("");
+                              setRevisionPendingActionId(null);
+                              setEditingPendingActionId(null);
+                              setAiRevisionActionId((current) =>
+                                current === action.id ? null : action.id,
+                              );
+                              setAiRevisionInstruction("");
+                            }}
+                          >
+                            <Sparkles className="mr-1 h-3.5 w-3.5" />
+                            Retry with AI
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={
+                              actionBusy === action.id ||
+                              revisionAiBusyId === action.id ||
+                              editingPendingActionId === action.id ||
+                              aiRevisionActionId === action.id ||
+                              Boolean(approvalPreviewIssue(action))
+                            }
+                            onClick={async () => {
+                              setActionBusy(action.id);
+                              try {
+                                const result = await pendingActionsApi.approve(
+                                  action.id,
+                                  action.arguments_sha256,
+                                );
+                                setPendingActions((items) =>
+                                  items.map((item) =>
+                                    item.id === action.id
+                                      ? result.action
+                                      : item,
+                                  ),
+                                );
+                                setMessages((items) => [
+                                  ...items,
+                                  {
+                                    id:
+                                      result.assistant_message?.id ??
+                                      `pending-action-${action.id}-${result.action.status}`,
+                                    role: "assistant",
+                                    content: result.message,
+                                    citations: [],
+                                    created_at:
+                                      result.assistant_message?.created_at ??
+                                      new Date().toISOString(),
+                                  },
+                                ]);
+                                if (result.action.status === "executed") {
+                                  toast.success(result.message);
+                                } else {
+                                  toast.error(result.message);
+                                }
+                              } catch (error) {
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Action approval failed.",
+                                );
+                              } finally {
+                                setActionBusy(null);
+                              }
+                            }}
+                          >
+                            {actionBusy === action.id ? (
+                              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                            ) : null}
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              actionBusy === action.id ||
+                              revisionAiBusyId === action.id ||
+                              editingPendingActionId === action.id ||
+                              aiRevisionActionId === action.id
+                            }
+                            onClick={async () => {
+                              setActionBusy(action.id);
+                              try {
+                                const result = await pendingActionsApi.deny(
+                                  action.id,
+                                );
+                                setPendingActions((items) =>
+                                  items.map((item) =>
+                                    item.id === action.id
+                                      ? result.action
+                                      : item,
+                                  ),
+                                );
+                                setMessages((items) => [
+                                  ...items,
+                                  {
+                                    id:
+                                      result.assistant_message?.id ??
+                                      `pending-action-${action.id}-${result.action.status}`,
+                                    role: "assistant",
+                                    content: result.message,
+                                    citations: [],
+                                    created_at:
+                                      result.assistant_message?.created_at ??
+                                      new Date().toISOString(),
+                                  },
+                                ]);
+                                toast.success(result.message);
+                              } catch (error) {
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Action cancellation failed.",
+                                );
+                              } finally {
+                                setActionBusy(null);
+                              }
+                            }}
+                          >
+                            Deny
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {message.localStatus === "failed" && (
+                      <p className="mt-1 text-xs text-red-300">
+                        Not sent — edit the message and try again.
+                      </p>
+                    )}
+
+                    {message.role !== "user" &&
+                      message.citations?.some((citation) => citation.url) && (
+                        <button
+                          type="button"
+                          onClick={() => setCitationDrawerMessage(message)}
+                          className="mt-3 inline-flex items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary hover:underline"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Sources (
+                          {
+                            message.citations.filter((citation) => citation.url)
+                              .length
+                          }
+                          )
+                        </button>
+                      )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            });
+          })()}
 
           {sending && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1370,7 +1984,10 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
           <div className="mb-2 flex w-full flex-col gap-2 sm:flex-row">
             <Select
               value={selectedToolId}
-              onValueChange={setSelectedToolId}
+              onValueChange={(value) => {
+                setRevisionPendingActionId(null);
+                setSelectedToolId(value);
+              }}
               disabled={
                 sending ||
                 selectedFiles.length > 0 ||
@@ -1400,7 +2017,10 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
             <Select
               value={selectedActionName}
-              onValueChange={setSelectedActionName}
+              onValueChange={(value) => {
+                setRevisionPendingActionId(null);
+                setSelectedActionName(value);
+              }}
               disabled={
                 !selectedToolId ||
                 sending ||
@@ -1420,12 +2040,25 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                         ? "No actions available"
                         : "Select an action"
                   }
-                />
+                >
+                  {selectedAction?.label || selectedAction?.name}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {visibleActions.map((action) => (
-                  <SelectItem key={action.name} value={action.name}>
-                    {action.label || action.name}
+                  <SelectItem
+                    key={action.name}
+                    value={action.name}
+                    textValue={action.label || action.name}
+                  >
+                    <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                      <span className="truncate font-medium">
+                        {action.label || action.name}
+                      </span>
+                      <span className="line-clamp-2 max-w-[420px] text-xs text-muted-foreground">
+                        {action.description}
+                      </span>
+                    </div>
                   </SelectItem>
                 ))}
               </SelectContent>

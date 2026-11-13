@@ -596,6 +596,7 @@ class TicketChatRequest(BaseModel):
     attachment_file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     selected_connection_id: uuid.UUID | None = None
     selected_action_name: str | None = Field(default=None, max_length=160)
+    revision_pending_action_id: uuid.UUID | None = None
     email_composition: dict | None = None
 
 
@@ -684,15 +685,86 @@ def chat_with_ticket(
         raise HTTPException(status_code=404, detail="Ticket not found.")
     if not settings.openai_api_key.strip():
         raise HTTPException(status_code=503, detail="AI service is not configured.")
-    if bool(payload.selected_connection_id) != bool(payload.selected_action_name):
-        raise HTTPException(
-            422, "A connected tool and action must be selected together."
+
+    conversation = None
+    if payload.conversation_id:
+        conversation = db.scalar(
+            select(TicketConversation).where(
+                TicketConversation.id == payload.conversation_id,
+                TicketConversation.ticket_id == ticket.id,
+                TicketConversation.user_id == user.id,
+            )
         )
+        if conversation is None:
+            raise HTTPException(
+                status_code=404, detail="Ticket conversation not found."
+            )
+    else:
+        if payload.revision_pending_action_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="A conversation is required to revise an existing approval.",
+            )
+        conversation = TicketConversation(
+            ticket_id=ticket.id, user_id=user.id, title=payload.message[:180]
+        )
+        db.add(conversation)
+        db.flush()
+
+    # Revisions inherit their integration account and action from the pending
+    # approval. The client does not need to select the tool again.
+    revision_action = None
+    selected_connection_id = payload.selected_connection_id
+    selected_action_name = payload.selected_action_name
+    if payload.revision_pending_action_id is not None:
+        from app.models.pending_action import PendingAction
+
+        revision_action = db.scalar(
+            select(PendingAction).where(
+                PendingAction.id == payload.revision_pending_action_id,
+                PendingAction.user_id == user.id,
+                PendingAction.ticket_conversation_id == conversation.id,
+                PendingAction.status == "pending_approval",
+            )
+        )
+        if revision_action is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This approval is no longer pending or does not belong to this conversation.",
+            )
+
+        # If the client sends tool metadata, it must match the original action.
+        # If omitted, inherit it from the pending action.
+        if (
+            selected_connection_id is not None
+            and selected_connection_id != revision_action.connector_connection_id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A revision must keep the original integration account.",
+            )
+        if (
+            selected_action_name is not None
+            and selected_action_name.casefold() != revision_action.tool_name.casefold()
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A revision must keep the original action.",
+            )
+        selected_connection_id = revision_action.connector_connection_id
+        selected_action_name = revision_action.tool_name
+
+    if bool(selected_connection_id) != bool(selected_action_name):
+        raise HTTPException(
+            status_code=422, detail="A connected tool and action must be selected together."
+        )
+
     email_composition = None
     if payload.email_composition is not None:
-        if (payload.selected_action_name or "").upper() != "GMAIL_SEND_EMAIL":
+        if (selected_action_name or "").upper() != "GMAIL_SEND_EMAIL":
             raise HTTPException(
-                422, "Email composition is only valid for Gmail Send Email."
+                status_code=422,
+                detail="Email composition is only valid for Gmail Send Email.",
             )
         raw = payload.email_composition
         recipients = {}
@@ -721,12 +793,12 @@ def chat_with_ticket(
         email_composition = {**recipients, "subject": subject.strip(), "body": body}
 
     selected_connection = None
-    if payload.selected_connection_id:
+    if selected_connection_id:
         from app.models.connector_connection import ConnectorConnection
 
         selected_connection = db.scalar(
             select(ConnectorConnection).where(
-                ConnectorConnection.id == payload.selected_connection_id,
+                ConnectorConnection.id == selected_connection_id,
                 ConnectorConnection.user_id == user.id,
                 ConnectorConnection.purpose == "general",
                 ConnectorConnection.status == "connected",
@@ -736,32 +808,12 @@ def chat_with_ticket(
         if selected_connection is None:
             raise HTTPException(404, "Selected connected tool is unavailable.")
 
-    conversation = None
-    if payload.conversation_id:
-        conversation = db.scalar(
-            select(TicketConversation).where(
-                TicketConversation.id == payload.conversation_id,
-                TicketConversation.ticket_id == ticket.id,
-                TicketConversation.user_id == user.id,
-            )
-        )
-        if conversation is None:
-            raise HTTPException(
-                status_code=404, detail="Ticket conversation not found."
-            )
-    else:
-        conversation = TicketConversation(
-            ticket_id=ticket.id, user_id=user.id, title=payload.message[:180]
-        )
-        db.add(conversation)
-        db.flush()
-
     tool_selection = None
-    if payload.selected_connection_id and payload.selected_action_name:
+    if selected_connection_id and selected_action_name:
         tool_selection = {
-            "connection_id": str(payload.selected_connection_id),
+            "connection_id": str(selected_connection_id),
             "provider": selected_connection.provider,
-            "action_name": payload.selected_action_name,
+            "action_name": selected_action_name,
         }
 
     user_message = TicketConversationMessage(
@@ -801,9 +853,10 @@ def chat_with_ticket(
         user_id=user.id,
         user_message_id=user_message.id,
         attachment_file_ids=[str(file_id) for file_id in attachment_ids],
-        selected_connection_id=payload.selected_connection_id,
-        selected_action_name=payload.selected_action_name,
+        selected_connection_id=selected_connection_id,
+        selected_action_name=selected_action_name,
         email_composition=email_composition,
+        revision_pending_action_id=payload.revision_pending_action_id,
         status="queued",
     )
     db.add(execution)
@@ -906,6 +959,7 @@ def get_ticket_chat_execution(
             "operation_type": action.operation_type,
             "summary": action.summary,
             "arguments": action.arguments,
+            "arguments_sha256": action.arguments_sha256,
             "status": action.status,
             "requested_at": action.requested_at,
             "expires_at": action.expires_at,
