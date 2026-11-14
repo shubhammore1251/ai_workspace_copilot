@@ -154,6 +154,7 @@ export interface TicketConversationMessage {
   content: string;
   citations: TicketChatCitation[];
   tool_selection?: TicketToolSelection | null;
+  tool_retry?: { execution_id: string; label: string } | null;
   attachments?: TicketConversationAttachment[];
   created_at: string;
 }
@@ -280,6 +281,13 @@ export const ticketsApi = {
   ): Promise<TicketChatExecutionStatus> =>
     apiGet<TicketChatExecutionStatus>(
       API_URLS.tickets.chatExecution(ticketId, executionId),
+    ),
+
+  retryChatExecution: (ticketId: string, executionId: string) =>
+    apiPost<TicketChatResponse>(
+      API_URLS.tickets.retryChatExecution(ticketId, executionId),
+      undefined,
+      { timeout: 30000 },
     ),
 
   conversations: (ticketId: string) =>

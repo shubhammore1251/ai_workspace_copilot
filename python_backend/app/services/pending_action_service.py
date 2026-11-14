@@ -268,14 +268,21 @@ def revise_pending_action(
 ) -> PendingAction:
     """Replace the payload of one still-pending action after ownership checks."""
     action = _owned_action(db, user_id, action_id, lock=True)
-    if expected_arguments_sha256 is not None and action.arguments_sha256 != expected_arguments_sha256:
-        raise ValueError("This approval was changed elsewhere. Refresh it before saving your revision.")
+    if (
+        expected_arguments_sha256 is not None
+        and action.arguments_sha256 != expected_arguments_sha256
+    ):
+        raise ValueError(
+            "This approval was changed elsewhere. Refresh it before saving your revision."
+        )
     if action.status != "pending_approval":
         raise ValueError(
             f"Only pending approvals can be revised (current status: {action.status})."
         )
     if action.ticket_conversation_id != ticket_conversation_id:
-        raise ValueError("The pending action belongs to a different ticket conversation.")
+        raise ValueError(
+            "The pending action belongs to a different ticket conversation."
+        )
     if (
         action.connector_connection_id != connection_id
         or action.provider.casefold() != str(provider).casefold()
@@ -286,10 +293,19 @@ def revise_pending_action(
         arguments = dict(arguments)
     else:
         merged_arguments = dict(action.arguments or {})
-        if str(tool_name).strip().upper() in {"SLACK_CHAT_POST_MESSAGE", "SLACK_REPLY_TO_MESSAGE"}:
+        if str(tool_name).strip().upper() in {
+            "SLACK_CHAT_POST_MESSAGE",
+            "SLACK_REPLY_TO_MESSAGE",
+        }:
             for key in (
-                "text", "message", "content", "message_text", "markdown_text",
-                "message_content", "body", "content_text",
+                "text",
+                "message",
+                "content",
+                "message_text",
+                "markdown_text",
+                "message_content",
+                "body",
+                "content_text",
             ):
                 merged_arguments.pop(key, None)
         for key, value in arguments.items():
@@ -394,18 +410,20 @@ def _execute_approved_action_with_safe_retries(
     arguments: dict[str, Any],
     access: str,
 ) -> Any:
-    """Retry only explicit Slack transient rejections; never retry ambiguous transport failures.
+    """Retry explicit transient provider rejections without risking duplicate writes.
 
-    Slack message writes can be duplicated when a timeout occurs after the provider
-    accepted the request. Therefore network/timeout exceptions are deliberately not
-    retried. Only structured provider rejections or explicit rate-limit responses
-    are safe to retry.
+    Structured transient rejections and explicit HTTP 429 responses are safe retry
+    signals across providers. Ambiguous transport failures (timeouts, resets, generic
+    exceptions) are never retried because the provider may already have accepted a write.
     """
-    is_slack = action.provider.casefold() == "slack"
-    max_attempts = 3 if is_slack else 1
+    max_attempts = 3
     transient_markers = (
         "ratelimited",
         "rate_limited",
+        "rate limit",
+        "too many requests",
+        "http 429",
+        "status code 429",
         "internal_error",
         "service_unavailable",
         "temporarily_unavailable",
@@ -422,9 +440,7 @@ def _execute_approved_action_with_safe_retries(
             ):
                 error_text = str(output.get("error") or output.get("message") or "")
                 normalized = error_text.casefold()
-                retryable = is_slack and any(
-                    marker in normalized for marker in transient_markers
-                )
+                retryable = any(marker in normalized for marker in transient_markers)
                 if not retryable or attempt == max_attempts - 1:
                     raise RuntimeError(
                         error_text
@@ -447,13 +463,14 @@ def _execute_approved_action_with_safe_retries(
             # Only explicit rate-limit rejections are safe to retry. A timeout,
             # connection reset or generic exception may follow a successful write.
             error_text = str(exc).casefold()
-            explicit_rate_limit = is_slack and any(
+            explicit_rate_limit = any(
                 marker in error_text
                 for marker in (
                     "ratelimited",
                     "rate_limited",
                     "http 429",
                     "status code 429",
+                    "response status 429",
                 )
             )
             if not explicit_rate_limit or attempt == max_attempts - 1:
@@ -463,8 +480,7 @@ def _execute_approved_action_with_safe_retries(
             time.sleep(delay)
     if last_error is not None:
         raise last_error
-    raise RuntimeError("The Slack operation could not be completed.")
-
+    raise RuntimeError("The connected service operation could not be completed.")
 
 
 def _meaningful_text(value: Any) -> bool:
@@ -476,13 +492,28 @@ def _meaningful_text(value: Any) -> bool:
         return False
     normalized = re.sub(r"\s+", " ", text).casefold()
     if normalized in {
-        ":", ";", "-", "--", "...", "…", "n/a", "none", "null",
-        "subject:", "body:", "message:", "[subject]", "[body]",
+        ":",
+        ";",
+        "-",
+        "--",
+        "...",
+        "…",
+        "n/a",
+        "none",
+        "null",
+        "subject:",
+        "body:",
+        "message:",
+        "[subject]",
+        "[body]",
     }:
         return False
-    return re.fullmatch(r"[\s:;,.!?…\-–—_]+", text) is None and re.fullmatch(
-        r"(?:subject|body|message)\s*:\s*", text, re.IGNORECASE
-    ) is None
+    return (
+        re.fullmatch(r"[\s:;,.!?…\-–—_]+", text) is None
+        and re.fullmatch(r"(?:subject|body|message)\s*:\s*", text, re.IGNORECASE)
+        is None
+    )
+
 
 def _approval_payload_error(tool_name: str, arguments: Any) -> str | None:
     """Fail closed when a write payload cannot be meaningfully reviewed."""
@@ -517,7 +548,16 @@ def _approval_payload_error(tool_name: str, arguments: Any) -> str | None:
     elif name in {"SLACK_CHAT_POST_MESSAGE", "SLACK_REPLY_TO_MESSAGE"}:
         if not present("channel", "channel_id"):
             return "Slack channel is missing; no message was posted."
-        if not present("text", "message", "content", "message_text", "markdown_text", "message_content", "body", "content_text"):
+        if not present(
+            "text",
+            "message",
+            "content",
+            "message_text",
+            "markdown_text",
+            "message_content",
+            "body",
+            "content_text",
+        ):
             return "Slack message content is missing; no message was posted."
     elif name == "HUBSPOT_CREATE_NOTE":
         if not present("hs_note_body", "body", "content"):

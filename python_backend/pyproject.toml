@@ -46,6 +46,7 @@ dependencies = [
     "mutagen>=1.47,<2",
 
     "langchain-text-splitters",
+    "nemoguardrails==0.24.1",
     "celery[redis]>=5.4,<6",
     "redis>=5.0,<7"
 ]

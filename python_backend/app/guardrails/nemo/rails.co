@@ -1,0 +1,5 @@
+define flow check support scope
+  $result = execute check_support_scope(text=$user_message)
+  if $result.is_blocked
+    bot refuse to respond
+    abort

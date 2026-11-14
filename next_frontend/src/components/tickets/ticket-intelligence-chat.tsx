@@ -23,6 +23,7 @@ import {
   Trash2,
   X,
   ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -300,6 +301,9 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [sending, setSending] = useState(false);
+  const [retryingExecutionId, setRetryingExecutionId] = useState<string | null>(
+    null,
+  );
 
   const [editingConversationId, setEditingConversationId] = useState<
     string | null
@@ -962,6 +966,59 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     }
   };
 
+  const retryFailedToolOperation = async (executionId: string) => {
+    if (retryingExecutionId) return;
+    setRetryingExecutionId(executionId);
+    try {
+      const queued = await ticketsApi.retryChatExecution(ticketId, executionId);
+      let state: "queued" | "running" | "completed" | "failed" = queued.status;
+      for (
+        let attempt = 0;
+        attempt < 180 && state !== "completed" && state !== "failed";
+        attempt++
+      ) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const execution = await ticketsApi.chatExecution(
+          ticketId,
+          queued.execution_id,
+        );
+        state = execution.status;
+      }
+      if (state !== "completed") {
+        throw new Error(
+          "The selected tool operation could not be retried. Please try again.",
+        );
+      }
+      const conversation = await ticketsApi.conversation(
+        ticketId,
+        queued.conversation_id,
+      );
+      setMessages(conversation.messages || []);
+      const history = await ticketsApi.conversations(ticketId);
+      setConversations(normalizeConversations(history));
+      toast.success("Tool operation retried.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "The selected tool operation could not be retried. Please try again.",
+      );
+      if (activeConversationId) {
+        try {
+          const conversation = await ticketsApi.conversation(
+            ticketId,
+            activeConversationId,
+          );
+          setMessages(conversation.messages || []);
+        } catch {
+          // Keep the current transcript if refreshing it also fails.
+        }
+      }
+    } finally {
+      setRetryingExecutionId(null);
+    }
+  };
+
   const retryPendingActionWithAI = async (action: PendingAction) => {
     const instruction = aiRevisionInstruction.trim();
     if (!instruction || revisionAiBusyId) return;
@@ -1070,6 +1127,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     }
   };
 
+  
   return (
     <section className="grid h-[min(900px,calc(100dvh-150px))] min-h-[680px] min-w-0 grid-rows-[180px_minmax(0,1fr)] gap-3 overflow-hidden xl:grid-cols-[250px_minmax(0,1fr)] xl:grid-rows-1">
       <aside className="min-h-0 overflow-y-auto rounded-xl border bg-card p-3">
@@ -1437,6 +1495,33 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                       <p className="whitespace-pre-wrap text-sm leading-6">
                         {message.content}
                       </p>
+                    )}
+                    {message.role === "assistant" && message.tool_retry && (
+                      <div className="mt-3">
+                        <p className="text-xs text-muted-foreground">
+                          The selected tool operation failed. Please try again.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-2"
+                          disabled={retryingExecutionId !== null}
+                          onClick={() =>
+                            retryFailedToolOperation(
+                              message.tool_retry!.execution_id,
+                            )
+                          }
+                        >
+                          {retryingExecutionId ===
+                          message.tool_retry.execution_id ? (
+                            <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                          )}
+                          Retry operation
+                        </Button>
+                      </div>
                     )}
                     {message.attachments && message.attachments.length > 0 && (
                       <div className="mt-3 space-y-2">

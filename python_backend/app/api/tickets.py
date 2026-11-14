@@ -979,6 +979,150 @@ def get_ticket_chat_execution(
     }
 
 
+@router.post(
+    "/{ticket_id}/chat/executions/{execution_id}/retry",
+    dependencies=[Depends(require_csrf)],
+)
+def retry_ticket_chat_tool_execution(
+    ticket_id: uuid.UUID,
+    execution_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Retry the exact persisted connected-tool operation without adding a chat turn."""
+    from app.models.ticket_chat_execution import TicketChatExecution
+
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    original = db.scalar(
+        select(TicketChatExecution)
+        .where(
+            TicketChatExecution.id == execution_id,
+            TicketChatExecution.ticket_id == ticket.id,
+            TicketChatExecution.user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if original is None:
+        raise HTTPException(status_code=404, detail="Ticket chat execution not found.")
+    if original.status not in {"completed", "failed"}:
+        raise HTTPException(status_code=409, detail="This operation is still running.")
+    if not original.selected_connection_id or not original.selected_action_name:
+        raise HTTPException(status_code=409, detail="This execution has no selected tool operation.")
+    if original.revision_pending_action_id is not None:
+        raise HTTPException(status_code=409, detail="Approval revisions cannot be retried this way.")
+    if not original.error_message:
+        raise HTTPException(status_code=409, detail="This operation did not fail and cannot be retried.")
+
+    conversation = db.scalar(
+        select(TicketConversation).where(
+            TicketConversation.id == original.conversation_id,
+            TicketConversation.ticket_id == ticket.id,
+            TicketConversation.user_id == user.id,
+        )
+    )
+    user_message = db.get(TicketConversationMessage, original.user_message_id)
+    if conversation is None or user_message is None or user_message.role != "user":
+        raise HTTPException(status_code=409, detail="The original chat request is unavailable.")
+
+    # Remove only the failed assistant response(s) belonging to this user turn.
+    # Keep the original user message and all later conversation turns intact.
+    ordered_messages = db.scalars(
+        select(TicketConversationMessage)
+        .where(TicketConversationMessage.conversation_id == conversation.id)
+        .order_by(TicketConversationMessage.created_at.asc(), TicketConversationMessage.id.asc())
+    ).all()
+    try:
+        origin_index = next(i for i, item in enumerate(ordered_messages) if item.id == user_message.id)
+    except StopIteration:
+        raise HTTPException(status_code=409, detail="The original chat request is unavailable.")
+    # Remove only the failed assistant response associated with this execution.
+    # Later user turns and their assistant responses must remain untouched; a
+    # retry can be initiated from an older failed bubble without duplicating its
+    # original user message.
+    later_messages = ordered_messages[origin_index + 1:]
+    failure_markers = (
+        "the selected tool operation failed",
+        "the connected service operation failed",
+        "connected_service_tool_failed",
+    )
+    failed_response = next(
+        (
+            item
+            for item in later_messages
+            if item.role == "assistant"
+            and item.created_at >= original.created_at
+            and any(marker in (item.content or "").lower() for marker in failure_markers)
+        ),
+        None,
+    )
+    if failed_response is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The failed tool response could not be located. Refresh the conversation and try again.",
+        )
+    db.delete(failed_response)
+
+    retry_execution = TicketChatExecution(
+        ticket_id=original.ticket_id,
+        conversation_id=original.conversation_id,
+        user_id=original.user_id,
+        user_message_id=original.user_message_id,
+        attachment_file_ids=list(original.attachment_file_ids or []),
+        selected_connection_id=original.selected_connection_id,
+        selected_action_name=original.selected_action_name,
+        email_composition=original.email_composition,
+        revision_pending_action_id=None,
+        status="queued",
+    )
+    db.add(retry_execution)
+    # The previous failed response is being superseded by this attempt. If this
+    # attempt also fails, its own execution record will expose the retry control.
+    original.error_message = None
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(retry_execution)
+
+    try:
+        task_result = process_ticket_chat_execution.apply_async(args=[str(retry_execution.id)])
+    except Exception as exc:
+        logger.exception("Could not enqueue retry for ticket chat execution %s", retry_execution.id)
+        retry_execution.status = "failed"
+        retry_execution.error_message = "The selected tool operation could not be retried. Please try again."
+        retry_execution.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail="The selected tool operation could not be retried. Please try again.",
+        ) from exc
+
+    db.refresh(retry_execution)
+    if retry_execution.status == "queued":
+        retry_execution.celery_task_id = task_result.id
+        db.commit()
+
+    return {
+        "execution_id": str(retry_execution.id),
+        "conversation_id": str(conversation.id),
+        "ticket_id": str(ticket.id),
+        "status": retry_execution.status,
+        "user_message": {
+            "id": str(user_message.id),
+            "role": "user",
+            "content": user_message.content,
+            "citations": user_message.citations or [],
+            "tool_selection": user_message.tool_selection,
+            "created_at": user_message.created_at,
+        },
+    }
+
+
 @router.get("/{ticket_id}/conversations")
 def list_ticket_conversations(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
     ticket = db.scalar(
@@ -1164,6 +1308,54 @@ def get_ticket_conversation(
                     "created_at": attached_file.created_at,
                 }
             )
+    from app.models.ticket_chat_execution import TicketChatExecution
+
+    executions = db.scalars(
+        select(TicketChatExecution)
+        .where(
+            TicketChatExecution.conversation_id == conversation.id,
+            TicketChatExecution.user_id == user.id,
+            TicketChatExecution.error_message.is_not(None),
+            TicketChatExecution.status.in_(["completed", "failed"]),
+            TicketChatExecution.selected_connection_id.is_not(None),
+            TicketChatExecution.selected_action_name.is_not(None),
+            TicketChatExecution.revision_pending_action_id.is_(None),
+        )
+        .order_by(TicketChatExecution.created_at.desc())
+    ).all()
+    retry_by_assistant_message: dict[uuid.UUID, dict] = {}
+    failure_markers = (
+        "the selected tool operation failed",
+        "the connected service operation failed",
+        "connected_service_tool_failed",
+    )
+    for execution in executions:
+        # Match the failure response by its content and timestamp, rather than
+        # requiring the failed turn to be the latest conversation turn. This
+        # keeps Retry available on an older failed bubble even after the user
+        # has continued chatting.
+        failed_response = next(
+            (
+                candidate
+                for candidate in messages
+                if candidate.role == "assistant"
+                and candidate.created_at >= execution.created_at
+                and any(
+                    marker in (candidate.content or "").lower()
+                    for marker in failure_markers
+                )
+            ),
+            None,
+        )
+        if failed_response is not None:
+            retry_by_assistant_message.setdefault(
+                failed_response.id,
+                {
+                    "execution_id": str(execution.id),
+                    "label": "Retry operation",
+                },
+            )
+
     return {
         "id": str(conversation.id),
         "ticket_id": str(ticket_id),
@@ -1175,6 +1367,7 @@ def get_ticket_conversation(
                 "content": item.content,
                 "citations": item.citations,
                 "tool_selection": item.tool_selection,
+                "tool_retry": retry_by_assistant_message.get(item.id),
                 "attachments": files_by_message.get(item.id, []),
                 "created_at": item.created_at,
             }

@@ -46,6 +46,8 @@ export const API_URLS = {
     chat: (ticketId: string) => `/tickets/${id(ticketId)}/chat`,
     chatExecution: (ticketId: string, executionId: string) =>
       `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}`,
+    retryChatExecution: (ticketId: string, executionId: string) =>
+      `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}/retry`,
     conversations: (ticketId: string) =>
       `/tickets/${id(ticketId)}/conversations`,
     conversation: (ticketId: string, conversationId: string) =>
