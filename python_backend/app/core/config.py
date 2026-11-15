@@ -13,7 +13,6 @@ class Settings(BaseSettings):
     open_ai_model: str = "gpt-5-nano"
 
     openai_vision_model: str = "gpt-4o-mini"
-    openai_transcription_model: str = "gpt-4o-mini-transcribe"
 
     openai_model_timeout: int = 60
 
@@ -22,7 +21,6 @@ class Settings(BaseSettings):
     media_provider: str = "openai"
     huggingface_api_token: str = ""
     huggingface_vision_model: str = "Salesforce/blip-image-captioning-large"
-    huggingface_audio_model: str = "openai/whisper-large-v3-turbo"
 
     session_cookie_name: str = "awc_session"
     session_idle_minutes: int = 30

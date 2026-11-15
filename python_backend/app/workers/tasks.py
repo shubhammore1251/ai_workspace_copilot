@@ -35,6 +35,7 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
     from app.models.automation_rule import AutomationExecution, AutomationRule
     from app.models.connector_connection import ConnectorConnection
     from app.services.composio_tool_service import execute_composio_tool_for_connection
+    from app.services.automation_validation import validate_automation_arguments
     from app.tools.registry import classify_tool_name, provider_for_tool_name
 
     execution_uuid = uuid.UUID(execution_id)
@@ -86,11 +87,14 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
         db.commit()
 
         try:
+            validated_arguments = validate_automation_arguments(
+                connection, execution.action_type, dict(execution.action_input or {})
+            )
             output = execute_composio_tool_for_connection(
                 db,
                 connection,
                 execution.action_type,
-                dict(execution.action_input or {}),
+                validated_arguments,
                 expected_access="write",
             )
             execution = db.get(AutomationExecution, execution_uuid)
@@ -1105,8 +1109,8 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     serialize_ticket_chat_evidence,
                 )
 
-                evidence_json, current_request_prompt = (
-                    serialize_ticket_chat_evidence(evidence_packet, question)
+                evidence_json, current_request_prompt = serialize_ticket_chat_evidence(
+                    evidence_packet, question
                 )
                 messages.append(HumanMessage(content=evidence_json))
                 # Always make the exact latest user turn the final, untruncated

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, EmailStr
+from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
 
 
 Provider = Literal["gmail", "slack", "hubspot", "trello", "zendesk"]
@@ -32,6 +32,16 @@ class ConnectRequest(BaseModel):
     display_name: str = Field(
         default="Primary connection", min_length=2, max_length=120
     )
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str) -> str:
+        value = value.strip()
+        if not 2 <= len(value) <= 120:
+            raise ValueError(
+                "Connection name must contain between 2 and 120 characters"
+            )
+        return value
 
 
 class ConnectResponse(BaseModel):
@@ -66,12 +76,22 @@ class SupportMailboxCreate(BaseModel):
     subject_keywords: list[str] = Field(default_factory=list, max_length=20)
     batch_size: int = Field(default=15, ge=10, le=20)
 
+    @field_validator("support_email", mode="before")
+    @classmethod
+    def trim_support_email(cls, value: str) -> str:
+        return value.strip() if isinstance(value, str) else value
+
 
 class SupportMailboxUpdate(BaseModel):
     support_email: EmailStr | None = None
     subject_keywords: list[str] | None = Field(default=None, max_length=20)
     batch_size: int | None = Field(default=None, ge=10, le=20)
     is_enabled: bool | None = None
+
+    @field_validator("support_email", mode="before")
+    @classmethod
+    def trim_support_email(cls, value: str | None) -> str | None:
+        return value.strip() if isinstance(value, str) else value
 
 
 class SupportMailboxResponse(BaseModel):

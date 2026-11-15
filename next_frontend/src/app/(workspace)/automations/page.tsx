@@ -36,6 +36,7 @@ import {
   type AutomationConditions,
   type AutomationConditionRule,
   type AutomationChannel,
+  type AutomationAction,
   type WorkflowRun,
   type WorkflowStage,
 } from "@/lib/api/services/automations";
@@ -164,6 +165,130 @@ function getRunStatus(run: WorkflowRun) {
   return run.status;
 }
 
+type JsonSchemaProperty = {
+  type?: string;
+  title?: string;
+  description?: string;
+  enum?: unknown[];
+  default?: unknown;
+  format?: string;
+};
+
+function humanizeFieldName(value: string) {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function getRequiredActionFields(schema: Record<string, unknown> | null) {
+  if (!schema) return [];
+  const fields: Array<{
+    name: string;
+    label: string;
+    description: string;
+    schema: JsonSchemaProperty & {
+      items?: JsonSchemaProperty;
+      properties?: Record<string, JsonSchemaProperty>;
+      required?: string[];
+    };
+  }> = [];
+
+  const visit = (
+    currentSchema: Record<string, unknown>,
+    parentPath = "",
+    parentLabel = "",
+  ) => {
+    const properties =
+      currentSchema.properties && typeof currentSchema.properties === "object"
+        ? (currentSchema.properties as Record<
+            string,
+            JsonSchemaProperty & {
+              items?: JsonSchemaProperty;
+              properties?: Record<string, JsonSchemaProperty>;
+              required?: string[];
+            }
+          >)
+        : {};
+    const required = Array.isArray(currentSchema.required)
+      ? currentSchema.required.filter(
+          (item): item is string => typeof item === "string",
+        )
+      : [];
+
+    for (const name of required) {
+      const property = properties[name] ?? {};
+      const path = parentPath ? `${parentPath}.${name}` : name;
+      const label = [parentLabel, property.title || humanizeFieldName(name)]
+        .filter(Boolean)
+        .join(" · ");
+
+      // Flatten required nested object properties into ordinary form fields.
+      if (
+        property.type === "object" &&
+        property.properties &&
+        Array.isArray(property.required) &&
+        property.required.length > 0
+      ) {
+        visit(property as Record<string, unknown>, path, label);
+        continue;
+      }
+
+      fields.push({
+        name: path,
+        label,
+        description:
+          typeof property.description === "string" ? property.description : "",
+        schema: property,
+      });
+    }
+  };
+
+  visit(schema);
+  return fields;
+}
+
+function getNestedValue(
+  source: Record<string, unknown>,
+  path: string,
+): unknown {
+  return path.split(".").reduce<unknown>((value, key) => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return undefined;
+    return (value as Record<string, unknown>)[key];
+  }, source);
+}
+
+function setNestedValue(
+  source: Record<string, unknown>,
+  path: string,
+  nextValue: unknown,
+): Record<string, unknown> {
+  const keys = path.split(".");
+  const result = { ...source };
+  let target = result;
+  for (const key of keys.slice(0, -1)) {
+    const current = target[key];
+    const nested =
+      current && typeof current === "object" && !Array.isArray(current)
+        ? { ...(current as Record<string, unknown>) }
+        : {};
+    target[key] = nested;
+    target = nested;
+  }
+  target[keys[keys.length - 1]] = nextValue;
+  return result;
+}
+
+function getActionDescription(action: AutomationAction | undefined) {
+  return (
+    action?.description?.trim() ||
+    "Configure the required details for this action."
+  );
+}
+
 export default function AutomationsPage() {
   const [activeTab, setActiveTab] = useState<"rules" | "workflows">("rules");
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
@@ -184,16 +309,14 @@ export default function AutomationsPage() {
     useState<AutomationEvent>("ticket_created");
   const [connectionId, setConnectionId] = useState("");
   const [toolName, setToolName] = useState("");
-  const [availableActions, setAvailableActions] = useState<
-    Array<{
-      name: string;
-      description: string;
-      input_schema: Record<string, unknown> | null;
-    }>
-  >([]);
+  const [availableActions, setAvailableActions] = useState<AutomationAction[]>(
+    [],
+  );
   const [loadingActions, setLoadingActions] = useState(false);
-  // Arguments are provider-agnostic. The selected action defines its own input shape.
-  const [argumentsJson, setArgumentsJson] = useState("{}");
+  // Keep structured values in state; the selected action schema drives the form.
+  const [argumentValues, setArgumentValues] = useState<Record<string, unknown>>(
+    {},
+  );
   const [conditions, setConditions] = useState<AutomationConditions>({
     logic: "all",
     rules: [],
@@ -354,8 +477,16 @@ export default function AutomationsPage() {
 
   const createRule = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSavingRule(true);
     setRuleError(null);
+    const normalizedRuleName = ruleName.trim();
+    if (normalizedRuleName.length < 2 || normalizedRuleName.length > 120) {
+      setRuleError("Rule name must contain between 2 and 120 characters.");
+      const nameInput = document.getElementById("automation-rule-name");
+      nameInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+      nameInput?.focus();
+      return;
+    }
+    setSavingRule(true);
     try {
       const selectedConnection = connections.find(
         (connection) => connection.id === connectionId,
@@ -365,23 +496,45 @@ export default function AutomationsPage() {
           "Connect a general-purpose integration before creating a rule.",
         );
       if (!toolName) throw new Error("Select an available write action.");
-      const parsed = JSON.parse(argumentsJson) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        throw new Error("Action arguments must be a JSON object.");
+      const selectedAction = availableActions.find(
+        (action) => action.name === toolName,
+      );
+      if (!selectedAction) throw new Error("Select a supported action.");
+      const requiredFields = getRequiredActionFields(
+        selectedAction.input_schema,
+      );
+      const missingField = requiredFields.find((field) => {
+        const value = getNestedValue(argumentValues, field.name);
+        return (
+          value === undefined ||
+          value === null ||
+          (typeof value === "string" && !value.trim()) ||
+          (Array.isArray(value) && value.length === 0)
+        );
+      });
+      if (missingField) {
+        setRuleError(`${missingField.label} is required.`);
+        const missingInput = document.getElementById(
+          `automation-action-${missingField.name}`,
+        );
+        missingInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+        missingInput?.focus();
+        return;
+      }
       await automationRulesApi.create({
-        name: ruleName.trim(),
+        name: normalizedRuleName,
         description: null,
         trigger_event: triggerEvent,
         connection_id: connectionId,
         provider: selectedConnection.provider,
         tool_name: toolName,
-        arguments_template: parsed as Record<string, unknown>,
+        arguments_template: argumentValues,
         conditions,
         is_enabled: true,
       });
       setRuleName("");
       setToolName("");
-      setArgumentsJson("{}");
+      setArgumentValues({});
       setConditions({ logic: "all", rules: [] });
       setShowRuleForm(false);
       await loadManagementData();
@@ -562,9 +715,11 @@ export default function AutomationsPage() {
                   <label className="space-y-1.5 text-sm font-medium">
                     Rule name
                     <input
+                      id="automation-rule-name"
                       required
                       minLength={2}
                       maxLength={120}
+                      autoComplete="off"
                       value={ruleName}
                       onChange={(event) => setRuleName(event.target.value)}
                       placeholder="Notify team about new tickets"
@@ -617,7 +772,7 @@ export default function AutomationsPage() {
                       value={toolName}
                       onChange={(event) => {
                         setToolName(event.target.value);
-                        setArgumentsJson("{}");
+                        setArgumentValues({});
                       }}
                       disabled={
                         !connectionId ||
@@ -635,29 +790,232 @@ export default function AutomationsPage() {
                       </option>
                       {availableActions.map((action) => (
                         <option key={action.name} value={action.name}>
-                          {action.name}
+                          {action.label || humanizeFieldName(action.name)}
                         </option>
                       ))}
                     </select>
                   </label>
                   {toolName &&
-                    availableActions.find((action) => action.name === toolName)
-                      ?.input_schema && (
-                      <div className="md:col-span-2 rounded-md border bg-muted/30 p-3 text-xs">
-                        <p className="font-medium">
-                          Selected action input schema
-                        </p>
-                        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
-                          {JSON.stringify(
-                            availableActions.find(
-                              (action) => action.name === toolName,
-                            )?.input_schema,
-                            null,
-                            2,
+                    (() => {
+                      const selectedAction = availableActions.find(
+                        (action) => action.name === toolName,
+                      );
+                      const requiredFields = getRequiredActionFields(
+                        selectedAction?.input_schema ?? null,
+                      );
+                      return (
+                        <section className="md:col-span-2 space-y-3 rounded-lg border bg-muted/20 p-3">
+                          <div>
+                            <p className="text-sm font-semibold">
+                              {selectedAction?.label ||
+                                humanizeFieldName(toolName)}
+                            </p>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                              {getActionDescription(selectedAction)}
+                            </p>
+                          </div>
+                          {requiredFields.length === 0 ? (
+                            <p className="text-sm text-muted-foreground">
+                              This action does not require any additional input.
+                            </p>
+                          ) : (
+                            <div className="grid gap-3 md:grid-cols-2">
+                              {requiredFields.map((field) => {
+                                const fieldType = field.schema.type;
+                                const value = getNestedValue(
+                                  argumentValues,
+                                  field.name,
+                                );
+                                const commonClass =
+                                  "h-10 w-full rounded-md border bg-background px-3 text-sm font-normal";
+                                return (
+                                  <label
+                                    key={field.name}
+                                    className="space-y-1.5 text-sm font-medium"
+                                  >
+                                    {field.label}
+                                    {Array.isArray(field.schema.enum) ? (
+                                      <select
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={(event) =>
+                                          setArgumentValues((current) =>
+                                            setNestedValue(
+                                              current,
+                                              field.name,
+                                              event.target.value,
+                                            ),
+                                          )
+                                        }
+                                        className={commonClass}
+                                      >
+                                        <option value="">
+                                          Choose {field.label.toLowerCase()}
+                                        </option>
+                                        {field.schema.enum.map((option) => (
+                                          <option
+                                            key={String(option)}
+                                            value={String(option)}
+                                          >
+                                            {String(option)}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : fieldType === "boolean" ? (
+                                      <select
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={(event) =>
+                                          setArgumentValues((current) =>
+                                            setNestedValue(
+                                              current,
+                                              field.name,
+                                              event.target.value === "true",
+                                            ),
+                                          )
+                                        }
+                                        className={commonClass}
+                                      >
+                                        <option value="">
+                                          Choose an option
+                                        </option>
+                                        <option value="true">Yes</option>
+                                        <option value="false">No</option>
+                                      </select>
+                                    ) : fieldType === "object" ||
+                                      (fieldType === "array" &&
+                                        field.schema.items?.type ===
+                                          "object") ? (
+                                      <textarea
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        rows={3}
+                                        value={
+                                          typeof value === "string"
+                                            ? value
+                                            : value === undefined
+                                              ? ""
+                                              : JSON.stringify(value, null, 2)
+                                        }
+                                        onChange={(event) => {
+                                          const raw = event.target.value;
+                                          try {
+                                            const parsed = JSON.parse(raw);
+                                            setArgumentValues((current) =>
+                                              setNestedValue(
+                                                current,
+                                                field.name,
+                                                parsed,
+                                              ),
+                                            );
+                                          } catch {
+                                            setArgumentValues((current) =>
+                                              setNestedValue(
+                                                current,
+                                                field.name,
+                                                raw,
+                                              ),
+                                            );
+                                          }
+                                        }}
+                                        className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs font-normal"
+                                        placeholder="Enter a JSON object"
+                                      />
+                                    ) : (
+                                      <input
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        type={
+                                          fieldType === "integer" ||
+                                          fieldType === "number"
+                                            ? "number"
+                                            : field.schema.format === "email"
+                                              ? "email"
+                                              : "text"
+                                        }
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={(event) => {
+                                          const raw = event.target.value;
+                                          const nextValue =
+                                            fieldType === "integer"
+                                              ? raw === ""
+                                                ? ""
+                                                : Number.parseInt(raw, 10)
+                                              : fieldType === "number"
+                                                ? raw === ""
+                                                  ? ""
+                                                  : Number(raw)
+                                                : fieldType === "array" &&
+                                                    field.schema.items?.type !==
+                                                      "object"
+                                                  ? raw
+                                                      .split(",")
+                                                      .map((item) =>
+                                                        item.trim(),
+                                                      )
+                                                      .filter(Boolean)
+                                                      .map((item) =>
+                                                        field.schema.items
+                                                          ?.type === "integer"
+                                                          ? Number.parseInt(
+                                                              item,
+                                                              10,
+                                                            )
+                                                          : field.schema.items
+                                                                ?.type ===
+                                                              "number"
+                                                            ? Number(item)
+                                                            : item,
+                                                      )
+                                                  : raw;
+                                          setArgumentValues((current) =>
+                                            setNestedValue(
+                                              current,
+                                              field.name,
+                                              nextValue,
+                                            ),
+                                          );
+                                        }}
+                                        className={commonClass}
+                                        placeholder={
+                                          fieldType === "array"
+                                            ? "Enter values separated by commas"
+                                            : field.schema.description ||
+                                              `Enter ${field.label.toLowerCase()}`
+                                        }
+                                      />
+                                    )}
+                                    {field.description && (
+                                      <span className="block text-xs font-normal text-muted-foreground">
+                                        {field.description}
+                                      </span>
+                                    )}
+                                  </label>
+                                );
+                              })}
+                            </div>
                           )}
-                        </pre>
-                      </div>
-                    )}
+                          <p className="text-xs text-muted-foreground">
+                            Only required fields are shown. Ticket placeholders
+                            are supported for text inputs.
+                          </p>
+                        </section>
+                      );
+                    })()}
                   <div className="md:col-span-2 space-y-3 rounded-lg border p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -770,7 +1128,7 @@ export default function AutomationsPage() {
                   </div>
                   {channels.length > 0 && (
                     <label className="space-y-1.5 text-sm font-medium md:col-span-2">
-                      Discovered destination (copy its ID into action arguments)
+                      Destination channel
                       <select
                         onChange={(event) => {
                           if (event.target.value) {
@@ -778,21 +1136,10 @@ export default function AutomationsPage() {
                               (item) => item.id === event.target.value,
                             );
                             if (channel) {
-                              try {
-                                const args = JSON.parse(
-                                  argumentsJson,
-                                ) as Record<string, unknown>;
-                                args.channel = channel.id;
-                                setArgumentsJson(JSON.stringify(args, null, 2));
-                              } catch {
-                                setArgumentsJson(
-                                  JSON.stringify(
-                                    { channel: channel.id },
-                                    null,
-                                    2,
-                                  ),
-                                );
-                              }
+                              setArgumentValues((current) => ({
+                                ...current,
+                                channel: channel.id,
+                              }));
                             }
                           }
                         }}
@@ -811,27 +1158,6 @@ export default function AutomationsPage() {
                       </select>
                     </label>
                   )}
-                  <label className="space-y-1.5 text-sm font-medium md:col-span-2">
-                    Action input arguments{" "}
-                    <span className="font-normal text-muted-foreground">
-                      (JSON for the selected action)
-                    </span>
-                    <textarea
-                      required
-                      rows={4}
-                      value={argumentsJson}
-                      onChange={(event) => setArgumentsJson(event.target.value)}
-                      className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs font-normal"
-                    />
-                    <span className="block text-xs font-normal text-muted-foreground">
-                      Use the selected integration action's required input
-                      fields. Ticket placeholders are supported where the action
-                      accepts text values: {"{{ticket.id}}"},{" "}
-                      {"{{ticket.subject}}"}, {"{{ticket.body}}"},{" "}
-                      {"{{ticket.customer_email}}"}, {"{{ticket.priority}}"},{" "}
-                      {"{{ticket.status}}"}, {"{{ticket.category}}"}.
-                    </span>
-                  </label>
                 </div>
                 {ruleError && (
                   <p role="alert" className="mt-3 text-sm text-destructive">

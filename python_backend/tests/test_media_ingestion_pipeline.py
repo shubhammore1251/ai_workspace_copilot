@@ -1,5 +1,5 @@
-
 import uuid
+import pytest
 from types import SimpleNamespace
 
 from app.models.conversation import Conversation
@@ -55,9 +55,7 @@ class FakeVectorStore:
         return None
 
 
-def test_audio_ingestion_extracts_transcript_then_indexes_it(
-    monkeypatch, tmp_path
-):
+def test_audio_ingestion_is_rejected(monkeypatch):
     record = SimpleNamespace(
         id=uuid.uuid4(),
         user_id=uuid.uuid4(),
@@ -69,58 +67,8 @@ def test_audio_ingestion_extracts_transcript_then_indexes_it(
         original_filename="meeting.wav",
         ingestion_status="pending",
         deletion_status="active",
+        file_role="upload",
     )
-
     db = FakeDB(record)
-    store = FakeVectorStore()
-    extraction_events = []
-
-    def download(_key, destination):
-        from pathlib import Path
-
-        Path(destination).write_bytes(b"fake audio")
-
-    monkeypatch.setattr(document_ingestion, "download_file", download)
-    monkeypatch.setattr(
-        document_ingestion,
-        "extract_media_content",
-        lambda path, extension, file_record=None: (
-            "Revenue increased by 12 percent.",
-            "audio_transcription",
-            "test-transcriber",
-        ),
-    )
-    monkeypatch.setattr(
-        document_ingestion,
-        "save_extraction",
-        lambda db, file_record, **kwargs: extraction_events.append(kwargs),
-    )
-    monkeypatch.setattr(
-        document_ingestion, "get_vector_store", lambda **kwargs: store
-    )
-    monkeypatch.setattr(
-        document_ingestion, "stage_file_chunks", lambda **kwargs: None
-    )
-    monkeypatch.setattr(
-        document_ingestion, "activate_file_generation", lambda **kwargs: None
-    )
-    monkeypatch.setattr(
-        document_ingestion, "discard_file_generation", lambda **kwargs: None
-    )
-
-    count = document_ingestion.ingest_file(db, record)
-
-    assert count >= 1
-    assert record.ingestion_status == "completed"
-    assert any(
-        "Revenue increased by 12 percent" in doc.page_content
-        for doc in store.documents
-    )
-    assert [event["status"] for event in extraction_events] == [
-        "processing",
-        "completed",
-    ]
-    assert (
-        extraction_events[-1]["extracted_text"]
-        == "Revenue increased by 12 percent."
-    )
+    with pytest.raises(ValueError, match="no longer supported"):
+        document_ingestion.ingest_file(db, record)

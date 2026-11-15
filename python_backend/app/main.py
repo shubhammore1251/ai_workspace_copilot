@@ -21,8 +21,30 @@ from fastapi.middleware.cors import CORSMiddleware
 logger = logging.getLogger("app.http_timing")
 
 
+def _configured_frontend_origins() -> list[str]:
+    origins = [
+        item.strip().rstrip("/")
+        for item in settings.frontend_origins.split(",")
+        if item.strip()
+    ]
+    if not origins:
+        raise RuntimeError("FRONTEND_ORIGINS must contain at least one allowed origin.")
+    return origins
+
+
+def _validate_production_security_settings() -> None:
+    if settings.environment.strip().lower() in {"production", "prod"}:
+        if not settings.secure_cookies:
+            raise RuntimeError("SECURE_COOKIES must be enabled in production.")
+        if len(settings.csrf_secret_key) < 32:
+            raise RuntimeError(
+                "CSRF_SECRET_KEY must contain at least 32 characters in production."
+            )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _validate_production_security_settings()
     # Fail fast when Redis is unavailable: rate limiting depends on shared storage.
     await ping_redis()
     try:
@@ -39,11 +61,9 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-    ],
+    allow_origins=_configured_frontend_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=[
         "Content-Type",
         "X-CSRF-Token",
@@ -78,6 +98,15 @@ async def log_http_request_timing(
         response.headers["Server-Timing"] = (
             f"app;dur={(time.perf_counter() - started) * 1000:.2f}"
         )
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Referrer-Policy", "strict-origin-when-cross-origin"
+        )
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
 
         # Normalize JSON API responses in one place while preserving the
         # original HTTP status and all non-JSON/streaming responses.
@@ -99,35 +128,48 @@ async def log_http_request_timing(
                     envelope = payload
                     envelope.setdefault("meta", None)
                 elif response.status_code >= 400:
-                    detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+                    detail = (
+                        payload.get("detail", payload)
+                        if isinstance(payload, dict)
+                        else payload
+                    )
                     message = detail if isinstance(detail, str) else "Request failed"
                     envelope = {
                         "success": False,
                         "data": None,
-                        "error": {"message": message, "details": detail if not isinstance(detail, str) else None},
+                        "error": {
+                            "message": message,
+                            "details": detail if not isinstance(detail, str) else None,
+                        },
                         "meta": None,
                     }
                 else:
                     meta = None
                     data = payload
-                    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                    if isinstance(payload, dict) and isinstance(
+                        payload.get("items"), list
+                    ):
                         items = payload["items"]
                         total = payload.get("total")
                         data = items
                         if isinstance(total, int):
                             try:
-                                page_limit = int(request.query_params.get("limit", len(items)))
+                                page_limit = int(
+                                    request.query_params.get("limit", len(items))
+                                )
                                 page_offset = int(request.query_params.get("offset", 0))
                             except ValueError:
                                 page_limit, page_offset = len(items), 0
-                            meta = {"pagination": {
-                                "total": total,
-                                "limit": page_limit,
-                                "offset": page_offset,
-                                "has_more": page_offset + len(items) < total,
-                                "next_cursor": None,
-                                "previous_cursor": None,
-                            }}
+                            meta = {
+                                "pagination": {
+                                    "total": total,
+                                    "limit": page_limit,
+                                    "offset": page_offset,
+                                    "has_more": page_offset + len(items) < total,
+                                    "next_cursor": None,
+                                    "previous_cursor": None,
+                                }
+                            }
                     envelope = {
                         "success": True,
                         "data": data,
@@ -149,7 +191,11 @@ async def log_http_request_timing(
             return Response(
                 content=body,
                 status_code=response.status_code,
-                headers={k: v for k, v in response.headers.items() if k.lower() != "content-length"},
+                headers={
+                    k: v
+                    for k, v in response.headers.items()
+                    if k.lower() != "content-length"
+                },
                 media_type=response.media_type,
             )
 

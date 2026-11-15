@@ -14,12 +14,29 @@ import { Label } from "@/components/ui/label";
 import { authApi } from "@/lib/api/services/auth";
 import { ApiRequestError } from "@/lib/api/errors";
 
+const plainTextName = (label: string) =>
+  z
+    .string()
+    .trim()
+    .min(2, `Enter your ${label}.`)
+    .max(
+      120,
+      `${label === "name" ? "Name" : "Workspace name"} must be 120 characters or fewer.`,
+    )
+    .refine(
+      (value) => !/<\s*\/?\s*[a-z!][^>]*>/i.test(value),
+      "HTML markup is not allowed.",
+    );
+
 const schema = z
   .object({
-    name: z.string().trim().min(2, "Enter your name.").max(100),
+    name: plainTextName("name"),
     email: z.string().trim().email("Enter a valid email address."),
-    workspaceName: z.string().trim().min(2, "Enter a workspace name.").max(100),
-    password: z.string().min(8, "Use at least 8 characters.").max(128),
+    workspaceName: plainTextName("workspace name"),
+    password: z
+      .string()
+      .min(12, "Use at least 12 characters.")
+      .max(128, "Password must be 128 characters or fewer."),
     confirmPassword: z.string(),
   })
   .refine((v) => v.password === v.confirmPassword, {
@@ -80,6 +97,7 @@ export function SignupForm() {
           id="name"
           autoComplete="name"
           placeholder="Your name"
+          maxLength={120}
           className="h-11"
           aria-invalid={!!errors.name}
           {...register("name")}
@@ -98,6 +116,7 @@ export function SignupForm() {
           type="email"
           autoComplete="email"
           placeholder="you@company.com"
+          maxLength={320}
           className="h-11"
           aria-invalid={!!errors.email}
           {...register("email")}
@@ -115,6 +134,7 @@ export function SignupForm() {
           id="workspaceName"
           autoComplete="organization"
           placeholder="Your company or workspace"
+          maxLength={120}
           className="h-11"
           aria-invalid={!!errors.workspaceName}
           {...register("workspaceName")}
@@ -133,7 +153,9 @@ export function SignupForm() {
             id="password"
             type={showPassword ? "text" : "password"}
             autoComplete="new-password"
-            placeholder="At least 8 characters"
+            placeholder="At least 12 characters"
+            minLength={12}
+            maxLength={128}
             className="h-11 pr-12"
             aria-invalid={!!errors.password}
             {...register("password")}
@@ -166,6 +188,7 @@ export function SignupForm() {
             type={showConfirmation ? "text" : "password"}
             autoComplete="new-password"
             placeholder="Re-enter your password"
+            maxLength={128}
             className="h-11 pr-12"
             aria-invalid={!!errors.confirmPassword}
             {...register("confirmPassword")}

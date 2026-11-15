@@ -42,11 +42,6 @@ const ACCEPTED_EXTENSIONS = new Set([
   "jpg",
   "jpeg",
   "webp",
-  "wav",
-  "mp3",
-  "m4a",
-  "ogg",
-  "flac",
 ]);
 const ACTIVE_STATUSES = new Set(["pending", "processing"]);
 
@@ -303,8 +298,7 @@ export function KnowledgeSources({
                 Drag and drop documents here
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                PDF, DOCX, TXT, CSV, XLSX, images and audio · Up to 20 MB per
-                file
+                PDF, DOCX, TXT, CSV, XLSX, images · Up to 20 MB per file
               </p>
               <Button
                 className="mt-4"
@@ -323,7 +317,7 @@ export function KnowledgeSources({
                 ref={fileInput}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp,.wav,.mp3,.m4a,.ogg,.flac"
+                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
                 className="hidden"
                 onChange={(event) => {
                   if (event.target.files) void uploadFiles(event.target.files);

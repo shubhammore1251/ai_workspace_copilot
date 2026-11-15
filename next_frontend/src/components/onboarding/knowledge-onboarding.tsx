@@ -47,11 +47,6 @@ const ACCEPTED_EXTENSIONS = new Set([
   "jpg",
   "jpeg",
   "webp",
-  "wav",
-  "mp3",
-  "m4a",
-  "ogg",
-  "flac",
 ]);
 const ACTIVE_STATUSES = new Set(["pending", "processing"]);
 
@@ -372,7 +367,7 @@ export function KnowledgeOnboarding() {
                 ref={inputRef}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp,.wav,.mp3,.m4a,.ogg,.flac"
+                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
                 className="sr-only"
                 aria-label="Choose documents to upload"
                 onChange={(event) => {
@@ -380,8 +375,7 @@ export function KnowledgeOnboarding() {
                 }}
               />
               <p className="relative mt-3 text-xs text-muted-foreground">
-                PDF, DOCX, TXT, CSV, XLSX, images and audio · Maximum 20 MB per
-                file
+                PDF, DOCX, TXT, CSV, XLSX, images · Maximum 20 MB per file
               </p>
               <div
                 role={!loading && sourceLimitReached ? "alert" : "status"}

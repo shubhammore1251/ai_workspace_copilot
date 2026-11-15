@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
@@ -17,6 +18,7 @@ from app.models.support_ticket import SupportTicket
 from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.user import User
 from app.services.automation_service import SUPPORTED_EVENTS, validate_conditions
+from app.services.automation_validation import validate_automation_arguments
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 from app.services.composio_client import get_composio_client
 from app.core.cache import get_json, set_json
@@ -27,6 +29,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/automations", tags=["Automations"])
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def _normalize_automation_rule_name(value: str) -> str:
+    normalized = value.strip()
+    if not 2 <= len(normalized) <= 120:
+        raise ValueError("Rule name must contain between 2 and 120 characters")
+    if re.search(r"<\s*/?\s*[a-zA-Z][^>]*>", normalized):
+        raise ValueError("Rule name must not contain HTML tags")
+    return normalized
 
 
 class AutomationRuleCreate(BaseModel):
@@ -43,6 +54,11 @@ class AutomationRuleCreate(BaseModel):
     execution_mode: str = Field(default="auto", pattern="^(approval|auto)$")
     is_enabled: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def normalize_rule_name(cls, value: str) -> str:
+        return _normalize_automation_rule_name(value)
+
     @field_validator("conditions")
     @classmethod
     def validate_rule_conditions(cls, value: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +72,13 @@ class AutomationRuleUpdate(BaseModel):
     conditions: dict[str, Any] | None = None
     execution_mode: str | None = Field(default=None, pattern="^(approval|auto)$")
     is_enabled: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def normalize_rule_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_automation_rule_name(value)
 
     @field_validator("conditions")
     @classmethod
@@ -371,6 +394,13 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
         raise HTTPException(
             409, "Select an active general-purpose connection owned by this workspace"
         )
+    try:
+        validate_automation_arguments(connection, payload.tool_name, payload.arguments_template)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Automation action schema validation failed")
+        raise HTTPException(503, "Could not verify the selected action input schema. Please retry.") from exc
     rule = AutomationRule(user_id=user.id, **payload.model_dump())
     db.add(rule)
     db.commit()
@@ -395,6 +425,26 @@ def update_rule(
             changes["conditions"] = validate_conditions(changes["conditions"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+    if "arguments_template" in changes:
+        connection = db.scalar(
+            select(ConnectorConnection).where(
+                ConnectorConnection.id == rule.connection_id,
+                ConnectorConnection.user_id == user.id,
+                ConnectorConnection.provider == rule.provider,
+                ConnectorConnection.status == "connected",
+                ConnectorConnection.connected_account_id.is_not(None),
+                ConnectorConnection.purpose == "general",
+            )
+        )
+        if connection is None:
+            raise HTTPException(409, "The automation's connected account is no longer available.")
+        try:
+            validate_automation_arguments(connection, rule.tool_name, changes["arguments_template"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Automation action schema validation failed")
+            raise HTTPException(503, "Could not verify the selected action input schema. Please retry.") from exc
     for key, value in changes.items():
         setattr(rule, key, value)
     db.commit()

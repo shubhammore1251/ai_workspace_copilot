@@ -8,6 +8,14 @@ import ipaddress
 class IntegrationCredentialCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
 
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        value = value.strip()
+        if not 2 <= len(value) <= 120:
+            raise ValueError("Credential name must contain between 2 and 120 characters")
+        return value
+
 
 class IntegrationCredentialCreated(BaseModel):
     id: uuid.UUID

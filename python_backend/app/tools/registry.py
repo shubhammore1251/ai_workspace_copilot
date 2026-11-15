@@ -117,6 +117,34 @@ def providers_by_category(category: str) -> list[str]:
     ]
 
 
+# Automation builder intentionally exposes only the small, reviewed set of
+# actions that make sense as ticket-triggered workflows. This is separate from
+# the broader integration catalog used by the Ticket Assistant.
+AUTOMATION_ACTION_ALLOWLIST: dict[str, frozenset[str]] = {
+    "gmail": frozenset(
+        {
+            "GMAIL_FETCH_EMAILS",
+            "GMAIL_SEND_EMAIL",
+            "GMAIL_SEND_DRAFT",
+        }
+    ),
+    "slack": frozenset(
+        {
+            "SLACK_LIST_CONVERSATIONS",
+            "SLACK_FETCH_CONVERSATION_HISTORY",
+            "SLACK_CHAT_POST_MESSAGE",
+        }
+    ),
+    "hubspot": frozenset(
+        {
+            "HUBSPOT_CREATE_NOTE",
+            "HUBSPOT_CREATE_TICKET",
+            "HUBSPOT_UPDATE_TICKET",
+        }
+    ),
+}
+
+
 # Product-facing action catalog. Composio may expose hundreds of toolkit
 # operations; only these reviewed actions are selectable in the workspace UI.
 # Keys are exact Composio action names so unknown/future operations fail closed.

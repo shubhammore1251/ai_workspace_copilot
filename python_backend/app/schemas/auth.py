@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime
 
@@ -14,8 +15,10 @@ class RegisterRequest(BaseModel):
     @classmethod
     def strip_required_text(cls, value: str) -> str:
         value = value.strip()
-        if len(value) < 2:
-            raise ValueError("Must contain at least 2 characters")
+        if not 2 <= len(value) <= 120:
+            raise ValueError("Must contain between 2 and 120 characters")
+        if re.search(r"<\s*/?\s*[a-z!][^>]*>", value, flags=re.IGNORECASE):
+            raise ValueError("HTML markup is not allowed")
         return value
 
 

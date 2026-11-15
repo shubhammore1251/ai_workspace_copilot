@@ -25,7 +25,9 @@ def test_create_schema_accepts_and_defaults_conditions():
 def test_create_schema_preserves_configured_conditions():
     conditions = {
         "logic": "all",
-        "rules": [{"field": "category", "operator": "equals", "value": "payment_issue"}],
+        "rules": [
+            {"field": "category", "operator": "equals", "value": "payment_issue"}
+        ],
     }
     payload = AutomationRuleCreate(**valid_payload(conditions=conditions))
     assert payload.conditions == conditions
@@ -37,7 +39,10 @@ def test_create_schema_rejects_invalid_conditions():
 
 
 def test_update_schema_accepts_conditions():
-    conditions = {"logic": "any", "rules": [{"field": "priority", "operator": "equals", "value": "urgent"}]}
+    conditions = {
+        "logic": "any",
+        "rules": [{"field": "priority", "operator": "equals", "value": "urgent"}],
+    }
     payload = AutomationRuleUpdate(conditions=conditions)
     assert payload.conditions == conditions
 
@@ -65,3 +70,24 @@ def test_create_schema_rejects_unknown_execution_mode():
 def test_update_schema_accepts_execution_mode():
     payload = AutomationRuleUpdate(execution_mode="auto")
     assert payload.execution_mode == "auto"
+
+
+def test_create_schema_trims_rule_name():
+    payload = AutomationRuleCreate(**valid_payload(name="  Notify payments  "))
+    assert payload.name == "Notify payments"
+
+
+@pytest.mark.parametrize("name", ["", " ", "   ", "a"])
+def test_create_schema_rejects_blank_or_too_short_rule_name(name):
+    with pytest.raises(ValidationError):
+        AutomationRuleCreate(**valid_payload(name=name))
+
+
+def test_update_schema_trims_rule_name():
+    assert AutomationRuleUpdate(name="  Notify payments  ").name == "Notify payments"
+
+
+@pytest.mark.parametrize("name", ["", " ", "   ", "a"])
+def test_update_schema_rejects_blank_or_too_short_rule_name(name):
+    with pytest.raises(ValidationError):
+        AutomationRuleUpdate(name=name)

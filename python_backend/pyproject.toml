@@ -12,6 +12,7 @@ dependencies = [
     "alembic",
     "argon2-cffi",
     "email-validator",
+    "jsonschema>=4.22,<5",
     "python-multipart",
     "slowapi",
     "httpx",
@@ -43,7 +44,6 @@ dependencies = [
     "Pillow",
 
     "boto3>=1.35,<2",
-    "mutagen>=1.47,<2",
 
     "langchain-text-splitters",
     "nemoguardrails==0.24.1",

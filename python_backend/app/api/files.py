@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import tempfile
+import zipfile
 import uuid
 from pathlib import Path
 from io import BytesIO
@@ -17,7 +18,6 @@ from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfReader
 from docx import Document as DocxDocument
-from mutagen import File as MutagenFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -36,6 +36,7 @@ from app.services.b2_storage import (
 
 from app.schemas.files import FileIngestionResponse, FileExtractionResponse
 from app.services.document_ingestion import delete_file_vectors
+from app.services.content_screening import ContentRejectedError, screen_uploaded_file
 from tools.web_scraper import scrape_public_page, fetch_public_document
 from app.workers.tasks import ingest_document
 
@@ -61,7 +62,9 @@ MAX_XLSX_ROWS = 10_000
 MAX_COLUMNS = 50
 MAX_CELL_CHARS = 5_000
 MAX_PDF_PAGES = 100
-MAX_AUDIO_SECONDS = 300
+MAX_ARCHIVE_ENTRIES = 2_000
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * MIB
+MAX_IMAGE_PIXELS = 40_000_000
 
 ALLOWED_EXTENSIONS = {
     ".csv",
@@ -74,11 +77,6 @@ ALLOWED_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".webp",
-    ".wav",
-    ".mp3",
-    ".m4a",
-    ".ogg",
-    ".flac",
 }
 
 SUPPORTED_INGESTION_EXTENSIONS = {
@@ -92,11 +90,6 @@ SUPPORTED_INGESTION_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".webp",
-    ".wav",
-    ".mp3",
-    ".m4a",
-    ".ogg",
-    ".flac",
 }
 
 CONTENT_TYPES = {
@@ -110,11 +103,6 @@ CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
-    ".wav": "audio/wav",
-    ".mp3": "audio/mpeg",
-    ".m4a": "audio/mp4",
-    ".ogg": "audio/ogg",
-    ".flac": "audio/flac",
 }
 
 
@@ -192,6 +180,17 @@ def clean_filename(filename: str) -> str:
     return filename
 
 
+def validate_txt(path: Path) -> None:
+    try:
+        content = path.read_text(encoding="utf-8-sig", errors="strict")
+        if "\x00" in content:
+            raise ValueError("Text files must not contain binary null bytes")
+        if len(content) > 500_000:
+            raise ValueError("Text file contains too much content")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Text files must use UTF-8 encoding") from exc
+
+
 def validate_csv(path: Path) -> None:
     rows = 0
 
@@ -215,7 +214,35 @@ def validate_csv(path: Path) -> None:
         raise ValueError("CSV is not a valid UTF-8 CSV file") from exc
 
 
+def validate_office_archive(path: Path) -> None:
+    """Reject ZIP bombs and oversized Office package structures before parsing."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_ARCHIVE_ENTRIES:
+                raise ValueError("Office document contains too many internal files")
+            total_uncompressed = 0
+            for entry in entries:
+                total_uncompressed += entry.file_size
+                if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    raise ValueError("Office document expands beyond the allowed size")
+                if entry.file_size > 0 and entry.compress_size == 0:
+                    raise ValueError(
+                        "Office document contains an invalid compressed entry"
+                    )
+                if (
+                    entry.compress_size > 0
+                    and entry.file_size / entry.compress_size > 200
+                ):
+                    raise ValueError("Office document compression ratio is unsafe")
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError("Invalid Office document package") from exc
+
+
 def validate_xlsx(path: Path) -> None:
+    validate_office_archive(path)
     workbook = None
 
     try:
@@ -267,6 +294,7 @@ def validate_pdf(path: Path) -> None:
 
 
 def validate_docx(path: Path) -> None:
+    validate_office_archive(path)
     try:
         document = DocxDocument(str(path))
         if len(document.paragraphs) > 20_000:
@@ -303,33 +331,15 @@ def validate_image(path: Path, extension: str) -> None:
         with Image.open(path) as image:
             if image.format not in expected_formats[extension]:
                 raise ValueError("Image content does not match its extension")
+            width, height = image.size
+            if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                raise ValueError("Image dimensions exceed the allowed limit")
             image.verify()
 
     except ValueError:
         raise
     except Exception as exc:
         raise ValueError("Invalid or unsupported image file") from exc
-
-
-def validate_audio(path: Path) -> None:
-    try:
-        audio = MutagenFile(str(path))
-
-        if audio is None or audio.info is None:
-            raise ValueError("Invalid or unsupported audio file")
-
-        duration = getattr(audio.info, "length", None)
-
-        if duration is None or duration <= 0:
-            raise ValueError("Could not determine audio duration")
-
-        if duration > MAX_AUDIO_SECONDS:
-            raise ValueError("Audio exceeds the 5-minute limit")
-
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError("Invalid or unsupported audio file") from exc
 
 
 def validate_file(
@@ -348,7 +358,10 @@ def validate_file(
         raise HTTPException(413, "File exceeds the upload limit")
 
     try:
-        if extension in {".csv", ".xlsx", ".xls"}:
+        if extension == ".txt":
+            validate_txt(path)
+
+        elif extension in {".csv", ".xlsx", ".xls"}:
             if size_bytes > MAX_TABULAR_BYTES:
                 raise ValueError("CSV and XLSX files must not exceed 10 MB")
 
@@ -375,11 +388,6 @@ def validate_file(
             if size_bytes > MAX_MEDIA_BYTES:
                 raise ValueError("Image files must not exceed 10 MB")
             validate_image(path, extension)
-
-        elif extension in {".wav", ".mp3", ".m4a", ".ogg", ".flac"}:
-            if size_bytes > MAX_MEDIA_BYTES:
-                raise ValueError("Audio files must not exceed 10 MB")
-            validate_audio(path)
 
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -615,6 +623,19 @@ def upload_user_file(
         )
         sha256 = digest.hexdigest()
 
+        # Content screening happens before object storage and DB persistence.
+        try:
+            screening_result = screen_uploaded_file(temp_path, extension)
+        except ContentRejectedError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.exception("File content screening failed; rejecting upload")
+            raise HTTPException(
+                503, "File content screening is temporarily unavailable. Please retry."
+            ) from exc
+
         file_id = uuid.uuid4()
         random_filename = f"{secrets.token_hex(16)}{extension}"
 
@@ -663,6 +684,12 @@ def upload_user_file(
             size_bytes=size_bytes,
             sha256=sha256,
             ingestion_status="pending",
+            artifact_metadata={
+                "content_screening": {
+                    **screening_result,
+                    "sha256": sha256,
+                }
+            },
         )
 
         db.add(record)

@@ -238,6 +238,10 @@ export default function ConnectionsPage() {
       toast.error("Enter the support inbox address.");
       return;
     }
+    if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      toast.error("Enter a valid support inbox email address.");
+      return;
+    }
     const keywords = mailboxKeywords
       .split(",")
       .map((item) => item.trim())
@@ -806,6 +810,7 @@ export default function ConnectionsPage() {
               <Input
                 id="support-email"
                 type="email"
+                maxLength={320}
                 value={mailboxEmail}
                 onChange={(event) => setMailboxEmail(event.target.value)}
                 placeholder="support@yourcompany.com"

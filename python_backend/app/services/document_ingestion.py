@@ -29,11 +29,11 @@ from app.services.retrieval.bm25 import (
 )
 
 from app.services.media_extraction import (
-    AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
     extract_media_content,
     save_extraction,
 )
+from app.services.content_screening import screen_image, screen_text
 
 from app.models.file_extraction import FileExtraction
 from app.models.conversation import Conversation
@@ -55,7 +55,8 @@ def get_vector_store(
 
     embeddings = TrackedOpenAIEmbeddings(
         model=settings.openai_embedding_model,
-        context=usage_context or UsageContext(
+        context=usage_context
+        or UsageContext(
             workflow="document_ingestion",
             agent_name="document_ingestion",
             operation="document_embeddings",
@@ -157,13 +158,23 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
                     workbook, sheet_name=sheet_name, header=None, nrows=10_000
                 )
                 lines = []
-                for row_number, row in enumerate(
-                    frame.itertuples(index=False, name=None), start=1
-                ):
+                rows = list(frame.itertuples(index=False, name=None))
+                headers = (
+                    [
+                        str(value).strip()
+                        if value is not None and not pd.isna(value)
+                        else f"Column {index + 1}"
+                        for index, value in enumerate(rows[0])
+                    ]
+                    if rows
+                    else []
+                )
+                for row_number, row in enumerate(rows[1:], start=2):
                     values = [
-                        f"Column {index + 1}: {value}"
+                        f"{headers[index]}: {value}"
                         for index, value in enumerate(row)
-                        if value is not None
+                        if index < len(headers)
+                        and value is not None
                         and str(value).strip()
                         and not pd.isna(value)
                     ]
@@ -190,13 +201,21 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
         try:
             for worksheet in workbook.worksheets:
                 lines = []
-                for row_number, row in enumerate(
-                    worksheet.iter_rows(values_only=True), start=1
-                ):
+                rows = worksheet.iter_rows(values_only=True)
+                headers = next(rows, None)
+                header_names = [
+                    str(value).strip()
+                    if value is not None and str(value).strip()
+                    else f"Column {index + 1}"
+                    for index, value in enumerate(headers or ())
+                ]
+                for row_number, row in enumerate(rows, start=2):
                     values = [
-                        f"Column {index + 1}: {value}"
+                        f"{header_names[index]}: {value}"
                         for index, value in enumerate(row)
-                        if value is not None and str(value).strip()
+                        if index < len(header_names)
+                        and value is not None
+                        and str(value).strip()
                     ]
                     if values:
                         lines.append(f"Row {row_number}: " + " | ".join(values))
@@ -423,6 +442,17 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
 
     # Use the freshly loaded, validated record from this point onward.
     file_record = current_record
+    supported_extensions = {
+        ".pdf",
+        ".csv",
+        ".txt",
+        ".xlsx",
+        ".xls",
+        ".docx",
+        *IMAGE_EXTENSIONS,
+    }
+    if file_record.extension.lower() not in supported_extensions:
+        raise ValueError("This file type is no longer supported for ingestion.")
 
     generation = str(uuid.uuid4())
 
@@ -436,20 +466,21 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             path = Path(directory) / f"source{file_record.extension}"
             download_file(file_record.storage_key, path)
 
-            if (
-                file_record.extension in IMAGE_EXTENSIONS
-                or file_record.extension in AUDIO_EXTENSIONS
-            ):
-                extraction_type = (
-                    "image_description"
-                    if file_record.extension in IMAGE_EXTENSIONS
-                    else "audio_transcription"
+            if file_record.extension in IMAGE_EXTENSIONS:
+                # Inspect the actual image bytes before vision extraction and indexing.
+                screening = (file_record.artifact_metadata or {}).get(
+                    "content_screening", {}
                 )
-
+                if (
+                    screening.get("status") != "passed"
+                    or screening.get("sha256") != file_record.sha256
+                ):
+                    screen_image(path, file_record.extension)
+                extraction_type = "image_description"
                 model_name = (
-                    settings.openai_vision_model
-                    if file_record.extension in IMAGE_EXTENSIONS
-                    else settings.openai_transcription_model
+                    settings.huggingface_vision_model
+                    if settings.media_provider.strip().lower() == "huggingface"
+                    else settings.openai_vision_model
                 )
 
                 # Persist extraction state before calling the external API.
@@ -468,6 +499,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                     file_record=file_record,
                 )
 
+                screen_text(extracted_text)
                 save_extraction(
                     db,
                     file_record,
@@ -477,11 +509,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                     extracted_text=extracted_text,
                 )
 
-                source = (
-                    "Image description"
-                    if extraction_type == "image_description"
-                    else "Audio transcript"
-                )
+                source = "Image description"
 
                 documents = build_documents_from_sections(
                     file_record,
@@ -489,7 +517,19 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 )
 
             else:
-                documents = build_documents(file_record, path)
+                sections = extract_sections(path, file_record.extension)
+                # Screen extracted text before it is persisted as extraction data or indexed.
+                screening = (file_record.artifact_metadata or {}).get(
+                    "content_screening", {}
+                )
+                if (
+                    screening.get("status") != "passed"
+                    or screening.get("sha256") != file_record.sha256
+                ):
+                    screen_text(
+                        "\n\n".join(section.get("text", "") for section in sections)
+                    )
+                documents = build_documents_from_sections(file_record, sections)
 
         update_ingestion_progress(db, file_id, stage="chunking", progress=35)
 
