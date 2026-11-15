@@ -486,6 +486,13 @@ export default function AutomationsPage() {
       nameInput?.focus();
       return;
     }
+    if (/[<>]/.test(normalizedRuleName)) {
+      setRuleError("Rule name must not contain HTML markup.");
+      const nameInput = document.getElementById("automation-rule-name");
+      nameInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+      nameInput?.focus();
+      return;
+    }
     setSavingRule(true);
     try {
       const selectedConnection = connections.find(

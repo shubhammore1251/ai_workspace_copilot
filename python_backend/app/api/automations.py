@@ -1,5 +1,4 @@
 import logging
-import re
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
@@ -22,21 +21,27 @@ from app.services.automation_validation import validate_automation_arguments
 from app.tools.registry import classify_tool_name, provider_for_tool_name
 from app.services.composio_client import get_composio_client
 from app.core.cache import get_json, set_json
-from app.tools.registry import ACTION_CATALOG, catalog_action
+from app.tools.registry import (
+    AUTOMATION_ACTION_ALLOWLIST,
+    ACTION_CATALOG,
+    catalog_action,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/automations", tags=["Automations"])
+
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 def _normalize_automation_rule_name(value: str) -> str:
+    """Normalize a rule name and reject HTML markup at the API boundary."""
     normalized = value.strip()
     if not 2 <= len(normalized) <= 120:
         raise ValueError("Rule name must contain between 2 and 120 characters")
-    if re.search(r"<\s*/?\s*[a-zA-Z][^>]*>", normalized):
-        raise ValueError("Rule name must not contain HTML tags")
+    if "<" in normalized or ">" in normalized:
+        raise ValueError("Rule name must not contain HTML markup")
     return normalized
 
 
@@ -205,6 +210,8 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
                     for item in cached_actions
                     if item.get("name") in enabled_names
                     and item.get("name") in ACTION_CATALOG
+                    and item.get("name")
+                    in AUTOMATION_ACTION_ALLOWLIST.get(connection.provider, frozenset())
                 ],
             }
 
@@ -216,7 +223,9 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
                     IntegrationActionCatalog.is_enabled.is_(True),
                 )
             ).all()
-            if catalog_action(row.action_name, connection.provider) is not None
+            if row.action_name
+            in AUTOMATION_ACTION_ALLOWLIST.get(connection.provider, frozenset())
+            and catalog_action(row.action_name, connection.provider) is not None
             and classify_tool_name(row.action_name, connection.provider)
             in {"read", "write"}
         )
@@ -242,7 +251,13 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
             name = str(name).strip().upper()
             catalog_entry = catalog_action(name, connection.provider)
             db_action = db.get(IntegrationActionCatalog, name)
-            if catalog_entry is None or db_action is None or not db_action.is_enabled:
+            if (
+                catalog_entry is None
+                or db_action is None
+                or not db_action.is_enabled
+                or name
+                not in AUTOMATION_ACTION_ALLOWLIST.get(connection.provider, frozenset())
+            ):
                 continue
             if classify_tool_name(name, connection.provider) not in {"read", "write"}:
                 continue
@@ -375,6 +390,8 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
         or provider_for_tool_name(payload.tool_name) != payload.provider
         or classify_tool_name(payload.tool_name, payload.provider) != "write"
         or catalog_action(payload.tool_name, payload.provider) is None
+        or payload.tool_name.strip().upper()
+        not in AUTOMATION_ACTION_ALLOWLIST.get(payload.provider, frozenset())
     ):
         raise HTTPException(
             422,
@@ -395,12 +412,16 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
             409, "Select an active general-purpose connection owned by this workspace"
         )
     try:
-        validate_automation_arguments(connection, payload.tool_name, payload.arguments_template)
+        validate_automation_arguments(
+            connection, payload.tool_name, payload.arguments_template
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         logger.exception("Automation action schema validation failed")
-        raise HTTPException(503, "Could not verify the selected action input schema. Please retry.") from exc
+        raise HTTPException(
+            503, "Could not verify the selected action input schema. Please retry."
+        ) from exc
     rule = AutomationRule(user_id=user.id, **payload.model_dump())
     db.add(rule)
     db.commit()
@@ -437,14 +458,20 @@ def update_rule(
             )
         )
         if connection is None:
-            raise HTTPException(409, "The automation's connected account is no longer available.")
+            raise HTTPException(
+                409, "The automation's connected account is no longer available."
+            )
         try:
-            validate_automation_arguments(connection, rule.tool_name, changes["arguments_template"])
+            validate_automation_arguments(
+                connection, rule.tool_name, changes["arguments_template"]
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except Exception as exc:
             logger.exception("Automation action schema validation failed")
-            raise HTTPException(503, "Could not verify the selected action input schema. Please retry.") from exc
+            raise HTTPException(
+                503, "Could not verify the selected action input schema. Please retry."
+            ) from exc
     for key, value in changes.items():
         setattr(rule, key, value)
     db.commit()
