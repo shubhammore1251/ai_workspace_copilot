@@ -20,6 +20,14 @@ from app.models.ticket_intelligence import (
 from app.schemas.tickets import TicketCreate, TicketResponse, TicketListResponse
 from app.services.ticket_ingestion import detect_duplicate, customer_history
 from app.services.ticket_contract import normalize_ticket_fields
+from app.services.ticket_cache_service import (
+    get_ticket_list_cache,
+    set_ticket_list_cache,
+    ticket_list_cache_key,
+    get_ticket_summary_cache,
+    set_ticket_summary_cache,
+    ticket_summary_cache_key,
+)
 from app.services.resolution_service import build_resolution_context
 from app.services.hubspot_ticket_sync_service import sync_hubspot_tickets
 from app.workers.tasks import resolve_support_ticket, process_ticket_chat_execution
@@ -138,6 +146,21 @@ def list_tickets(
     search: str | None = Query(None, min_length=1, max_length=200),
 ):
     """List the authenticated user's tickets with inbox-friendly filters."""
+    cache_params = {
+        "limit": limit,
+        "offset": offset,
+        "status": status_filter,
+        "priority": priority,
+        "category": category,
+        "source": source,
+        "search": search.strip() if search else None,
+        "sort": "created_at_desc_id_desc",
+    }
+    cache_key = ticket_list_cache_key(user.id, cache_params)
+    cached = get_ticket_list_cache(cache_key)
+    if cached is not None:
+        return cached
+
     filters = [SupportTicket.user_id == user.id]
     if status_filter:
         filters.append(SupportTicket.status == status_filter)
@@ -170,12 +193,22 @@ def list_tickets(
         .offset(offset)
         .limit(limit)
     ).all()
-    return {"items": items, "total": total}
+    response = TicketListResponse(
+        items=[TicketResponse.model_validate(item) for item in items],
+        total=total,
+    ).model_dump(mode="json")
+    set_ticket_list_cache(cache_key, response)
+    return response
 
 
 @router.get("/summary")
 def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
     """Return authenticated-user ticket counts for shared workspace UI state."""
+    cache_key = ticket_summary_cache_key(user.id)
+    cached = get_ticket_summary_cache(cache_key)
+    if cached is not None:
+        return cached
+
     rows = db.execute(
         select(SupportTicket.status, func.count())
         .where(SupportTicket.user_id == user.id)
@@ -199,7 +232,7 @@ def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
     awaiting_review = sum(by_status.get(value, 0) for value in review_statuses)
     escalated = by_status.get("escalated", 0)
 
-    return {
+    response = {
         "total": total,
         "open": open_count,
         "awaiting_review": awaiting_review,
@@ -207,6 +240,8 @@ def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
         "inbox_badge": open_count + awaiting_review + escalated,
         "by_status": by_status,
     }
+    set_ticket_summary_cache(cache_key, response)
+    return response
 
 
 @router.post(

@@ -278,3 +278,23 @@ python scripts/import_support_tickets.py --dataset kaggle --file /path/to/downlo
 Omit `--limit` to import all available rows. `--batch-size` controls progress-reporting frequency; it does not create a bulk API request. `--pause-ms` controls the delay between individual requests. The importer sends requests sequentially.
 
 Stable dataset-prefixed external IDs make re-running the same unchanged dataset idempotent: previously ingested records are reported as duplicates rather than creating additional tickets. The importer maps subject/body, category, and priority into the canonical ticket payload. Missing subject values are derived from the body; missing customer email remains `NULL`; unknown or low urgency maps to `normal`, medium maps to `normal`, high maps to `high`, and immediate/critical maps to `urgent`. Dataset-specific fields that do not exist in the canonical ticket schema are not written to nonexistent database columns. Dataset/API sources do not invoke email-only classification.
+
+## 14. Ticket inbox caching
+
+The ticket inbox remains backed by PostgreSQL with server-side pagination. The
+API caches serialized ticket-list pages and ticket summary counts in Redis for
+30 seconds. List cache keys are isolated by workspace user and include every
+filter, search term, pagination value, and sort order.
+
+ORM changes to `SupportTicket` are tracked before flush. After a successful
+database commit, the affected user's ticket-list variants and summary cache
+are invalidated. Rolled-back transactions do not invalidate caches. Redis
+read, write, or invalidation failures are fail-open: the API continues to use
+PostgreSQL, and the 30-second TTL bounds stale data if invalidation is
+unavailable.
+
+Ticket details, chat messages, executions, and pending approvals are not
+cached. Search and filtering continue to execute in PostgreSQL on cache misses.
+No speculative indexes are added by this change; inspect production query plans
+with representative data before adding filter-specific indexes.
+
