@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -37,7 +36,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { authApi, type CurrentSessionResult } from "@/lib/api/services/auth";
+import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
 import { useLogout } from "@/hooks/use-logout";
 import { useTicketStore } from "@/store/ticket-store";
 
@@ -64,26 +63,9 @@ export function getInitials(name?: string | null) {
 
 export function WorkspaceSidebar() {
   const pathname = usePathname();
-  const [session, setSession] = useState<CurrentSessionResult | null>(null);
+  const { session } = useWorkspaceSession();
   const { handleLogout, isLoggingOut } = useLogout();
   const inboxBadge = useTicketStore((state) => state.inboxBadge);
-
-  useEffect(() => {
-    let active = true;
-
-    authApi
-      .session()
-      .then((result) => {
-        if (active) setSession(result);
-      })
-      .catch(() => {
-        if (active) setSession(null);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const workspaceName = session?.workspace?.name || "Workspace";
   const userName =

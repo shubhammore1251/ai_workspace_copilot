@@ -8,6 +8,7 @@ application records here.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from redis.asyncio import Redis
@@ -15,6 +16,7 @@ from redis.asyncio import Redis
 from app.core.config import settings
 
 _redis: Redis | None = None
+logger = logging.getLogger(__name__)
 
 
 def get_redis() -> Redis:
@@ -38,9 +40,22 @@ async def ping_redis() -> bool:
 
 
 async def cache_get(key: str) -> Any | None:
-    """Read a JSON cache value. Returns None for a cache miss."""
-    value = await get_redis().get(key)
-    return json.loads(value) if value is not None else None
+    """Read a JSON cache value and log hit/miss without exposing key values."""
+    namespace = ":".join(key.split(":")[:3])
+    try:
+        value = await get_redis().get(key)
+        if value is None:
+            logger.info("Cache MISS source=redis namespace=%s", namespace)
+            return None
+        logger.info("Cache HIT source=redis namespace=%s", namespace)
+        return json.loads(value)
+    except Exception:
+        logger.warning(
+            "Cache READ_FAILED source=redis fallback=caller namespace=%s",
+            namespace,
+            exc_info=True,
+        )
+        raise
 
 
 async def cache_set(key: str, value: Any, *, ttl_seconds: int) -> None:

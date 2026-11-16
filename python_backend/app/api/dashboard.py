@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 
@@ -17,6 +18,7 @@ from app.models.ticket_workflow_run import TicketWorkflowRun
 from app.models.user import User
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
+logger = logging.getLogger(__name__)
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
@@ -172,8 +174,12 @@ def get_dashboard_summary(db: DbSession, user: CurrentUser) -> dict:
     cache_key = f"dashboard:summary:{user.id}:v1"
     cached = get_json(cache_key)
     if cached is not None:
+        logger.info("Dashboard summary served source=redis")
         return {**cached, "cache": {"hit": True, "ttl_seconds": CACHE_TTL_SECONDS}}
 
+    logger.info(
+        "Dashboard summary loading source=postgresql reason=cache_miss",
+    )
     now = datetime.now(timezone.utc)
     summary = _build_summary(db, user.id, now)
     set_json(cache_key, summary, ttl_seconds=CACHE_TTL_SECONDS)

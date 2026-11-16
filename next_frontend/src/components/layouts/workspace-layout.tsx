@@ -1,44 +1,30 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { WorkspaceSidebar } from "@/components/layouts/workspace-sidebar";
 import { WorkspaceHeader } from "@/components/layouts/workspace-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { authApi } from "@/lib/api/services/auth";
 import { useTicketStore } from "@/store/ticket-store";
+import {
+  WorkspaceSessionProvider,
+  useWorkspaceSession,
+} from "@/components/providers/workspace-session-provider";
 
-export function WorkspaceLayout({ children }: { children: ReactNode }) {
+function WorkspaceShell({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [checkingSession, setCheckingSession] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
+  const { session, isLoading } = useWorkspaceSession();
   const refreshTicketCounts = useTicketStore((state) => state.refreshTicketCounts);
+  const authenticated = Boolean(session?.user?.id && session.session);
 
   useEffect(() => {
-    let active = true;
+    if (!isLoading && !authenticated) router.replace("/login");
+  }, [authenticated, isLoading, router]);
 
-    authApi.session()
-      .then((currentSession) => {
-        if (!currentSession?.user?.id || !currentSession.session) {
-          throw new Error("The session response is invalid.");
-        }
-        if (active) {
-          setAuthenticated(true);
-          void refreshTicketCounts();
-        }
-      })
-      .catch(() => {
-        if (active) router.replace("/login");
-      })
-      .finally(() => {
-        if (active) setCheckingSession(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [router, refreshTicketCounts]);
+  useEffect(() => {
+    if (authenticated) void refreshTicketCounts();
+  }, [authenticated, refreshTicketCounts]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -48,10 +34,14 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
     return () => window.clearInterval(interval);
   }, [authenticated, refreshTicketCounts]);
 
-  if (checkingSession || !authenticated) {
+  if (isLoading || !authenticated) {
     return (
       <main className="grid min-h-screen place-items-center bg-background">
-        <div className="size-7 animate-spin rounded-full border-2 border-primary border-t-transparent" role="status" aria-label="Checking session" />
+        <div
+          className="size-7 animate-spin rounded-full border-2 border-primary border-t-transparent"
+          role="status"
+          aria-label="Checking session"
+        />
       </main>
     );
   }
@@ -68,5 +58,13 @@ export function WorkspaceLayout({ children }: { children: ReactNode }) {
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>
+  );
+}
+
+export function WorkspaceLayout({ children }: { children: ReactNode }) {
+  return (
+    <WorkspaceSessionProvider>
+      <WorkspaceShell>{children}</WorkspaceShell>
+    </WorkspaceSessionProvider>
   );
 }

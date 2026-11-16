@@ -15,32 +15,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useEffect, useState } from "react";
-import { authApi, CurrentSessionResult } from "@/lib/api/services/auth";
+import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
 import { getInitials } from "./workspace-sidebar";
 import Link from "next/link";
 
 export function WorkspaceHeader() {
   const { handleLogout, isLoggingOut } = useLogout();
 
-  const [session, setSession] = useState<CurrentSessionResult | null>(null);
-
-  useEffect(() => {
-    let active = true;
-
-    authApi
-      .session()
-      .then((result) => {
-        if (active) setSession(result);
-      })
-      .catch(() => {
-        if (active) setSession(null);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { session } = useWorkspaceSession();
 
   const userName =
     session?.user?.full_name || session?.user?.email || "Account";

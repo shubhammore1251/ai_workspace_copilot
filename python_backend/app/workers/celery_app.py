@@ -1,6 +1,9 @@
 from celery import Celery
 
+from app.core.logging_config import configure_logging
 from app.core.config import settings
+
+configure_logging()
 
 # Register structured task lifecycle signal handlers before workers start.
 from app.workers import celery_logging as _celery_logging  # noqa: F401
@@ -23,6 +26,7 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    worker_hijack_root_logger=False,
     task_soft_time_limit=900,
     task_time_limit=960,
     result_expires=3600,

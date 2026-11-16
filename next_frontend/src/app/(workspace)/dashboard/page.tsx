@@ -25,7 +25,7 @@ import {
 } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { authApi } from "@/lib/api/services/auth";
+import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
 import {
   dashboardApi,
   type DashboardActivity,
@@ -175,7 +175,11 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [tickets, setTickets] = useState<DashboardTicket[]>([]);
   const [activity, setActivity] = useState<DashboardActivity[]>([]);
-  const [name, setName] = useState("there");
+  const { session } = useWorkspaceSession();
+  const name =
+    session?.user?.full_name?.trim() ||
+    session?.user?.email?.split("@")[0] ||
+    "there";
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -187,10 +191,8 @@ export default function DashboardPage() {
       dashboardApi.summary(),
       dashboardApi.recentTickets(),
       dashboardApi.aiActivity(),
-      authApi.session(),
     ]);
-    const [summaryResult, ticketsResult, activityResult, sessionResult] =
-      results;
+    const [summaryResult, ticketsResult, activityResult] = results;
     if (summaryResult.status === "fulfilled") setSummary(summaryResult.value);
     else setError("Dashboard analytics could not be loaded.");
     if (ticketsResult.status === "fulfilled") {
@@ -217,13 +219,7 @@ export default function DashboardPage() {
           : [];
       setActivity(activityItems as DashboardActivity[]);
     }
-    if (sessionResult.status === "fulfilled") {
-      setName(
-        sessionResult.value.user.full_name?.trim() ||
-          sessionResult.value.user.email.split("@")[0] ||
-          "there",
-      );
-    }
+
     setLastUpdated(new Date());
     setLoading(false);
   }, []);

@@ -298,3 +298,19 @@ cached. Search and filtering continue to execute in PostgreSQL on cache misses.
 No speculative indexes are added by this change; inspect production query plans
 with representative data before adding filter-specific indexes.
 
+### Cache source logging
+
+Redis-backed reads emit structured application logs indicating `Cache HIT`, `Cache MISS`, or `Cache READ_FAILED`. Ticket-list, ticket-summary, and dashboard-summary handlers additionally log whether the response is being served from Redis or loaded from PostgreSQL after a cache miss. Integration action metadata logs Redis hits and Composio refreshes. Cache keys and user-specific identifiers are not included in these log messages. Redis read failures remain fail-open for synchronous cache helpers and the request continues through the normal data source.
+
+## Application logging
+
+FastAPI and Celery configure the shared application logger at startup. Application
+modules under `app.*` emit INFO and higher-severity messages to stderr using a
+consistent timestamp/level/logger format. HTTP requests are logged by the
+`app.http_timing` middleware with request ID, method, path, status code, and
+elapsed time. Redis cache helpers log hits, misses, read/write failures, and
+invalidation failures.
+
+Celery is configured not to hijack the root logger, so the same application
+logging configuration remains active in worker processes. Start the API and
+worker in separate terminals to see their respective logs.

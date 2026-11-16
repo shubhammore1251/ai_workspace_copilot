@@ -1,7 +1,5 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
 import { Bell, ShieldCheck } from "lucide-react";
 
 import { PageHeader, Panel } from "@/components/primitives";
@@ -10,12 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import {
   Select,
@@ -25,10 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-import {
-  authApi,
-  type CurrentSessionResult,
-} from "@/lib/api/services/auth";
+import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
 
 function FormField({
   label,
@@ -102,38 +92,10 @@ function Row({
 */
 
 export default function SettingsPage() {
-  const [session, setSession] =
-    useState<CurrentSessionResult | null>(null);
-
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-
-    authApi
-      .session()
-      .then((result) => {
-        if (!active) return;
-
-        setSession(result);
-        setLoadError(null);
-      })
-      .catch(() => {
-        if (!active) return;
-
-        setLoadError(
-          "Unable to load workspace details. Please refresh the page.",
-        );
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { session, error } = useWorkspaceSession();
+  const loadError = error
+    ? "Unable to load workspace details. Please refresh the page."
+    : null;
 
   return (
     <div className="w-full max-w-4xl space-y-7">
@@ -161,15 +123,7 @@ export default function SettingsPage() {
 
         <TabsContent value="profile" className="mt-0">
           <Panel title="Workspace profile">
-            {isLoading ? (
-              <div
-                className="grid gap-5 sm:grid-cols-2"
-                aria-label="Loading workspace details"
-              >
-                <div className="h-10 animate-pulse rounded-md bg-muted" />
-                <div className="h-10 animate-pulse rounded-md bg-muted" />
-              </div>
-            ) : loadError ? (
+            {loadError ? (
               <p role="alert" className="py-4 text-sm text-destructive">
                 {loadError}
               </p>
@@ -199,10 +153,7 @@ export default function SettingsPage() {
 
                   <FormField label="Timezone">
                     <Select defaultValue="Asia/Kolkata" disabled>
-                      <SelectTrigger
-                        aria-label="Timezone"
-                        className="h-10"
-                      >
+                      <SelectTrigger aria-label="Timezone" className="h-10">
                         <SelectValue />
                       </SelectTrigger>
 
@@ -224,14 +175,12 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="flex justify-end border-t pt-5">
-                  <Button disabled>
-                    Save changes
-                  </Button>
+                  <Button disabled>Save changes</Button>
                 </div>
 
                 <p className="text-xs leading-5 text-muted-foreground">
-                  Updating your workspace details and changing your
-                  timezone will be available soon.
+                  Updating your workspace details and changing your timezone
+                  will be available soon.
                 </p>
               </div>
             )}

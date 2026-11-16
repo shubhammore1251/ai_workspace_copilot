@@ -186,6 +186,10 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
         cache_key = f"awc:composio-actions:{connection.id}:{connection.connected_account_id}:{toolkit_slug}"
         cached_actions = get_json(cache_key)
         if cached_actions is not None:
+            logger.info(
+                "Integration action metadata served source=redis provider=%s",
+                connection.provider,
+            )
             enabled_names = {
                 row.action_name
                 for row in db.scalars(
@@ -215,6 +219,10 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
                 ],
             }
 
+        logger.info(
+            "Integration action metadata loading source=composio reason=cache_miss provider=%s",
+            connection.provider,
+        )
         enabled_action_names = sorted(
             row.action_name
             for row in db.scalars(

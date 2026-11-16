@@ -159,8 +159,12 @@ def list_tickets(
     cache_key = ticket_list_cache_key(user.id, cache_params)
     cached = get_ticket_list_cache(cache_key)
     if cached is not None:
+        logger.info("Ticket list served source=redis")
         return cached
 
+    logger.info(
+        "Ticket list loading source=postgresql reason=cache_miss",
+    )
     filters = [SupportTicket.user_id == user.id]
     if status_filter:
         filters.append(SupportTicket.status == status_filter)
@@ -207,8 +211,12 @@ def get_ticket_summary(db: DbSession, user: CurrentUser) -> dict:
     cache_key = ticket_summary_cache_key(user.id)
     cached = get_ticket_summary_cache(cache_key)
     if cached is not None:
+        logger.info("Ticket summary served source=redis")
         return cached
 
+    logger.info(
+        "Ticket summary loading source=postgresql reason=cache_miss",
+    )
     rows = db.execute(
         select(SupportTicket.status, func.count())
         .where(SupportTicket.user_id == user.id)

@@ -4,6 +4,10 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+from app.core.logging_config import configure_logging
+
+configure_logging()
+
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 from slowapi import _rate_limit_exceeded_handler
