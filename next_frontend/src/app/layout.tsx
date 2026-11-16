@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 
 import "./globals.css";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { Toaster } from "@/components/ui/sonner";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -20,12 +21,10 @@ export const metadata: Metadata = {
     "Explore AI Workspace Copilot — a workspace for company knowledge, file analysis, engineering intelligence and AI-assisted research.",
   openGraph: {
     title: "AI Workspace Copilot",
-    description:
-      "Your company's knowledge. One intelligent workspace.",
+    description: "Your company's knowledge. One intelligent workspace.",
     type: "website",
   },
 };
-
 
 export default function RootLayout({
   children,
@@ -37,7 +36,10 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} min-h-screen font-sans antialiased`}
       >
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          {children}
+          <Toaster position="top-right" richColors closeButton />
+        </ThemeProvider>
       </body>
     </html>
   );

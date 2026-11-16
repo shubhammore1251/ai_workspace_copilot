@@ -63,55 +63,61 @@ const statusMeta: Record<
     label: "Completed",
     icon: CheckCircle2,
     iconClass: "text-emerald-600",
-    badgeClass: "bg-emerald-100 text-emerald-700",
+    badgeClass:
+      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   },
   executed: {
     label: "Executed",
     icon: CheckCircle2,
     iconClass: "text-emerald-600",
-    badgeClass: "bg-emerald-100 text-emerald-700",
+    badgeClass:
+      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   },
   failed: {
     label: "Failed",
     icon: XCircle,
     iconClass: "text-red-600",
-    badgeClass: "bg-red-100 text-red-700",
+    badgeClass:
+      "border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-400",
   },
   skipped: {
     label: "Skipped",
     icon: CircleSlash,
     iconClass: "text-slate-500",
-    badgeClass: "bg-slate-100 text-slate-600",
+    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
   },
   denied: {
     label: "Denied",
     icon: CircleSlash,
     iconClass: "text-slate-500",
-    badgeClass: "bg-slate-100 text-slate-600",
+    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
   },
   awaiting_review: {
     label: "Awaiting approval",
     icon: Clock3,
     iconClass: "text-amber-600",
-    badgeClass: "bg-amber-100 text-amber-700",
+    badgeClass:
+      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400",
   },
   pending: {
     label: "Pending",
     icon: CircleDashed,
     iconClass: "text-slate-500",
-    badgeClass: "bg-slate-100 text-slate-600",
+    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
   },
   queued: {
     label: "Queued",
     icon: Clock3,
     iconClass: "text-blue-600",
-    badgeClass: "bg-blue-100 text-blue-700",
+    badgeClass:
+      "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400",
   },
   running: {
     label: "Running",
     icon: Clock3,
     iconClass: "text-blue-600",
-    badgeClass: "bg-blue-100 text-blue-700",
+    badgeClass:
+      "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400",
   },
 };
 
@@ -121,7 +127,7 @@ function getStatus(status: string) {
       label: status.replaceAll("_", " "),
       icon: CircleDashed,
       iconClass: "text-slate-500",
-      badgeClass: "bg-slate-100 text-slate-600",
+      badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
     }
   );
 }
@@ -142,7 +148,7 @@ function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium capitalize",
+        "inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] leading-4 font-medium capitalize",
         className,
       )}
     >
@@ -1244,8 +1250,8 @@ export default function AutomationsPage() {
                         <Badge
                           className={
                             rule.is_enabled
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-slate-100 text-slate-600"
+                              ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                              : "border-border/70 bg-muted/60 text-muted-foreground"
                           }
                         >
                           {rule.is_enabled ? "Enabled" : "Disabled"}

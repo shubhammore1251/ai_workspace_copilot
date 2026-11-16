@@ -85,12 +85,25 @@ export function SignupForm() {
           ? error.message
           : "Unable to create your account. Please try again.";
       setError("root", { message });
-      toast.error(message);
     }
   };
 
+  const focusFirstInvalidField = () => {
+    window.requestAnimationFrame(() => {
+      const firstInvalid = document.querySelector<HTMLElement>(
+        'form [aria-invalid="true"]',
+      );
+      firstInvalid?.scrollIntoView({ behavior: "smooth", block: "center" });
+      firstInvalid?.focus();
+    });
+  };
+
   return (
-    <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
+    <form
+      onSubmit={handleSubmit(onSubmit, focusFirstInvalidField)}
+      noValidate
+      className="space-y-4"
+    >
       <div className="space-y-2">
         <Label htmlFor="name">Full name</Label>
         <Input

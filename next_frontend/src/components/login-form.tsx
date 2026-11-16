@@ -54,12 +54,25 @@ export function LoginForm() {
           ? error.message
           : "Unable to sign in. Please try again.";
       setError("root", { message });
-      toast.error(message);
     }
   };
 
+  const focusFirstInvalidField = () => {
+    window.requestAnimationFrame(() => {
+      const firstInvalid = document.querySelector<HTMLElement>(
+        'form [aria-invalid="true"]',
+      );
+      firstInvalid?.scrollIntoView({ behavior: "smooth", block: "center" });
+      firstInvalid?.focus();
+    });
+  };
+
   return (
-    <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
+    <form
+      onSubmit={handleSubmit(onSubmit, focusFirstInvalidField)}
+      noValidate
+      className="space-y-5"
+    >
       <div className="space-y-2">
         <Label htmlFor="email">Email address</Label>
         <Input
