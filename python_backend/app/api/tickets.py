@@ -18,11 +18,8 @@ from app.models.ticket_intelligence import (
     TicketConversationMessage,
 )
 from app.schemas.tickets import TicketCreate, TicketResponse, TicketListResponse
-from app.services.ticket_ingestion import (
-    classify_ticket,
-    detect_duplicate,
-    customer_history,
-)
+from app.services.ticket_ingestion import detect_duplicate, customer_history
+from app.services.ticket_contract import normalize_ticket_fields
 from app.services.resolution_service import build_resolution_context
 from app.services.hubspot_ticket_sync_service import sync_hubspot_tickets
 from app.workers.tasks import resolve_support_ticket, process_ticket_chat_execution
@@ -80,30 +77,29 @@ answers.
     dependencies=[Depends(require_csrf)],
 )
 def create_ticket(payload: TicketCreate, db: DbSession, user: CurrentUser):
-    duplicate = detect_duplicate(
-        db,
-        user.id,
-        str(payload.customer_email) if payload.customer_email else None,
-        payload.subject,
-        payload.body,
+    normalized = normalize_ticket_fields(
+        subject=payload.subject,
+        body=payload.body,
+        category=payload.category,
+        priority=payload.priority,
     )
-    triage = classify_ticket(payload.subject, payload.body)
+    customer_email = str(payload.customer_email) if payload.customer_email else None
+    duplicate = detect_duplicate(
+        db, user.id, customer_email, normalized["subject"], normalized["body"]
+    )
+    triage = normalized["triage"]
     ticket = SupportTicket(
         user_id=user.id,
-        customer_email=str(payload.customer_email) if payload.customer_email else None,
-        subject=payload.subject.strip(),
-        body=payload.body.strip(),
+        customer_email=customer_email,
+        subject=normalized["subject"],
+        body=normalized["body"],
         source=payload.source,
         status="possible_duplicate" if duplicate else "triaged",
-        category=(payload.category.strip() if payload.category else triage["category"]),
-        priority=(payload.priority or triage["priority"]),
+        category=normalized["category"],
+        priority=normalized["priority"],
         triage={
             **triage,
-            "customer_history": customer_history(
-                db,
-                user.id,
-                str(payload.customer_email) if payload.customer_email else None,
-            ),
+            "customer_history": customer_history(db, user.id, customer_email),
             "duplicate_confidence": "high" if duplicate else None,
         },
     )
@@ -756,7 +752,8 @@ def chat_with_ticket(
 
     if bool(selected_connection_id) != bool(selected_action_name):
         raise HTTPException(
-            status_code=422, detail="A connected tool and action must be selected together."
+            status_code=422,
+            detail="A connected tool and action must be selected together.",
         )
 
     email_composition = None
@@ -1014,11 +1011,17 @@ def retry_ticket_chat_tool_execution(
     if original.status not in {"completed", "failed"}:
         raise HTTPException(status_code=409, detail="This operation is still running.")
     if not original.selected_connection_id or not original.selected_action_name:
-        raise HTTPException(status_code=409, detail="This execution has no selected tool operation.")
+        raise HTTPException(
+            status_code=409, detail="This execution has no selected tool operation."
+        )
     if original.revision_pending_action_id is not None:
-        raise HTTPException(status_code=409, detail="Approval revisions cannot be retried this way.")
+        raise HTTPException(
+            status_code=409, detail="Approval revisions cannot be retried this way."
+        )
     if not original.error_message:
-        raise HTTPException(status_code=409, detail="This operation did not fail and cannot be retried.")
+        raise HTTPException(
+            status_code=409, detail="This operation did not fail and cannot be retried."
+        )
 
     conversation = db.scalar(
         select(TicketConversation).where(
@@ -1029,24 +1032,33 @@ def retry_ticket_chat_tool_execution(
     )
     user_message = db.get(TicketConversationMessage, original.user_message_id)
     if conversation is None or user_message is None or user_message.role != "user":
-        raise HTTPException(status_code=409, detail="The original chat request is unavailable.")
+        raise HTTPException(
+            status_code=409, detail="The original chat request is unavailable."
+        )
 
     # Remove only the failed assistant response(s) belonging to this user turn.
     # Keep the original user message and all later conversation turns intact.
     ordered_messages = db.scalars(
         select(TicketConversationMessage)
         .where(TicketConversationMessage.conversation_id == conversation.id)
-        .order_by(TicketConversationMessage.created_at.asc(), TicketConversationMessage.id.asc())
+        .order_by(
+            TicketConversationMessage.created_at.asc(),
+            TicketConversationMessage.id.asc(),
+        )
     ).all()
     try:
-        origin_index = next(i for i, item in enumerate(ordered_messages) if item.id == user_message.id)
+        origin_index = next(
+            i for i, item in enumerate(ordered_messages) if item.id == user_message.id
+        )
     except StopIteration:
-        raise HTTPException(status_code=409, detail="The original chat request is unavailable.")
+        raise HTTPException(
+            status_code=409, detail="The original chat request is unavailable."
+        )
     # Remove only the failed assistant response associated with this execution.
     # Later user turns and their assistant responses must remain untouched; a
     # retry can be initiated from an older failed bubble without duplicating its
     # original user message.
-    later_messages = ordered_messages[origin_index + 1:]
+    later_messages = ordered_messages[origin_index + 1 :]
     failure_markers = (
         "the selected tool operation failed",
         "the connected service operation failed",
@@ -1058,7 +1070,9 @@ def retry_ticket_chat_tool_execution(
             for item in later_messages
             if item.role == "assistant"
             and item.created_at >= original.created_at
-            and any(marker in (item.content or "").lower() for marker in failure_markers)
+            and any(
+                marker in (item.content or "").lower() for marker in failure_markers
+            )
         ),
         None,
     )
@@ -1090,11 +1104,17 @@ def retry_ticket_chat_tool_execution(
     db.refresh(retry_execution)
 
     try:
-        task_result = process_ticket_chat_execution.apply_async(args=[str(retry_execution.id)])
+        task_result = process_ticket_chat_execution.apply_async(
+            args=[str(retry_execution.id)]
+        )
     except Exception as exc:
-        logger.exception("Could not enqueue retry for ticket chat execution %s", retry_execution.id)
+        logger.exception(
+            "Could not enqueue retry for ticket chat execution %s", retry_execution.id
+        )
         retry_execution.status = "failed"
-        retry_execution.error_message = "The selected tool operation could not be retried. Please try again."
+        retry_execution.error_message = (
+            "The selected tool operation could not be retried. Please try again."
+        )
         retry_execution.completed_at = datetime.now(timezone.utc)
         db.commit()
         raise HTTPException(

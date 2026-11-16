@@ -42,7 +42,7 @@ class WebhookTicketPayload(BaseModel):
     customer_email: str | None = Field(default=None, max_length=320)
     subject: str = Field(min_length=3, max_length=300)
     body: str = Field(min_length=5, max_length=20000)
-    source: str = Field(default="webhook", max_length=30)
+    source: str = Field(default="webhook", pattern="^(webhook|api|dataset)$", max_length=30)
     category: str | None = Field(default=None, min_length=1, max_length=50)
     priority: str | None = Field(default=None, pattern="^(normal|high|urgent)$")
     callback_url: str | None = Field(default=None, min_length=10, max_length=2048)

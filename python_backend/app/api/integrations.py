@@ -129,7 +129,7 @@ async def receive_ticket_webhook(request: Request, db: DbSession):
     outcome, ticket, reason = persist_external_ticket(
         db,
         user_id=credential.user_id,
-        source="webhook",
+        source=payload.source,
         external_id=payload.external_ticket_id,
         customer_email=payload.customer_email,
         subject=payload.subject,

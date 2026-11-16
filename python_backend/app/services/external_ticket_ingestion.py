@@ -16,6 +16,7 @@ from app.services.ticket_ingestion import (
 )
 from app.services.resolution_service import build_resolution_context
 from app.services.email_classification_service import classify_support_email
+from app.services.ticket_contract import normalize_ticket_fields
 
 JUNK_SUBJECTS = {
     "test",
@@ -221,22 +222,19 @@ def persist_external_ticket(
                 None,
                 f"{classification.classification}: {classification.reason}",
             )
-    duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
-    triage = classify_ticket(subject, body)
-    # Trusted webhook/API metadata takes precedence over heuristic classification.
-    # Normalize priority to the canonical values used by ticket filters and rules.
-    resolved_category = (
-        category.strip()[:50] if category and category.strip() else triage["category"]
+    normalized = normalize_ticket_fields(
+        subject=subject, body=body, category=category, priority=priority
     )
-    resolved_priority = priority.strip().lower() if priority else triage["priority"]
-    if resolved_priority not in {"normal", "high", "urgent"}:
-        resolved_priority = triage["priority"]
+    subject = normalized["subject"]
+    body = normalized["body"]
+    triage = normalized["triage"]
+    duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
     history = customer_history(db, user_id, customer_email)
     ticket = SupportTicket(
         user_id=user_id,
         customer_email=customer_email,
-        subject=subject.strip(),
-        body=body.strip(),
+        subject=subject,
+        body=body,
         source=source,
         source_metadata=(
             dict(email_delivery_metadata)
@@ -250,18 +248,18 @@ def persist_external_ticket(
                 if source == "hubspot"
                 else (
                     {
-                        "provider": "webhook" if source == "webhook" else "api",
+                        "provider": source,
                         "external_ticket_id": external_ticket_id or external_id,
                         "callback_url": callback_url,
                     }
-                    if source in {"webhook", "api"}
+                    if source in {"webhook", "api", "dataset"}
                     else None
                 )
             )
         ),
         status="possible_duplicate" if duplicate else "triaged",
-        category=resolved_category,
-        priority=resolved_priority,
+        category=normalized["category"],
+        priority=normalized["priority"],
         triage={
             **triage,
             "customer_history": history,

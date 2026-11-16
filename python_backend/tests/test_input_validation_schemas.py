@@ -96,3 +96,21 @@ def test_registration_accepts_legitimate_punctuation_and_unicode():
     )
     assert payload.full_name == "Shubham O'Neil-Sharma"
     assert payload.workspace_name == "R&D (India) – Workspace"
+
+def test_webhook_ticket_source_accepts_dataset_and_rejects_arbitrary_values():
+    from pydantic import ValidationError
+    from app.schemas.integrations import WebhookTicketPayload
+
+    base = {
+        "external_ticket_id": "dataset-ticket-1",
+        "subject": "Payment issue",
+        "body": "My payment failed and I need help.",
+    }
+    assert WebhookTicketPayload(**base, source="dataset").source == "dataset"
+    assert WebhookTicketPayload(**base, source="api").source == "api"
+    try:
+        WebhookTicketPayload(**base, source="admin_override")
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("Unsupported integration source should be rejected")
