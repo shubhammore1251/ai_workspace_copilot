@@ -50,7 +50,7 @@ class AutomationRule(Base):
         JSONB, nullable=False, default=dict, server_default="{}"
     )
     execution_mode: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="auto", server_default="auto"
+        String(20), nullable=False, default="approval", server_default="approval"
     )
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"

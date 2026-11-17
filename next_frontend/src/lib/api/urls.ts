@@ -90,6 +90,10 @@ export const API_URLS = {
     rules: "/automations/rules",
     rule: (ruleId: string) => `/automations/rules/${id(ruleId)}`,
     executions: "/automations/executions",
+    approveExecution: (executionId: string) =>
+      `/automations/executions/${id(executionId)}/approve`,
+    denyExecution: (executionId: string) =>
+      `/automations/executions/${id(executionId)}/deny`,
     runs: "/automations/runs",
     run: (runId: string) => `/automations/runs/${id(runId)}`,
   },

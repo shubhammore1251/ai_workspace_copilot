@@ -52,9 +52,9 @@ def test_update_schema_allows_omitting_conditions():
     assert payload.model_dump(exclude_unset=True) == {"is_enabled": False}
 
 
-def test_create_schema_defaults_to_automatic_execution():
+def test_create_schema_defaults_to_approval_required_execution():
     payload = AutomationRuleCreate(**valid_payload())
-    assert payload.execution_mode == "auto"
+    assert payload.execution_mode == "approval"
 
 
 def test_create_schema_accepts_auto_mode():
@@ -91,3 +91,27 @@ def test_update_schema_trims_rule_name():
 def test_update_schema_rejects_blank_or_too_short_rule_name(name):
     with pytest.raises(ValidationError):
         AutomationRuleUpdate(name=name)
+
+
+def test_rule_payload_returns_persisted_execution_mode():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.api.automations import _rule_payload
+
+    now = datetime.now(timezone.utc)
+    rule = SimpleNamespace(
+        id="rule-id",
+        name="Notify payments",
+        description=None,
+        trigger_event="ticket_created",
+        connection_id="connection-id",
+        provider="slack",
+        tool_name="SLACK_CHAT_POST_MESSAGE",
+        arguments_template={"channel": "C123", "text": "Ticket created"},
+        conditions={"logic": "all", "rules": []},
+        execution_mode="approval",
+        is_enabled=True,
+        created_at=now,
+        updated_at=now,
+    )
+    assert _rule_payload(rule)["execution_mode"] == "approval"

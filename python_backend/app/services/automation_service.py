@@ -116,8 +116,8 @@ def _render(value: Any, ticket: SupportTicket) -> Any:
 def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int:
     """Persist matching automation runs, then enqueue each run for Celery execution.
 
-    Automation runs are independent of chat PendingAction approvals. A matching
-    rule is an explicit instruction to perform its configured action.
+    Approval-mode rules are persisted as pending_approval and never dispatched
+    to Celery until an authenticated user explicitly approves the execution.
     """
     if event not in SUPPORTED_EVENTS:
         return 0
@@ -240,6 +240,7 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
 
         try:
             arguments = _render(copy.deepcopy(rule.arguments_template), ticket)
+            approval_required = (rule.execution_mode or "approval") == "approval"
             execution = AutomationExecution(
                 user_id=ticket.user_id,
                 rule_id=rule.id,
@@ -248,13 +249,25 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
                 connection_id=connection.id,
                 action_type=rule.tool_name,
                 action_input=arguments,
-                status="queued",
-                detail="Matching rule queued for automatic execution.",
+                status="pending_approval" if approval_required else "queued",
+                detail=(
+                    "Waiting for human approval before executing this integration action."
+                    if approval_required
+                    else "Matching rule queued for automatic execution."
+                ),
             )
             db.add(execution)
             db.flush()
-            queued_ids.append(execution.id)
+            if not approval_required:
+                queued_ids.append(execution.id)
             created += 1
+            logger.info(
+                "Automation execution prepared: rule_id=%s execution_id=%s mode=%s status=%s",
+                rule.id,
+                execution.id,
+                rule.execution_mode or "approval",
+                execution.status,
+            )
         except Exception as exc:
             db.add(
                 AutomationExecution(

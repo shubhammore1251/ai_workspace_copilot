@@ -320,9 +320,4 @@ def persist_external_ticket(
     from app.services.ticket_workflow_service import start_ticket_workflow
 
     start_ticket_workflow(db, ticket)
-    from app.services.automation_service import dispatch_ticket_event_safely
-
-    dispatch_ticket_event_safely(db, ticket, "ticket_created")
-    if str(ticket.priority).lower() == "urgent":
-        dispatch_ticket_event_safely(db, ticket, "ticket_urgent")
     return "created", ticket, None

@@ -73,6 +73,8 @@ export interface AutomationAction {
   input_schema: Record<string, unknown> | null;
 }
 
+export type AutomationExecutionMode = "approval" | "automatic";
+
 export interface AutomationRule {
   id: string;
   name: string;
@@ -84,6 +86,7 @@ export interface AutomationRule {
   arguments_template: Record<string, unknown>;
   conditions: AutomationConditions;
   is_enabled: boolean;
+  execution_mode: AutomationExecutionMode;
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +100,7 @@ export interface AutomationExecution {
   trigger_event: AutomationEvent;
   pending_action_id: string | null;
   status: string;
+  execution_mode?: AutomationExecutionMode;
   detail: string | null;
   created_at: string;
 }
@@ -207,9 +211,14 @@ export const automationRulesApi = {
               {
                 name: item.name,
                 user_action_id:
-                  typeof item.user_action_id === "string" ? item.user_action_id : undefined,
+                  typeof item.user_action_id === "string"
+                    ? item.user_action_id
+                    : undefined,
                 ticket_assistant: item.ticket_assistant === true,
-                access: item.access === "read" || item.access === "write" ? item.access : undefined,
+                access:
+                  item.access === "read" || item.access === "write"
+                    ? item.access
+                    : undefined,
                 requires_approval: item.requires_approval === true,
                 label: typeof item.label === "string" ? item.label : undefined,
                 description:
@@ -262,6 +271,16 @@ export const automationRulesApi = {
 
   remove: (ruleId: string) =>
     apiDelete<void>(API_URLS.automations.rule(ruleId)),
+
+  approveExecution: (executionId: string) =>
+    apiPost<AutomationExecution>(
+      API_URLS.automations.approveExecution(executionId),
+    ),
+
+  denyExecution: (executionId: string) =>
+    apiPost<AutomationExecution>(
+      API_URLS.automations.denyExecution(executionId),
+    ),
 
   executions: async () => {
     const response = await apiGet<unknown>(API_URLS.automations.executions);

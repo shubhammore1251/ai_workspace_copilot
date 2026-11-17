@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -56,7 +56,7 @@ class AutomationRuleCreate(BaseModel):
     conditions: dict[str, Any] = Field(
         default_factory=lambda: {"logic": "all", "rules": []}
     )
-    execution_mode: str = Field(default="auto", pattern="^(approval|auto)$")
+    execution_mode: str = Field(default="approval", pattern="^(approval|auto)$")
     is_enabled: bool = True
 
     @field_validator("name")
@@ -104,7 +104,7 @@ def _rule_payload(rule: AutomationRule) -> dict:
         "tool_name": rule.tool_name,
         "arguments_template": rule.arguments_template,
         "conditions": rule.conditions or {"logic": "all", "rules": []},
-        "execution_mode": "auto",
+        "execution_mode": rule.execution_mode or "approval",
         "is_enabled": rule.is_enabled,
         "created_at": rule.created_at,
         "updated_at": rule.updated_at,
@@ -543,6 +543,10 @@ def list_executions(
                 if ex.pending_action_id
                 else None,
                 "status": ex.status,
+                "execution_mode": rule.execution_mode,
+                "action_type": ex.action_type,
+                "action_input": ex.action_input,
+                "error": ex.error,
                 "detail": ex.detail,
                 "created_at": ex.created_at,
             }
@@ -552,6 +556,80 @@ def list_executions(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.post("/executions/{execution_id}/approve", dependencies=[Depends(require_csrf)])
+def approve_automation_execution(
+    execution_id: uuid.UUID, db: DbSession, user: CurrentUser
+):
+    """Approve one pending automation execution and enqueue its external write."""
+    execution = db.scalar(
+        select(AutomationExecution)
+        .where(
+            AutomationExecution.id == execution_id,
+            AutomationExecution.user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if execution is None:
+        raise HTTPException(404, "Automation execution not found")
+    if execution.status != "pending_approval":
+        raise HTTPException(409, "Only pending automation executions can be approved")
+    rule = db.scalar(
+        select(AutomationRule).where(
+            AutomationRule.id == execution.rule_id,
+            AutomationRule.user_id == user.id,
+        )
+    )
+    if rule is None or rule.execution_mode != "approval":
+        raise HTTPException(409, "The automation rule is no longer approval-required")
+    execution.status = "approved"
+    execution.detail = "Approved by workspace user; waiting for worker execution."
+    db.commit()
+    try:
+        from app.workers.tasks import execute_automation
+
+        task = execute_automation.apply_async(
+            args=[str(execution.id)], task_id=f"automation-{execution.id}"
+        )
+        execution.celery_task_id = task.id
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        failed = db.get(AutomationExecution, execution_id)
+        if failed is not None:
+            failed.status = "failed"
+            failed.error = "Approved action could not be queued: " + str(exc)[:1800]
+            failed.detail = "Approval was recorded, but execution could not be queued."
+            failed.completed_at = datetime.now(timezone.utc)
+            db.commit()
+        logger.exception("Could not enqueue approved automation execution %s", execution_id)
+        raise HTTPException(503, "Approval recorded but the automation worker could not be queued") from exc
+    return {"id": str(execution.id), "status": execution.status, "detail": execution.detail}
+
+
+@router.post("/executions/{execution_id}/deny", dependencies=[Depends(require_csrf)])
+def deny_automation_execution(
+    execution_id: uuid.UUID, db: DbSession, user: CurrentUser
+):
+    """Reject a pending automation execution without performing its action."""
+    execution = db.scalar(
+        select(AutomationExecution)
+        .where(
+            AutomationExecution.id == execution_id,
+            AutomationExecution.user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if execution is None:
+        raise HTTPException(404, "Automation execution not found")
+    if execution.status != "pending_approval":
+        raise HTTPException(409, "Only pending automation executions can be denied")
+    execution.status = "denied"
+    execution.detail = "Rejected by workspace user. No external action was performed."
+    execution.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"id": str(execution.id), "status": execution.status, "detail": execution.detail}
 
 
 @router.get("/runs")

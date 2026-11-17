@@ -47,7 +47,7 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
         )
         if execution is None:
             return {"status": "missing", "execution_id": execution_id}
-        if execution.status in {"succeeded", "failed", "skipped"}:
+        if execution.status in {"succeeded", "failed", "skipped", "denied"}:
             return {"status": execution.status, "execution_id": execution_id}
 
         rule = db.scalar(
@@ -56,6 +56,25 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
                 AutomationRule.user_id == execution.user_id,
             )
         )
+        if rule is None:
+            execution.status = "failed"
+            execution.error = "Automation rule no longer exists."
+            execution.detail = "Execution stopped before the external action."
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "failed", "execution_id": execution_id}
+
+        expected_status = "approved" if rule.execution_mode == "approval" else "queued"
+        if execution.status != expected_status:
+            logger.warning(
+                "Automation execution blocked: execution_id=%s rule_mode=%s status=%s expected_status=%s",
+                execution_id,
+                rule.execution_mode,
+                execution.status,
+                expected_status,
+            )
+            return {"status": execution.status, "execution_id": execution_id}
+
         connection = db.scalar(
             select(ConnectorConnection).where(
                 ConnectorConnection.id == execution.connection_id,
@@ -305,6 +324,22 @@ def resolve_support_ticket(
                         )
                         workflow_run.completed_at = datetime.now(timezone.utc)
                     db.commit()
+            # Ticket-created/urgent automations run only after resolution processing
+            # has generated and persisted its outcome. The dispatcher is idempotent.
+            try:
+                from app.services.automation_service import dispatch_ticket_event_safely
+
+                final_ticket = db.get(SupportTicket, ticket_uuid)
+                if final_ticket is not None:
+                    dispatch_ticket_event_safely(db, final_ticket, "ticket_created")
+                    if str(final_ticket.priority).lower() == "urgent":
+                        dispatch_ticket_event_safely(db, final_ticket, "ticket_urgent")
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Ticket automations could not be dispatched after resolution: ticket_id=%s",
+                    ticket_id,
+                )
             # Persist durable ticket intelligence after the final workflow state is known.
             try:
                 from app.services.ticket_intelligence_service import (

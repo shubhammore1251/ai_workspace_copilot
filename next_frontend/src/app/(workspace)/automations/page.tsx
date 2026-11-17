@@ -37,6 +37,7 @@ import {
   type AutomationConditionRule,
   type AutomationChannel,
   type AutomationAction,
+  type AutomationExecutionMode,
   type WorkflowRun,
   type WorkflowStage,
 } from "@/lib/api/services/automations";
@@ -91,6 +92,13 @@ const statusMeta: Record<
     icon: CircleSlash,
     iconClass: "text-slate-500",
     badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
+  },
+  pending_approval: {
+    label: "Awaiting approval",
+    icon: Clock3,
+    iconClass: "text-amber-600",
+    badgeClass:
+      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400",
   },
   awaiting_review: {
     label: "Awaiting approval",
@@ -311,6 +319,10 @@ export default function AutomationsPage() {
 
   const [showRuleForm, setShowRuleForm] = useState(false);
   const [ruleName, setRuleName] = useState("");
+  const [executionMode, setExecutionMode] =
+    useState<AutomationExecutionMode>("approval");
+  const [decisionBusyId, setDecisionBusyId] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [triggerEvent, setTriggerEvent] =
     useState<AutomationEvent>("ticket_created");
   const [connectionId, setConnectionId] = useState("");
@@ -544,8 +556,10 @@ export default function AutomationsPage() {
         arguments_template: argumentValues,
         conditions,
         is_enabled: true,
+        execution_mode: executionMode,
       });
       setRuleName("");
+      setExecutionMode("approval");
       setToolName("");
       setArgumentValues({});
       setConditions({ logic: "all", rules: [] });
@@ -597,12 +611,32 @@ export default function AutomationsPage() {
     }
   };
 
+  const decideExecution = async (
+    execution: AutomationExecution,
+    decision: "approve" | "deny",
+  ) => {
+    setDecisionBusyId(execution.id);
+    setDecisionError(null);
+    try {
+      if (decision === "approve")
+        await automationRulesApi.approveExecution(execution.id);
+      else await automationRulesApi.denyExecution(execution.id);
+      await loadManagementData();
+    } catch (error) {
+      setDecisionError(
+        error instanceof Error
+          ? error.message
+          : `Unable to ${decision} automation execution.`,
+      );
+    } finally {
+      setDecisionBusyId(null);
+    }
+  };
+
   const enabledRules = rules.filter((rule) => rule.is_enabled).length;
   const pendingApprovals = executions.filter(
     (item) =>
-      item.status === "pending" ||
-      item.status === "awaiting_review" ||
-      Boolean(item.pending_action_id),
+      item.status === "pending_approval" || item.status === "awaiting_review",
   ).length;
 
   return (
@@ -761,6 +795,28 @@ export default function AutomationsPage() {
                         A ticket is resolved
                       </option>
                     </select>
+                  </label>
+                  <label className="space-y-1.5 text-sm font-medium">
+                    Execution mode
+                    <select
+                      value={executionMode}
+                      onChange={(event) =>
+                        setExecutionMode(
+                          event.target.value as AutomationExecutionMode,
+                        )
+                      }
+                      className="h-10 w-full rounded-md border bg-background px-3 font-normal"
+                    >
+                      <option value="approval">
+                        Require approval (recommended)
+                      </option>
+                      <option value="automatic">Run automatically</option>
+                    </select>
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      {executionMode === "approval"
+                        ? "The action waits for an explicit approval before contacting the connected service."
+                        : "The action executes automatically when the rule matches."}
+                    </span>
                   </label>
                   <label className="space-y-1.5 text-sm font-medium">
                     Connected integration
@@ -1306,59 +1362,107 @@ export default function AutomationsPage() {
                 description="When a ticket matches an enabled rule, its action will appear here."
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[650px] text-left text-sm">
-                  <thead>
-                    <tr className="border-b text-xs text-muted-foreground">
-                      <th className="px-3 py-3 font-medium">Action / rule</th>
-                      <th className="px-3 py-3 font-medium">Trigger</th>
-                      <th className="px-3 py-3 font-medium">Status</th>
-                      <th className="px-3 py-3 font-medium">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {executions.map((execution) => {
-                      const status = getStatus(execution.status);
-                      return (
-                        <tr key={execution.id}>
-                          <td className="px-3 py-3">
-                            <p className="font-medium">
-                              {execution.rule_name || "Automation"}
-                            </p>
-                            <p className="mt-0.5 max-w-[360px] truncate text-xs text-muted-foreground">
-                              {execution.ticket_subject || execution.ticket_id}
-                            </p>
-                            {execution.detail && (
-                              <p className="mt-1 max-w-[420px] text-xs text-muted-foreground">
-                                {execution.detail}
+              <>
+                {decisionError && (
+                  <p
+                    role="alert"
+                    className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+                  >
+                    {decisionError}
+                  </p>
+                )}
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-left text-sm">
+                    <thead>
+                      <tr className="border-b text-xs text-muted-foreground">
+                        <th className="px-3 py-3 font-medium">Action / rule</th>
+                        <th className="px-3 py-3 font-medium">Trigger</th>
+                        <th className="px-3 py-3 font-medium">Status</th>
+                        <th className="px-3 py-3 font-medium">Time</th>
+                        <th className="px-3 py-3 font-medium">Decision</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {executions.map((execution) => {
+                        const status = getStatus(execution.status);
+                        return (
+                          <tr key={execution.id}>
+                            <td className="px-3 py-3">
+                              <p className="font-medium">
+                                {execution.rule_name || "Automation"}
                               </p>
-                            )}
-                          </td>
-                          <td className="px-3 py-3 text-muted-foreground">
-                            {(execution.trigger_event || "").replaceAll(
-                              "_",
-                              " ",
-                            )}
-                          </td>
-                          <td className="px-3 py-3">
-                            <Badge className={status.badgeClass}>
-                              {status.label}
-                            </Badge>
-                            {execution.pending_action_id && (
-                              <p className="mt-1 text-xs text-amber-700">
-                                Approval required
+                              <p className="mt-0.5 max-w-[360px] truncate text-xs text-muted-foreground">
+                                {execution.ticket_subject ||
+                                  execution.ticket_id}
                               </p>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
-                            {dateTime(execution.created_at)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              {execution.detail && (
+                                <p className="mt-1 max-w-[420px] text-xs text-muted-foreground">
+                                  {execution.detail}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-muted-foreground">
+                              {(execution.trigger_event || "").replaceAll(
+                                "_",
+                                " ",
+                              )}
+                            </td>
+                            <td className="px-3 py-3">
+                              <Badge className={status.badgeClass}>
+                                {status.label}
+                              </Badge>
+                              {execution.pending_action_id && (
+                                <p className="mt-1 text-xs text-amber-700">
+                                  Approval required
+                                </p>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-3 text-xs text-muted-foreground">
+                              {dateTime(execution.created_at)}
+                            </td>
+                            <td className="px-3 py-3">
+                              {execution.status === "pending_approval" ? (
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    disabled={decisionBusyId === execution.id}
+                                    onClick={() =>
+                                      void decideExecution(execution, "approve")
+                                    }
+                                  >
+                                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />{" "}
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={decisionBusyId === execution.id}
+                                    onClick={() =>
+                                      void decideExecution(execution, "deny")
+                                    }
+                                  >
+                                    <XCircle className="mr-1 h-3.5 w-3.5" />{" "}
+                                    Deny
+                                  </Button>
+                                </div>
+                              ) : execution.status === "awaiting_review" &&
+                                execution.pending_action_id ? (
+                                <span className="text-xs text-muted-foreground">
+                                  Review in ticket
+                                </span>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Panel>
         </div>
