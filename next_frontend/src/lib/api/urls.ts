@@ -86,6 +86,7 @@ export const API_URLS = {
   },
   automations: {
     actions: "/automations/actions",
+    hubspotTickets: "/automations/hubspot/tickets",
     channels: "/automations/channels",
     rules: "/automations/rules",
     rule: (ruleId: string) => `/automations/rules/${id(ruleId)}`,
@@ -94,6 +95,8 @@ export const API_URLS = {
       `/automations/executions/${id(executionId)}/approve`,
     denyExecution: (executionId: string) =>
       `/automations/executions/${id(executionId)}/deny`,
+    retryExecution: (executionId: string) =>
+      `/automations/executions/${id(executionId)}/retry`,
     runs: "/automations/runs",
     run: (runId: string) => `/automations/runs/${id(runId)}`,
   },

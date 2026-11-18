@@ -105,22 +105,127 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
         execution.detail = "Executing configured integration action."
         db.commit()
 
+        previous_result = execution.result if isinstance(execution.result, dict) else {}
+        previous_attempts = previous_result.get("attempts", [])
+        if not isinstance(previous_attempts, list):
+            previous_attempts = []
+        attempts = list(previous_attempts)
+        attempt_offset = max(
+            len(attempts),
+            int(previous_result.get("attempt_count") or 0),
+        )
         try:
             validated_arguments = validate_automation_arguments(
                 connection, execution.action_type, dict(execution.action_input or {})
             )
-            output = execute_composio_tool_for_connection(
-                db,
-                connection,
-                execution.action_type,
-                validated_arguments,
-                expected_access="write",
+            # Retry only explicit provider rejections that prove the write was
+            # not accepted. Ambiguous transport failures are never retried.
+            max_attempts = 3
+            retry_markers = (
+                "ratelimited",
+                "rate_limited",
+                "rate limit",
+                "too many requests",
+                "http 429",
+                "status code 429",
+                "internal_error",
+                "service_unavailable",
+                "temporarily_unavailable",
+                "server_error",
             )
+            output = None
+            for cycle_attempt in range(1, max_attempts + 1):
+                attempt = attempt_offset + cycle_attempt
+                try:
+                    output = execute_composio_tool_for_connection(
+                        db,
+                        connection,
+                        execution.action_type,
+                        validated_arguments,
+                        expected_access="write",
+                    )
+                except Exception as provider_exc:
+                    provider_error = str(provider_exc)
+                    attempts.append(
+                        {
+                            "attempt": attempt,
+                            "successful": False,
+                            "error": provider_error[:1000],
+                        }
+                    )
+                    retryable_exception = any(
+                        marker in provider_error.casefold() for marker in retry_markers
+                    )
+                    if not retryable_exception or cycle_attempt == max_attempts:
+                        raise
+                    import time
+
+                    time.sleep(0.5 * (2 ** (attempt - 1)))
+                    continue
+                failed_result = isinstance(output, dict) and (
+                    output.get("successful") is False
+                    or output.get("success") is False
+                    or isinstance(output.get("data"), dict)
+                    and (
+                        output["data"].get("successful") is False
+                        or output["data"].get("success") is False
+                    )
+                )
+                if not failed_result:
+                    break
+                result_error = (
+                    output.get("error")
+                    or output.get("message")
+                    or (output.get("data") or {}).get("error")
+                    or (output.get("data") or {}).get("message")
+                    or "The connected provider rejected the action."
+                )
+                error_text = str(result_error)
+                attempts.append(
+                    {
+                        "attempt": attempt,
+                        "successful": False,
+                        "error": error_text[:1000],
+                    }
+                )
+                if (
+                    not any(marker in error_text.casefold() for marker in retry_markers)
+                    or cycle_attempt == max_attempts
+                ):
+                    raise RuntimeError(error_text)
+                import time
+
+                time.sleep(0.5 * (2 ** (attempt - 1)))
+            if output is None:
+                raise RuntimeError("The integration action returned no result.")
             execution = db.get(AutomationExecution, execution_uuid)
             if execution is None:
                 return {"status": "missing", "execution_id": execution_id}
             execution.status = "succeeded"
-            execution.result = json.loads(json.dumps(output, default=str))
+            decision_metadata = {
+                key: previous_result[key]
+                for key in ("decision", "decision_at", "decision_by")
+                if key in previous_result
+            }
+            execution.result = json.loads(
+                json.dumps(
+                    {
+                        **decision_metadata,
+                        "provider_result": output,
+                        "attempts": attempts
+                        + [
+                            {
+                                "attempt": attempt_offset + cycle_attempt,
+                                "successful": True,
+                            }
+                        ],
+                        "attempt_count": attempt_offset + cycle_attempt,
+                        "failure_type": None,
+                        "retryable": False,
+                    },
+                    default=str,
+                )
+            )
             execution.error = None
             execution.detail = "Integration action executed successfully."
             execution.completed_at = datetime.now(timezone.utc)
@@ -131,9 +236,62 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
             logger.exception("Automation execution %s failed", execution_id)
             failed = db.get(AutomationExecution, execution_uuid)
             if failed is not None:
+                error_text = str(exc)[:4000]
+                normalized_error = error_text.casefold()
+                retryable = any(
+                    marker in normalized_error
+                    for marker in (
+                        "ratelimited",
+                        "rate_limited",
+                        "rate limit",
+                        "too many requests",
+                        "http 429",
+                        "status code 429",
+                        "internal_error",
+                        "service_unavailable",
+                        "temporarily_unavailable",
+                        "server_error",
+                    )
+                )
+                ambiguous = any(
+                    marker in normalized_error
+                    for marker in (
+                        "timeout",
+                        "timed out",
+                        "connection reset",
+                        "connection aborted",
+                        "connection closed",
+                        "read error",
+                        "transport error",
+                    )
+                )
+                failure_type = (
+                    "transient"
+                    if retryable
+                    else "ambiguous"
+                    if ambiguous
+                    else "permanent"
+                )
+                previous = failed.result if isinstance(failed.result, dict) else {}
+                previous.update(
+                    {
+                        "attempts": attempts,
+                        "attempt_count": max(attempt_offset, len(attempts)),
+                        "retryable": retryable,
+                        "failure_type": failure_type,
+                        "retry_requires_review": ambiguous,
+                    }
+                )
+                failed.result = previous
                 failed.status = "failed"
-                failed.error = str(exc)[:4000]
-                failed.detail = "Integration action failed."
+                failed.error = error_text
+                failed.detail = (
+                    "Automatic retries exhausted. Manual retry is available."
+                    if retryable
+                    else "Delivery outcome is uncertain. Verify the action in the connected service before retrying."
+                    if ambiguous
+                    else "The action was rejected. Fix the rule or action configuration, then trigger a new execution."
+                )
                 failed.completed_at = datetime.now(timezone.utc)
                 db.commit()
             return {"status": "failed", "execution_id": execution_id}

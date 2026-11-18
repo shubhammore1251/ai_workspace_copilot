@@ -62,6 +62,15 @@ export interface AutomationChannel {
   name: string;
 }
 
+export interface HubSpotAutomationTicket {
+  id: string;
+  subject: string;
+  description: string;
+  priority: string;
+  stage: string;
+  pipeline: string;
+}
+
 export interface AutomationAction {
   name: string;
   user_action_id?: string;
@@ -73,7 +82,7 @@ export interface AutomationAction {
   input_schema: Record<string, unknown> | null;
 }
 
-export type AutomationExecutionMode = "approval" | "automatic";
+export type AutomationExecutionMode = "approval" | "auto";
 
 export interface AutomationRule {
   id: string;
@@ -101,7 +110,13 @@ export interface AutomationExecution {
   pending_action_id: string | null;
   status: string;
   execution_mode?: AutomationExecutionMode;
+  decision?: "pending" | "approved" | "denied" | "automatic" | null;
   detail: string | null;
+  error?: string | null;
+  retryable?: boolean;
+  failure_type?: "transient" | "permanent" | "ambiguous" | null;
+  attempt_count?: number;
+  result?: Record<string, unknown> | null;
   created_at: string;
 }
 
@@ -170,6 +185,22 @@ export const automationsApi = {
 };
 
 export const automationRulesApi = {
+  hubspotTickets: async (
+    connectionId: string,
+  ): Promise<HubSpotAutomationTicket[]> => {
+    const response = await apiGet<unknown>(
+      API_URLS.automations.hubspotTickets,
+      {
+        params: { connection_id: connectionId, limit: 100 },
+      },
+    );
+    return extractItems<HubSpotAutomationTicket>(response, [
+      "items",
+      "tickets",
+      "data",
+    ]);
+  },
+
   channels: async (connectionId: string): Promise<AutomationChannel[]> => {
     const response = await apiGet<unknown>(API_URLS.automations.channels, {
       params: { connection_id: connectionId },
@@ -264,6 +295,7 @@ export const automationRulesApi = {
         | "description"
         | "arguments_template"
         | "conditions"
+        | "execution_mode"
         | "is_enabled"
       >
     >,
@@ -282,6 +314,11 @@ export const automationRulesApi = {
       API_URLS.automations.denyExecution(executionId),
     ),
 
+  retryExecution: (executionId: string) =>
+    apiPost<AutomationExecution>(
+      API_URLS.automations.retryExecution(executionId),
+    ),
+
   executions: async () => {
     const response = await apiGet<unknown>(API_URLS.automations.executions);
 
@@ -292,7 +329,18 @@ export const automationRulesApi = {
     ]);
 
     return {
-      items: items.filter((item) => Boolean(item && typeof item === "object")),
+      items: items
+        .filter((item) => Boolean(item && typeof item === "object"))
+        .map((item) => {
+          const result = asRecord(item.result);
+          const attemptCount =
+            typeof item.attempt_count === "number"
+              ? item.attempt_count
+              : typeof result?.attempt_count === "number"
+                ? result.attempt_count
+                : undefined;
+          return { ...item, attempt_count: attemptCount };
+        }),
       total: extractTotal(response, items.length),
     };
   },

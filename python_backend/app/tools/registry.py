@@ -123,15 +123,12 @@ def providers_by_category(category: str) -> list[str]:
 AUTOMATION_ACTION_ALLOWLIST: dict[str, frozenset[str]] = {
     "gmail": frozenset(
         {
-            "GMAIL_FETCH_EMAILS",
             "GMAIL_SEND_EMAIL",
             "GMAIL_SEND_DRAFT",
         }
     ),
     "slack": frozenset(
         {
-            "SLACK_LIST_CONVERSATIONS",
-            "SLACK_FETCH_CONVERSATION_HISTORY",
             "SLACK_CHAT_POST_MESSAGE",
         }
     ),

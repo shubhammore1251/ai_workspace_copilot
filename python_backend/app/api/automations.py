@@ -35,6 +35,17 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def _provider_result_failed(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    if result.get("successful") is False or result.get("success") is False:
+        return True
+    nested = result.get("data")
+    return isinstance(nested, dict) and (
+        nested.get("successful") is False or nested.get("success") is False
+    )
+
+
 def _normalize_automation_rule_name(value: str) -> str:
     """Normalize a rule name and reject HTML markup at the API boundary."""
     normalized = value.strip()
@@ -143,6 +154,125 @@ def _composio_input_schema(tool: Any) -> dict[str, Any] | None:
         if isinstance(schema, dict):
             return schema
     return None
+
+
+def _validate_rule_action_arguments(
+    connection, tool_name: str, arguments: dict[str, Any]
+) -> None:
+    """Validate friendly HubSpot rule configuration against the real Composio schema."""
+    normalized_name = str(tool_name or "").strip().upper()
+    if normalized_name in {
+        "HUBSPOT_CREATE_TICKET",
+        "HUBSPOT_UPDATE_TICKET",
+        "HUBSPOT_CREATE_NOTE",
+    }:
+        from app.services.hubspot_automation_service import (
+            hubspot_rule_validation_arguments,
+        )
+
+        provider_arguments = hubspot_rule_validation_arguments(
+            normalized_name, arguments
+        )
+        validate_automation_arguments(connection, normalized_name, provider_arguments)
+        return
+    validate_automation_arguments(connection, normalized_name, arguments)
+
+
+@router.get("/hubspot/tickets")
+def list_connected_hubspot_tickets(
+    connection_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    limit: int = Query(100, ge=1, le=100),
+):
+    """Read HubSpot tickets for automation selectors without importing them locally."""
+    from app.services.composio_tool_service import execute_composio_tool_for_connection
+    from app.services.hubspot_ticket_sync_service import (
+        LIST_ACTIONS,
+        _build_list_arguments,
+        _extract_records,
+        _normalize_ticket,
+        _schema_for_action,
+    )
+
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.provider == "hubspot",
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+            ConnectorConnection.purpose == "general",
+        )
+    )
+    if connection is None:
+        raise HTTPException(404, "Connected HubSpot account not found.")
+
+    selected_action = None
+    selected_schema = None
+    for action_name in LIST_ACTIONS:
+        try:
+            schema = _schema_for_action(connection, action_name)
+        except Exception:
+            logger.info(
+                "HubSpot ticket selector action unavailable: %s",
+                action_name,
+                exc_info=True,
+            )
+            continue
+        if schema and _build_list_arguments(schema, None) is not None:
+            selected_action, selected_schema = action_name, schema
+            break
+    if not selected_action or not selected_schema:
+        raise HTTPException(
+            502, "No compatible HubSpot ticket-list action is available."
+        )
+
+    arguments = _build_list_arguments(selected_schema, None)
+    if arguments is None:
+        raise HTTPException(502, "HubSpot ticket-list arguments could not be prepared.")
+    for key in ("limit", "page_size", "per_page"):
+        if key in arguments:
+            arguments[key] = min(limit, 100)
+
+    try:
+        response = execute_composio_tool_for_connection(
+            db,
+            connection,
+            selected_action,
+            arguments,
+            expected_access="read",
+        )
+        records, _next_cursor = _extract_records(response)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Read-only HubSpot ticket selector failed.")
+        raise HTTPException(
+            502, "Unable to load tickets from the connected HubSpot account."
+        ) from exc
+
+    tickets = []
+    for record in records:
+        normalized = _normalize_ticket(record)
+        if normalized is None:
+            continue
+        properties = (
+            record.get("properties")
+            if isinstance(record.get("properties"), dict)
+            else record
+        )
+        tickets.append(
+            {
+                "id": normalized["id"],
+                "subject": normalized["subject"],
+                "description": normalized["body"],
+                "priority": normalized["priority"],
+                "stage": str(properties.get("hs_pipeline_stage") or ""),
+                "pipeline": str(properties.get("hs_pipeline") or "0"),
+            }
+        )
+    return {"items": tickets, "total": len(tickets)}
 
 
 @router.get("/actions")
@@ -420,7 +550,7 @@ def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser)
             409, "Select an active general-purpose connection owned by this workspace"
         )
     try:
-        validate_automation_arguments(
+        _validate_rule_action_arguments(
             connection, payload.tool_name, payload.arguments_template
         )
     except ValueError as exc:
@@ -470,7 +600,7 @@ def update_rule(
                 409, "The automation's connected account is no longer available."
             )
         try:
-            validate_automation_arguments(
+            _validate_rule_action_arguments(
                 connection, rule.tool_name, changes["arguments_template"]
             )
         except ValueError as exc:
@@ -542,12 +672,67 @@ def list_executions(
                 "pending_action_id": str(ex.pending_action_id)
                 if ex.pending_action_id
                 else None,
-                "status": ex.status,
+                "status": (
+                    "failed"
+                    if ex.status == "succeeded" and _provider_result_failed(ex.result)
+                    else ex.status
+                ),
                 "execution_mode": rule.execution_mode,
+                "decision": (
+                    ex.result.get("decision")
+                    if isinstance(ex.result, dict) and ex.result.get("decision")
+                    else "denied"
+                    if ex.status == "denied"
+                    else "automatic"
+                    if rule.execution_mode == "auto"
+                    else "approved"
+                    if ex.status in {"approved", "running", "succeeded", "failed"}
+                    and rule.execution_mode == "approval"
+                    else "pending"
+                    if ex.status == "pending_approval"
+                    else None
+                ),
                 "action_type": ex.action_type,
                 "action_input": ex.action_input,
-                "error": ex.error,
-                "detail": ex.detail,
+                "result": ex.result,
+                "retryable": bool(
+                    isinstance(ex.result, dict) and ex.result.get("retryable") is True
+                ),
+                "failure_type": (
+                    ex.result.get("failure_type")
+                    if isinstance(ex.result, dict)
+                    else (
+                        "permanent"
+                        if ex.status == "succeeded"
+                        and _provider_result_failed(ex.result)
+                        else None
+                    )
+                ),
+                "attempt_count": (
+                    ex.result.get("attempt_count")
+                    if isinstance(ex.result, dict)
+                    and isinstance(ex.result.get("attempt_count"), int)
+                    else 0
+                ),
+                "error": (
+                    ex.error
+                    or (
+                        str(
+                            ex.result.get("error")
+                            or ex.result.get("message")
+                            or "The provider rejected the action."
+                        )
+                        if ex.status == "succeeded"
+                        and _provider_result_failed(ex.result)
+                        and isinstance(ex.result, dict)
+                        else None
+                    )
+                ),
+                "detail": (
+                    "The provider rejected this action; it was not successfully executed."
+                    if ex.status == "succeeded" and _provider_result_failed(ex.result)
+                    else ex.detail
+                ),
                 "created_at": ex.created_at,
             }
             for ex, rule, ticket in rows
@@ -584,6 +769,17 @@ def approve_automation_execution(
     if rule is None or rule.execution_mode != "approval":
         raise HTTPException(409, "The automation rule is no longer approval-required")
     execution.status = "approved"
+    decision_metadata = (
+        dict(execution.result) if isinstance(execution.result, dict) else {}
+    )
+    decision_metadata.update(
+        {
+            "decision": "approved",
+            "decision_at": datetime.now(timezone.utc).isoformat(),
+            "decision_by": str(user.id),
+        }
+    )
+    execution.result = decision_metadata
     execution.detail = "Approved by workspace user; waiting for worker execution."
     db.commit()
     try:
@@ -603,9 +799,17 @@ def approve_automation_execution(
             failed.detail = "Approval was recorded, but execution could not be queued."
             failed.completed_at = datetime.now(timezone.utc)
             db.commit()
-        logger.exception("Could not enqueue approved automation execution %s", execution_id)
-        raise HTTPException(503, "Approval recorded but the automation worker could not be queued") from exc
-    return {"id": str(execution.id), "status": execution.status, "detail": execution.detail}
+        logger.exception(
+            "Could not enqueue approved automation execution %s", execution_id
+        )
+        raise HTTPException(
+            503, "Approval recorded but the automation worker could not be queued"
+        ) from exc
+    return {
+        "id": str(execution.id),
+        "status": execution.status,
+        "detail": execution.detail,
+    }
 
 
 @router.post("/executions/{execution_id}/deny", dependencies=[Depends(require_csrf)])
@@ -626,10 +830,113 @@ def deny_automation_execution(
     if execution.status != "pending_approval":
         raise HTTPException(409, "Only pending automation executions can be denied")
     execution.status = "denied"
+    decision_metadata = (
+        dict(execution.result) if isinstance(execution.result, dict) else {}
+    )
+    decision_metadata.update(
+        {
+            "decision": "denied",
+            "decision_at": datetime.now(timezone.utc).isoformat(),
+            "decision_by": str(user.id),
+        }
+    )
+    execution.result = decision_metadata
     execution.detail = "Rejected by workspace user. No external action was performed."
     execution.completed_at = datetime.now(timezone.utc)
     db.commit()
-    return {"id": str(execution.id), "status": execution.status, "detail": execution.detail}
+    return {
+        "id": str(execution.id),
+        "status": execution.status,
+        "detail": execution.detail,
+    }
+
+
+@router.post("/executions/{execution_id}/retry", dependencies=[Depends(require_csrf)])
+def retry_automation_execution(
+    execution_id: uuid.UUID, db: DbSession, user: CurrentUser
+):
+    """Retry a previously approved automation only after safe transient failure."""
+    execution = db.scalar(
+        select(AutomationExecution)
+        .where(
+            AutomationExecution.id == execution_id,
+            AutomationExecution.user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if execution is None:
+        raise HTTPException(404, "Automation execution not found")
+    result = execution.result if isinstance(execution.result, dict) else {}
+    if execution.status != "failed" or result.get("retryable") is not True:
+        raise HTTPException(
+            409,
+            "This execution is not eligible for manual retry. Only confirmed transient provider failures can be retried safely.",
+        )
+    rule = db.scalar(
+        select(AutomationRule).where(
+            AutomationRule.id == execution.rule_id,
+            AutomationRule.user_id == user.id,
+        )
+    )
+    if rule is None or rule.execution_mode not in {"approval", "auto"}:
+        raise HTTPException(
+            409, "The automation rule is unavailable or has an invalid execution mode."
+        )
+    if str(execution.action_type or "").upper() in {
+        "SLACK_CHAT_POST_MESSAGE",
+        "SLACK_REPLY_TO_MESSAGE",
+    }:
+        arguments = (
+            execution.action_input if isinstance(execution.action_input, dict) else {}
+        )
+        if not any(
+            isinstance(arguments.get(key), str) and arguments[key].strip()
+            for key in (
+                "text",
+                "message",
+                "content",
+                "message_text",
+                "markdown_text",
+                "message_content",
+                "body",
+                "content_text",
+            )
+        ):
+            raise HTTPException(
+                409,
+                "Slack message text is missing. Edit the rule and create a new execution.",
+            )
+    # Preserve the rule's explicit execution mode. Approval-mode actions stay
+    # behind the already-granted approval; automatic mode is queued as configured.
+    execution.status = "approved" if rule.execution_mode == "approval" else "queued"
+    execution.error = None
+    execution.detail = "Previously approved action queued for manual retry."
+    execution.completed_at = None
+    db.commit()
+    try:
+        from app.workers.tasks import execute_automation
+
+        attempt = int(result.get("attempt_count") or 0) + 1
+        task = execute_automation.apply_async(
+            args=[str(execution.id)],
+            task_id=f"automation-{execution.id}-retry-{attempt}",
+        )
+        execution.celery_task_id = task.id
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        current = db.get(AutomationExecution, execution_id)
+        if current is not None:
+            current.status = "failed"
+            current.error = "Manual retry could not be queued: " + str(exc)[:1800]
+            current.detail = "The previously approved action could not be queued."
+            db.commit()
+        raise HTTPException(503, "Retry could not be queued") from exc
+    return {
+        "id": str(execution.id),
+        "status": execution.status,
+        "detail": execution.detail,
+    }
 
 
 @router.get("/runs")

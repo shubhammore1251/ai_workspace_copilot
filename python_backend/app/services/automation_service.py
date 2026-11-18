@@ -240,6 +240,43 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
 
         try:
             arguments = _render(copy.deepcopy(rule.arguments_template), ticket)
+            if str(rule.provider or "").strip().lower() == "hubspot":
+                from app.services.hubspot_automation_service import (
+                    build_hubspot_automation_arguments,
+                )
+
+                arguments = build_hubspot_automation_arguments(
+                    rule.tool_name, arguments, ticket=ticket
+                )
+            if str(rule.tool_name or "").strip().upper() in {
+                "SLACK_CHAT_POST_MESSAGE",
+                "SLACK_REPLY_TO_MESSAGE",
+            }:
+                message_keys = (
+                    "text",
+                    "message",
+                    "content",
+                    "message_text",
+                    "markdown_text",
+                    "message_content",
+                    "body",
+                    "content_text",
+                )
+                if not any(
+                    isinstance(arguments.get(key), str) and arguments[key].strip()
+                    for key in message_keys
+                ):
+                    # Keep the generated text in the approved execution payload so
+                    # the reviewer sees exactly what will be sent.
+                    arguments["text"] = (
+                        "🚨 *Support ticket notification*\n"
+                        f"*Ticket:* {ticket.subject}\n"
+                        f"*Ticket ID:* {ticket.id}\n"
+                        f"*Priority:* {ticket.priority}\n"
+                        f"*Status:* {ticket.status}\n"
+                        f"*Customer:* {ticket.customer_email or 'Not provided'}\n\n"
+                        f"{(ticket.body or '').strip()[:2500]}"
+                    )
             approval_required = (rule.execution_mode or "approval") == "approval"
             execution = AutomationExecution(
                 user_id=ticket.user_id,
@@ -250,6 +287,14 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
                 action_type=rule.tool_name,
                 action_input=arguments,
                 status="pending_approval" if approval_required else "queued",
+                result=(
+                    None
+                    if approval_required
+                    else {
+                        "decision": "automatic",
+                        "decision_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                ),
                 detail=(
                     "Waiting for human approval before executing this integration action."
                     if approval_required
