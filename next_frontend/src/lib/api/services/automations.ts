@@ -184,6 +184,34 @@ export const automationsApi = {
   run: (runId: string) => apiGet<WorkflowRun>(API_URLS.automations.run(runId)),
 };
 
+function normalizeDiscoveredActions(response: unknown) {
+  const record = asRecord(response);
+  const nested = asRecord(record?.data);
+  const source = nested ?? record;
+  return {
+    provider: typeof source?.provider === "string" ? source.provider : "",
+    actions: Array.isArray(source?.actions)
+      ? source.actions.flatMap((action): AutomationAction[] => {
+          if (typeof action === "string") {
+            return [{ name: action, description: "", input_schema: null }];
+          }
+          const item = asRecord(action);
+          if (!item || typeof item.name !== "string") return [];
+          return [{
+            name: item.name,
+            user_action_id: typeof item.user_action_id === "string" ? item.user_action_id : undefined,
+            ticket_assistant: item.ticket_assistant === true,
+            access: item.access === "read" || item.access === "write" ? item.access : undefined,
+            requires_approval: item.requires_approval === true,
+            label: typeof item.label === "string" ? item.label : undefined,
+            description: typeof item.description === "string" ? item.description : "",
+            input_schema: asRecord(item.input_schema),
+          }];
+        })
+      : [],
+  };
+}
+
 export const automationRulesApi = {
   hubspotTickets: async (
     connectionId: string,
@@ -225,42 +253,18 @@ export const automationRulesApi = {
       params: { connection_id: connectionId },
     });
 
-    const record = asRecord(response);
-    const nested = asRecord(record?.data);
-    const source = nested ?? record;
-
-    return {
-      provider: typeof source?.provider === "string" ? source.provider : "",
-      actions: Array.isArray(source?.actions)
-        ? source.actions.flatMap((action): AutomationAction[] => {
-            if (typeof action === "string") {
-              return [{ name: action, description: "", input_schema: null }];
-            }
-            const item = asRecord(action);
-            if (!item || typeof item.name !== "string") return [];
-            return [
-              {
-                name: item.name,
-                user_action_id:
-                  typeof item.user_action_id === "string"
-                    ? item.user_action_id
-                    : undefined,
-                ticket_assistant: item.ticket_assistant === true,
-                access:
-                  item.access === "read" || item.access === "write"
-                    ? item.access
-                    : undefined,
-                requires_approval: item.requires_approval === true,
-                label: typeof item.label === "string" ? item.label : undefined,
-                description:
-                  typeof item.description === "string" ? item.description : "",
-                input_schema: asRecord(item.input_schema),
-              },
-            ];
-          })
-        : [],
-    };
+    return normalizeDiscoveredActions(response);
   },
+
+  ticketActions: async (connectionId: string) => {
+    const response = await apiGet<unknown>(API_URLS.automations.ticketActions, {
+      params: { connection_id: connectionId },
+    });
+
+    return normalizeDiscoveredActions(response);
+  },
+
+
 
   list: async () => {
     const response = await apiGet<unknown>(API_URLS.automations.rules);

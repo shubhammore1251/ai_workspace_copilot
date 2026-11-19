@@ -7,6 +7,8 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ChangeEvent,
+  type MouseEvent,
 } from "react";
 
 import {
@@ -335,18 +337,13 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
       try {
         const result = await ticketsApi.conversation(ticketId, id);
-
         setActiveConversationId(result.id);
-
         setRevisionPendingActionId(null);
-
         setMessages(Array.isArray(result.messages) ? result.messages : []);
 
         const actions = await pendingActionsApi.list({
           status: "all",
-
           limit: 50,
-
           ticket_conversation_id: result.id,
         });
 
@@ -439,23 +436,16 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
   useEffect(() => {
     let active = true;
-
     const selected = connectedTools.find((item) => item.id === selectedToolId);
-
     setAvailableActions([]);
-
     setSelectedActionName("");
-
     if (!selected) return;
-
+    
     automationRulesApi
-
-      .actions(selected.id)
-
+      .ticketActions(selected.id)
       .then((result) => {
         if (active) setAvailableActions(result.actions);
       })
-
       .catch(() => {
         if (active) setAvailableActions([]);
       });
@@ -500,43 +490,32 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     };
 
     document.addEventListener("click", close);
-
     document.addEventListener("scroll", close, true);
-
     document.addEventListener("keydown", onKeyDown);
 
     return () => {
       document.removeEventListener("click", close);
-
       document.removeEventListener("scroll", close, true);
-
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [messageContextMenu]);
 
   const newConversation = () => {
     setActiveConversationId(null);
-
     setMessages([]);
-
     setPendingActions([]);
-
     setRevisionPendingActionId(null);
-
     setDraft("");
-
     setEditingConversationId(null);
   };
 
   const beginRename = (conversation: TicketConversationSummary) => {
     setEditingConversationId(conversation.id);
-
     setEditingTitle(conversation.title || "Ticket investigation");
   };
 
   const cancelRename = () => {
     setEditingConversationId(null);
-
     setEditingTitle("");
   };
 
@@ -545,7 +524,6 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
     if (!title) {
       toast.error("Conversation title cannot be empty.");
-
       return;
     }
 
@@ -605,9 +583,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
 
         if (activeConversationId === confirmation.conversationId) {
           setActiveConversationId(null);
-
           setMessages([]);
-
           setPendingActions([]);
         }
 
@@ -619,16 +595,13 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       } else {
         await ticketsApi.clearConversation(
           ticketId,
-
           confirmation.conversationId,
         );
 
         if (activeConversationId === confirmation.conversationId) {
           setMessages([]);
-
           setPendingActions([]);
         }
-
         toast.success("Conversation messages cleared.");
       }
 
@@ -1127,10 +1100,69 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     }
   };
 
-  
+  const handleExportConversation = () => {
+    const title =
+      conversations.find(
+        (conversation) => conversation.id === activeConversationId,
+      )?.title || "Ticket conversation";
+    const escapeHtml = (value: string) =>
+      value.replace(
+        /[&<>"']/g,
+        (character) =>
+          ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+          })[character]!,
+      );
+    const transcript = messages
+      .map(
+        (message) =>
+          `<p class="user">${message.role === "user" ? "You" : "Assistant"}</p><div class="assistant">${escapeHtml(message.content)}</div>`,
+      )
+      .join("");
+    const html = `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font:14px Arial;padding:32px;color:#111}h1{font-size:22px}.user{font-weight:bold;margin-top:20px}.assistant{margin:8px 0 20px;white-space:pre-wrap;line-height:1.6}</style></head><body><h1>${escapeHtml(title)}</h1>${transcript}</body></html>`;
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      toast.error("Allow pop-ups to export this conversation.");
+      return;
+    }
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
+  };
+
+  const handleFileSelection = (event: ChangeEvent<HTMLInputElement>) => {
+    const incoming = Array.from(event.target.files ?? []);
+    if (incoming.length === 0) return;
+    setSelectedToolId("");
+    setSelectedActionName("");
+    setSelectedFiles((current) => [...current, ...incoming].slice(0, 10));
+    event.target.value = "";
+  };
+
+  const handleAttachClick = () => fileInputRef.current?.click();
+  const handleMessageMenuClick = (event: MouseEvent<HTMLDivElement>) =>
+    event.stopPropagation();
+  const handleConfirmationBackdropMouseDown = (
+    event: MouseEvent<HTMLDivElement>,
+  ) => {
+    if (event.target === event.currentTarget && !confirming)
+      setConfirmation(null);
+  };
+  const handleCitationDrawerOpenChange = (open: boolean) => {
+    if (!open) setCitationDrawerMessage(null);
+  };
+  const handleCloseConfirmation = () => setConfirmation(null);
+  const handleCopyMessage = () => void copyMessage();
+  const handleRunConfirmation = () => void runConfirmation();
+
   return (
-    <section className="grid h-[min(900px,calc(100dvh-150px))] min-h-[680px] min-w-0 grid-rows-[180px_minmax(0,1fr)] gap-3 overflow-hidden xl:grid-cols-[250px_minmax(0,1fr)] xl:grid-rows-1">
-      <aside className="min-h-0 overflow-y-auto rounded-xl border bg-card p-3">
+    <section className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
+      <aside className="max-h-40 min-h-0 overflow-y-auto rounded-xl border bg-card p-3 md:max-h-none">
         <div className="flex items-center justify-between gap-2 px-1 py-1">
           <div>
             <h2 className="text-sm font-semibold">Conversations</h2>
@@ -1301,44 +1333,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    const title =
-                      conversations.find((c) => c.id === activeConversationId)
-                        ?.title || "Ticket conversation";
-
-                    const escapeHtml = (value: string) =>
-                      value.replace(
-                        /[&<>"']/g,
-
-                        (character) =>
-                          ({
-                            "&": "&amp;",
-
-                            "<": "&lt;",
-
-                            ">": "&gt;",
-
-                            '"': "&quot;",
-
-                            "'": "&#39;",
-                          })[character]!,
-                      );
-
-                    const html = `<!doctype html><html><head><title>${escapeHtml(title)}</title><style>body{font:14px Arial;padding:32px;color:#111}h1{font-size:22px}.user{font-weight:bold;margin-top:20px}.assistant{margin:8px 0 20px;white-space:pre-wrap;line-height:1.6}</style></head><body><h1>${escapeHtml(title)}</h1>${messages.map((message) => `<p class="user">${message.role === "user" ? "You" : "Assistant"}</p><div class="assistant">${escapeHtml(message.content)}</div>`).join("")}</body></html>`;
-
-                    const printWindow = window.open("", "_blank");
-
-                    if (printWindow) {
-                      printWindow.document.write(html);
-
-                      printWindow.document.close();
-
-                      printWindow.focus();
-
-                      printWindow.print();
-                    } else
-                      toast.error("Allow pop-ups to export this conversation.");
-                  }}
+                  onClick={handleExportConversation}
                 >
                   Export PDF
                 </Button>
@@ -2222,20 +2217,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 multiple
                 accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
                 className="hidden"
-                onChange={(event) => {
-                  const incoming = Array.from(event.target.files ?? []);
-
-                  if (incoming.length > 0) {
-                    // File analysis is a document-only request; never combine it
-                    // with a manually selected connector action.
-                    setSelectedToolId("");
-                    setSelectedActionName("");
-                  }
-
-                  setSelectedFiles((current) =>
-                    [...current, ...incoming].slice(0, 10),
-                  );
-                }}
+                onChange={handleFileSelection}
               />
 
               <Button
@@ -2243,7 +2225,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                 size="sm"
                 variant="outline"
                 disabled={sending}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={handleAttachClick}
               >
                 <Paperclip className="mr-2 h-4 w-4" /> Attach
               </Button>
@@ -2277,12 +2259,12 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             aria-label="Message actions"
             className="fixed z-[100] min-w-40 rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
             style={{ left: messageContextMenu.x, top: messageContextMenu.y }}
-            onClick={(event) => event.stopPropagation()}
+            onClick={handleMessageMenuClick}
           >
             <button
               type="button"
               role="menuitem"
-              onClick={() => void copyMessage()}
+              onClick={handleCopyMessage}
               className="flex w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm hover:bg-accent"
             >
               <Copy className="h-4 w-4" />
@@ -2295,10 +2277,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       {confirmation && (
         <div
           className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !confirming)
-              setConfirmation(null);
-          }}
+          onMouseDown={handleConfirmationBackdropMouseDown}
         >
           <div
             role="alertdialog"
@@ -2329,7 +2308,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               <Button
                 variant="outline"
                 disabled={confirming}
-                onClick={() => setConfirmation(null)}
+                onClick={handleCloseConfirmation}
               >
                 Cancel
               </Button>
@@ -2337,7 +2316,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               <Button
                 variant="destructive"
                 disabled={confirming}
-                onClick={() => void runConfirmation()}
+                onClick={handleRunConfirmation}
               >
                 {confirming && (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -2353,9 +2332,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
       )}
       <Sheet
         open={citationDrawerMessage !== null}
-        onOpenChange={(open) => {
-          if (!open) setCitationDrawerMessage(null);
-        }}
+        onOpenChange={handleCitationDrawerOpenChange}
       >
         <SheetContent
           side="left"

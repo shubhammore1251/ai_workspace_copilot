@@ -275,6 +275,102 @@ def list_connected_hubspot_tickets(
     return {"items": tickets, "total": len(tickets)}
 
 
+@router.get("/ticket-actions")
+def list_ticket_assistant_actions(
+    connection_id: uuid.UUID, db: DbSession, user: CurrentUser
+):
+    """Discover actions enabled for Ticket Chat, independently of automation policy."""
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+            ConnectorConnection.purpose == "general",
+        )
+    )
+    if connection is None:
+        raise HTTPException(404, "Connected general-purpose integration not found")
+
+    integration = db.get(IntegrationCatalog, connection.provider)
+    if (
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+    ):
+        raise HTTPException(404, "Integration is unavailable")
+    if not connection.composio_user_id:
+        raise HTTPException(
+            409, "The integration is missing its Composio user identifier"
+        )
+
+    enabled_rows = db.scalars(
+        select(IntegrationActionCatalog).where(
+            IntegrationActionCatalog.provider == connection.provider,
+            IntegrationActionCatalog.is_enabled.is_(True),
+        )
+    ).all()
+    eligible = {
+        row.action_name: row
+        for row in enabled_rows
+        if (catalog_action(row.action_name, connection.provider) or {}).get(
+            "ticket_assistant"
+        )
+        is True
+        and classify_tool_name(row.action_name, connection.provider)
+        in {"read", "write"}
+    }
+    if not eligible:
+        return {"provider": connection.provider, "actions": []}
+
+    cache_key = (
+        f"awc:ticket-actions:{connection.id}:{connection.connected_account_id}:"
+        f"{connection.toolkit_slug or connection.provider}"
+    )
+    cached = get_json(cache_key)
+    if cached is not None:
+        cached = [item for item in cached if item.get("name") in eligible]
+        return {"provider": connection.provider, "actions": cached}
+
+    try:
+        discovered = get_composio_client().tools.get(
+            connection.composio_user_id, tools=sorted(eligible)
+        )
+        actions = []
+        for tool in discovered or []:
+            name = _composio_tool_value(tool, "name") or _composio_tool_value(
+                tool, "slug"
+            )
+            name = str(name or "").strip().upper()
+            row = eligible.get(name)
+            catalog_entry = catalog_action(name, connection.provider) if name else None
+            if row is None or catalog_entry is None:
+                continue
+            actions.append(
+                {
+                    "name": name,
+                    "label": row.label,
+                    "description": row.description,
+                    "access": row.access,
+                    "requires_approval": row.requires_approval,
+                    "user_action_id": str(catalog_entry["user_action_id"]),
+                    "ticket_assistant": True,
+                    "input_schema": _composio_input_schema(tool),
+                }
+            )
+        actions.sort(key=lambda item: item["name"])
+        set_json(cache_key, actions, ttl_seconds=900)
+        return {"provider": connection.provider, "actions": actions}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception(
+            "Ticket action discovery failed for connection_id=%s", connection.id
+        )
+        raise HTTPException(502, "Unable to discover Ticket Chat actions") from exc
+
+
 @router.get("/actions")
 def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: CurrentUser):
     """List supported non-destructive read/write actions for one connected account."""

@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -15,6 +21,7 @@ import {
   RefreshCw,
   Send,
   Loader2,
+  MessageSquare,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -26,22 +33,34 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { TicketActivityEvidence } from "@/components/tickets/ticket-activity-evidence";
 import { TicketIntelligenceChat } from "@/components/tickets/ticket-intelligence-chat";
 import { ticketsApi, type BackendTicket } from "@/lib/api/services/tickets";
 import type { Priority, TicketStatus } from "@/lib/mock-data";
 import { useTicketStore } from "@/store/ticket-store";
+import { cn } from "cn";
 
 function label(value: string | null | undefined) {
   if (!value) return "—";
   return value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+const MIN_WIDTH = 650;
+const MAX_WIDTH = 1400;
+
 export default function TicketDetailPage() {
   const params = useParams<{ ticketId: string }>();
   const ticketId = params.ticketId;
   const [ticket, setTicket] = useState<BackendTicket | null>(null);
   const [activeTab, setActiveTab] = useState("overview");
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -52,6 +71,12 @@ export default function TicketDetailPage() {
   const refreshTicketCounts = useTicketStore(
     (state) => state.refreshTicketCounts,
   );
+
+  const [sheetWidth, setSheetWidth] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const draggingRef = useRef(false);
+
+  const isAtMinWidth = sheetWidth !== null && sheetWidth <= MIN_WIDTH + 4;
 
   const loadTicket = useCallback(async () => {
     setLoading(true);
@@ -72,6 +97,7 @@ export default function TicketDetailPage() {
   useEffect(() => {
     void loadTicket();
   }, [loadTicket]);
+
   useEffect(() => {
     const executionStatus = String(ticket?.resolution?.execution_status || "");
     if (!["queued", "running"].includes(executionStatus)) return;
@@ -185,6 +211,129 @@ export default function TicketDetailPage() {
     }
   };
 
+  const triage = ticket?.triage || {};
+  const resolution = ticket?.resolution || {};
+  const confidence =
+    typeof triage.confidence === "number" ? triage.confidence : null;
+  const signals = Array.isArray(triage.signals)
+    ? triage.signals.filter((x): x is string => typeof x === "string")
+    : [];
+  const recommendedAction = String(
+    triage.recommended_action ||
+      triage.recommendedAction ||
+      "No recommendation available.",
+  );
+  const reviewStatus = String(resolution.review_status || "pending_review");
+  const executionStatus = String(resolution.execution_status || "");
+  const draftAvailable = Boolean(draft.trim());
+  const delivery = ticket?.delivery;
+
+  const handleRetryLoad = () => void loadTicket();
+
+  const handleOpenAssistant = () => setAssistantOpen(true);
+
+  const handleEscalate = () => void perform("escalate", "Ticket escalated");
+
+  const handleResolve = () =>
+    void perform("resolve", "Ticket marked as resolved");
+
+  const handleGenerateDraft = () => void generateDraft();
+
+  const handleRetrySend = () => void retrySend();
+
+  const handleApproveDraft = () => void perform("approve", "Approved and sent");
+
+  const handleRejectDraft = () =>
+    void perform("reject", "Draft rejected; replacement draft queued");
+
+  const handleEditDraft = () => {
+    if (editing) void perform("edit", "Draft changes saved");
+    else setEditing(true);
+  };
+
+  const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    setDraft(event.target.value);
+  };
+
+  const handleEditTitle = async () => {
+    if (!ticket) return;
+    const subject = window.prompt("Edit ticket title", ticket.subject);
+    if (!subject?.trim()) return;
+    try {
+      const updated = await ticketsApi.updateSubject(ticket.id, subject.trim());
+      setTicket(updated);
+      toast.success("Ticket title updated.");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not update title.",
+      );
+    }
+  };
+
+  const handleDeleteTicket = async () => {
+    if (
+      !ticket ||
+      !window.confirm(
+        "Delete this ticket and its conversation history permanently?",
+      )
+    )
+      return;
+    try {
+      await ticketsApi.deleteTicket(ticket.id);
+      window.location.href = "/inbox";
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not delete ticket.",
+      );
+    }
+  };
+
+  const handleExportTicket = () => {
+    if (!ticket) return;
+    const escapeHtml = (value: string) =>
+      value.replace(
+        /[&<>]/g,
+        (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[character]!,
+      );
+    const html = `<!doctype html><html><head><title>${escapeHtml(ticket.subject)}</title><style>body{font:14px Arial;padding:32px;color:#111}h1{font-size:22px}dt{font-weight:bold;margin-top:14px}dd{margin:4px 0;white-space:pre-wrap}</style></head><body><h1>${escapeHtml(ticket.subject)}</h1><dl><dt>Ticket ID</dt><dd>${escapeHtml(ticket.id)}</dd><dt>Status</dt><dd>${escapeHtml(ticket.status)}</dd><dt>Priority</dt><dd>${escapeHtml(ticket.priority)}</dd><dt>Category</dt><dd>${escapeHtml(ticket.category || "—")}</dd><dt>Customer</dt><dd>${escapeHtml(ticket.customer_email || "—")}</dd><dt>Received</dt><dd>${escapeHtml(new Date(ticket.created_at).toLocaleString())}</dd><dt>Customer message</dt><dd>${escapeHtml(ticket.body)}</dd></dl></body></html>`;
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) return;
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingRef.current = true;
+    setIsDragging(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none";
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    const maxAllowed = Math.min(MAX_WIDTH, window.innerWidth * 0.98);
+    const minAllowed = Math.min(MIN_WIDTH, maxAllowed);
+    const nextWidth = Math.min(
+      Math.max(window.innerWidth - e.clientX, minAllowed),
+      maxAllowed,
+    );
+    setSheetWidth(nextWidth);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setIsDragging(false);
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  };
+
   if (loading)
     return (
       <div className="p-8 text-sm text-muted-foreground">Loading ticket…</div>
@@ -200,7 +349,7 @@ export default function TicketDetailPage() {
           {error || "This ticket may have been removed or the ID is incorrect."}
         </p>
         <div className="mt-5 flex gap-2">
-          <Button variant="outline" onClick={() => void loadTicket()}>
+          <Button variant="outline" onClick={handleRetryLoad}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Retry
           </Button>
@@ -213,23 +362,6 @@ export default function TicketDetailPage() {
         </div>
       </div>
     );
-
-  const triage = ticket.triage || {};
-  const resolution = ticket.resolution || {};
-  const confidence =
-    typeof triage.confidence === "number" ? triage.confidence : null;
-  const signals = Array.isArray(triage.signals)
-    ? triage.signals.filter((x): x is string => typeof x === "string")
-    : [];
-  const recommendedAction = String(
-    triage.recommended_action ||
-      triage.recommendedAction ||
-      "No recommendation available.",
-  );
-  const reviewStatus = String(resolution.review_status || "pending_review");
-  const executionStatus = String(resolution.execution_status || "");
-  const draftAvailable = Boolean(draft.trim());
-  const delivery = ticket.delivery;
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
@@ -251,75 +383,18 @@ export default function TicketDetailPage() {
               <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
                 {ticket.subject}
               </h1>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  const subject = window.prompt(
-                    "Edit ticket title",
-                    ticket.subject,
-                  );
-                  if (subject?.trim())
-                    void ticketsApi
-                      .updateSubject(ticket.id, subject.trim())
-                      .then(setTicket)
-                      .then(() => toast.success("Ticket title updated."))
-                      .catch((e) =>
-                        toast.error(
-                          e instanceof Error
-                            ? e.message
-                            : "Could not update title.",
-                        ),
-                      );
-                }}
-              >
+              <Button size="sm" variant="ghost" onClick={handleEditTitle}>
                 Edit title
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
                 className="text-destructive"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "Delete this ticket and its conversation history permanently?",
-                    )
-                  )
-                    void ticketsApi
-                      .deleteTicket(ticket.id)
-                      .then(() => {
-                        window.location.href = "/inbox";
-                      })
-                      .catch((e) =>
-                        toast.error(
-                          e instanceof Error
-                            ? e.message
-                            : "Could not delete ticket.",
-                        ),
-                      );
-                }}
+                onClick={handleDeleteTicket}
               >
                 Delete ticket
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const escape = (value: string) =>
-                    value.replace(
-                      /[&<>]/g,
-                      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!,
-                    );
-                  const html = `<!doctype html><html><head><title>${escape(ticket.subject)}</title><style>body{font:14px Arial;padding:32px;color:#111}h1{font-size:22px}dt{font-weight:bold;margin-top:14px}dd{margin:4px 0;white-space:pre-wrap}</style></head><body><h1>${escape(ticket.subject)}</h1><dl><dt>Ticket ID</dt><dd>${escape(ticket.id)}</dd><dt>Status</dt><dd>${escape(ticket.status)}</dd><dt>Priority</dt><dd>${escape(ticket.priority)}</dd><dt>Category</dt><dd>${escape(ticket.category || "—")}</dd><dt>Customer</dt><dd>${escape(ticket.customer_email || "—")}</dd><dt>Received</dt><dd>${escape(new Date(ticket.created_at).toLocaleString())}</dd><dt>Customer message</dt><dd>${escape(ticket.body)}</dd></dl></body></html>`;
-                  const w = window.open("", "_blank");
-                  if (w) {
-                    w.document.write(html);
-                    w.document.close();
-                    w.focus();
-                    w.print();
-                  }
-                }}
-              >
+              <Button size="sm" variant="outline" onClick={handleExportTicket}>
                 Export ticket PDF
               </Button>
             </div>
@@ -357,8 +432,17 @@ export default function TicketDetailPage() {
             <Button
               variant="outline"
               size="sm"
+              onClick={handleOpenAssistant}
+              aria-label="Open Ticket Assistant"
+            >
+              <MessageSquare className="mr-2 h-4 w-4" />
+              Ticket Assistant
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               disabled={saving || ticket.status === "escalated"}
-              onClick={() => void perform("escalate", "Ticket escalated")}
+              onClick={handleEscalate}
             >
               <AlertOctagon className="mr-2 h-4 w-4" />
               Escalate
@@ -366,9 +450,7 @@ export default function TicketDetailPage() {
             <Button
               size="sm"
               disabled={saving || ticket.status === "resolved"}
-              onClick={() =>
-                void perform("resolve", "Ticket marked as resolved")
-              }
+              onClick={handleResolve}
             >
               <CheckCheck className="mr-2 h-4 w-4" />
               Mark resolved
@@ -382,9 +464,8 @@ export default function TicketDetailPage() {
         onValueChange={setActiveTab}
         className="space-y-5"
       >
-        <TabsList className="grid h-auto w-full grid-cols-3 sm:w-[520px]">
+        <TabsList className="grid h-auto w-full grid-cols-2 sm:w-[360px]">
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="assistant">Ticket Assistant</TabsTrigger>
           <TabsTrigger value="activity">Activity & Evidence</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="mt-0">
@@ -461,7 +542,7 @@ export default function TicketDetailPage() {
                                 : "warning"
                           }
                         >
-                          {delivery.label}: {delivery.status_label}
+                          {delivery?.label}: {delivery?.status_label}
                         </Pill>
                       )}
                   </div>
@@ -472,7 +553,7 @@ export default function TicketDetailPage() {
                     aria-label="Suggested reply"
                     value={draft}
                     readOnly={!editing}
-                    onChange={(e) => setDraft(e.target.value)}
+                    onChange={handleDraftChange}
                     className={`min-h-64 resize-y text-sm leading-7 ${editing ? "bg-background" : "border-transparent bg-muted/30 focus-visible:ring-0"}`}
                   />
                 ) : (
@@ -495,7 +576,7 @@ export default function TicketDetailPage() {
                     <Button
                       size="sm"
                       className="mt-4"
-                      onClick={() => void generateDraft()}
+                      onClick={handleGenerateDraft}
                       disabled={
                         saving ||
                         ["queued", "running"].includes(executionStatus)
@@ -512,15 +593,13 @@ export default function TicketDetailPage() {
                 {draftAvailable && (
                   <div className="mt-4 flex flex-wrap gap-2">
                     <Button
-                      onClick={() =>
-                        void perform("approve", "Approved and sent")
-                      }
+                      onClick={handleApproveDraft}
                       disabled={
                         saving ||
                         editing ||
                         ticket.status === "approved_for_manual_send" ||
                         resolution.email_send_status === "sent" ||
-                        !delivery.available
+                        !delivery?.available
                       }
                     >
                       {activeAction === "approve" ? (
@@ -534,9 +613,9 @@ export default function TicketDetailPage() {
                           ? "Sent"
                           : ticket.status === "approved_for_manual_send"
                             ? "Approved"
-                            : delivery.channel === "webhook_callback"
+                            : delivery?.channel === "webhook_callback"
                               ? "Approve & Send via Callback"
-                              : delivery.channel === "gmail_thread"
+                              : delivery?.channel === "gmail_thread"
                                 ? "Approve & Reply"
                                 : ticket.source.toLowerCase() === "hubspot"
                                   ? "Customer Reply Unavailable"
@@ -544,11 +623,7 @@ export default function TicketDetailPage() {
                     </Button>
                     <Button
                       variant="outline"
-                      onClick={() =>
-                        editing
-                          ? void perform("edit", "Draft changes saved")
-                          : setEditing(true)
-                      }
+                      onClick={handleEditDraft}
                       disabled={saving}
                     >
                       <PenLine className="mr-2 h-4 w-4" />
@@ -556,23 +631,18 @@ export default function TicketDetailPage() {
                     </Button>
                     <Button
                       variant="outline"
-                      onClick={() =>
-                        void perform(
-                          "reject",
-                          "Draft rejected; replacement draft queued",
-                        )
-                      }
+                      onClick={handleRejectDraft}
                       disabled={saving}
                     >
                       <ThumbsDown className="mr-2 h-4 w-4" />
                       Reject
                     </Button>
-                    {delivery.available &&
+                    {delivery?.available &&
                       resolution.email_send_status === "failed" &&
                       resolution.email_send_retryable === true && (
                         <Button
                           variant="outline"
-                          onClick={() => void retrySend()}
+                          onClick={handleRetrySend}
                           disabled={saving}
                         >
                           {activeAction === "send" ? (
@@ -603,7 +673,7 @@ export default function TicketDetailPage() {
                   )}
                 <div className="mt-4 flex items-start gap-2 border-t pt-3 text-xs leading-relaxed text-muted-foreground">
                   <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  {delivery.description}{" "}
+                  {delivery?.description}{" "}
                   {resolution.email_send_status === "unknown"
                     ? "Delivery could not be confirmed. Check the destination system before retrying."
                     : resolution.email_send_status === "failed"
@@ -702,7 +772,7 @@ export default function TicketDetailPage() {
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">Destination</span>
                     <span className="text-right font-medium">
-                      {delivery.label}
+                      {delivery?.label}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3">
@@ -710,41 +780,41 @@ export default function TicketDetailPage() {
                       Delivery status
                     </span>
                     <span className="text-right font-medium">
-                      {delivery.status_label}
+                      {delivery?.status_label}
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    {delivery.description}
+                    {delivery?.description}
                   </p>
-                  {delivery.mode && (
+                  {delivery?.mode && (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-muted-foreground">
                         Execution mode
                       </span>
                       <span className="text-right font-medium">
-                        {label(delivery.mode)}
+                        {label(delivery?.mode)}
                       </span>
                     </div>
                   )}
-                  {delivery.attempted_at && (
+                  {delivery?.attempted_at && (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-muted-foreground">
                         Last attempt
                       </span>
                       <span className="text-right font-medium">
-                        {new Date(delivery.attempted_at).toLocaleString()}
+                        {new Date(delivery?.attempted_at).toLocaleString()}
                       </span>
                     </div>
                   )}
-                  {delivery.delivered_at && (
+                  {delivery?.delivered_at && (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-muted-foreground">Delivered</span>
                       <span className="text-right font-medium">
-                        {new Date(delivery.delivered_at).toLocaleString()}
+                        {new Date(delivery?.delivered_at).toLocaleString()}
                       </span>
                     </div>
                   )}
-                  {!delivery.available &&
+                  {!delivery?.available &&
                   ticket.source.toLowerCase() === "hubspot" ? (
                     <div className="space-y-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
                       <p className="text-xs leading-relaxed text-muted-foreground">
@@ -763,7 +833,7 @@ export default function TicketDetailPage() {
                         Open Ticket Assistant to add a note
                       </Button>
                     </div>
-                  ) : !delivery.available ? (
+                  ) : !delivery?.available ? (
                     <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-300">
                       Sending is disabled until a supported delivery destination
                       is configured.
@@ -835,13 +905,88 @@ export default function TicketDetailPage() {
             </aside>
           </div>
         </TabsContent>
-        <TabsContent value="assistant" className="mt-0">
-          <TicketIntelligenceChat ticketId={ticket.id} />
-        </TabsContent>
         <TabsContent value="activity" className="mt-0">
           <TicketActivityEvidence ticket={ticket} />
         </TabsContent>
       </Tabs>
+      <Sheet open={assistantOpen} onOpenChange={setAssistantOpen}>
+        {/* <SheetContent
+          side="right"
+          className="!flex !h-full !w-[min(1400px,98vw)] !max-w-none flex-col gap-0 overflow-hidden p-0"
+          onInteractOutside={(e) => {
+            e.preventDefault();
+          }}
+        >
+          <SheetHeader className="shrink-0 border-b px-5 py-4 pr-12 text-left">
+            <SheetTitle className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-primary" />
+              Ticket Assistant
+            </SheetTitle>
+            <SheetDescription className="line-clamp-1">
+              #{ticket.id} · {ticket.subject} · {label(ticket.status)} ·{" "}
+              {label(ticket.priority)} priority
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-hidden p-3 sm:p-5">
+            <TicketIntelligenceChat ticketId={ticket.id} />
+          </div>
+        </SheetContent> */}
+        <SheetContent
+          side="right"
+          overlayClassName={cn(
+            "transition-all duration-200",
+            isAtMinWidth
+              ? "!backdrop-blur-none !bg-black/10"
+              : "backdrop-blur-sm bg-black/40",
+          )}
+          style={
+            sheetWidth !== null
+              ? { width: `${sheetWidth}px`, minWidth: `${MIN_WIDTH}px` }
+              : undefined
+          }
+          className={cn(
+            "!flex !h-full !max-w-[98vw] flex-col gap-0 overflow-hidden p-0",
+            sheetWidth === null && "!w-[min(1400px,98vw)]",
+            isDragging && "!transition-none",
+          )}
+          onInteractOutside={(e) => {
+            e.preventDefault();
+          }}
+        >
+          {/* Left-edge drag handle */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Ticket Assistant"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDoubleClick={() => setSheetWidth(null)}
+            className="group absolute inset-y-0 left-0 z-50 flex w-3 touch-none cursor-ew-resize items-center justify-center hover:bg-primary/15 active:bg-primary/25"
+          >
+            <div className="h-10 w-1 rounded-full bg-muted-foreground/30 transition-colors group-hover:bg-primary" />
+          </div>
+
+          <SheetHeader className="shrink-0 border-b px-5 py-4 pr-12 text-left">
+            <SheetTitle className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-primary" />
+              Ticket Assistant
+            </SheetTitle>
+            <SheetDescription className="line-clamp-1">
+              #{ticket.id} · {ticket.subject} · {label(ticket.status)} ·{" "}
+              {label(ticket.priority)} priority
+            </SheetDescription>
+          </SheetHeader>
+
+          {/* Inner wrapper prevents child elements from squishing below MIN_WIDTH */}
+          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-3 sm:p-5">
+            <div className="h-full min-w-[420px]">
+              <TicketIntelligenceChat ticketId={ticket.id} />
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

@@ -86,6 +86,7 @@ export const API_URLS = {
   },
   automations: {
     actions: "/automations/actions",
+    ticketActions: "/automations/ticket-actions",
     hubspotTickets: "/automations/hubspot/tickets",
     channels: "/automations/channels",
     rules: "/automations/rules",
