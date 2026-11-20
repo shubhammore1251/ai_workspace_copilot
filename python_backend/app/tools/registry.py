@@ -170,6 +170,13 @@ ACTION_CATALOG: dict[str, dict[str, object]] = {
         "user_action_id": "gmail.send_draft",
         "ticket_assistant": True,
     },
+    "GMAIL_LIST_DRAFTS": {
+        "provider": "gmail",
+        "label": "List drafts",
+        "description": "Internal operation used to populate the Send Draft selector.",
+        "user_action_id": "gmail.list_drafts",
+        "ticket_assistant": False,
+    },
     "SLACK_LIST_CONVERSATIONS": {
         "provider": "slack",
         "label": "List channels",
@@ -267,6 +274,13 @@ ACTION_CATALOG: dict[str, dict[str, object]] = {
         "label": "Retrieve object schema",
         "description": "Retrieve a HubSpot CRM object schema.",
         "user_action_id": "hubspot.retrieve.object.schema",
+        "ticket_assistant": False,
+    },
+    "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE": {
+        "provider": "hubspot",
+        "label": "Retrieve ticket pipelines",
+        "description": "Retrieve pipelines and stages for a HubSpot CRM object type.",
+        "user_action_id": "hubspot.retrieve.ticket.pipelines",
         "ticket_assistant": False,
     },
     # Ticket actions for Inbox sync and Ticket Assistant.

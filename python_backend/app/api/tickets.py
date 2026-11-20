@@ -20,6 +20,7 @@ from app.models.ticket_intelligence import (
 from app.schemas.tickets import TicketCreate, TicketResponse, TicketListResponse
 from app.services.ticket_ingestion import detect_duplicate, customer_history
 from app.services.ticket_contract import normalize_ticket_fields
+from app.services.gmail_action_arguments import normalize_gmail_send_arguments
 from app.services.ticket_cache_service import (
     get_ticket_list_cache,
     set_ticket_list_cache,
@@ -639,6 +640,450 @@ class TicketChatRequest(BaseModel):
     email_composition: dict | None = None
 
 
+@router.get("/{ticket_id}/chat/action-metadata")
+def get_ticket_chat_action_metadata(
+    ticket_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Load live Gmail draft and HubSpot ticket-property metadata."""
+    from app.models.connector_connection import ConnectorConnection
+    from app.models.integration_catalog import (
+        IntegrationActionCatalog,
+        IntegrationCatalog,
+    )
+    from app.services.composio_tool_service import execute_composio_tool_for_connection
+
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+        )
+    )
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Connected account not found.")
+
+    def run_read(action_name: str, arguments: dict):
+        from app.tools.registry import catalog_action
+
+        action = catalog_action(action_name, connection.provider)
+        metadata_only = action_name in {
+            "GMAIL_LIST_DRAFTS",
+            "HUBSPOT_RETRIEVE_OBJECT_SCHEMA",
+            "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE",
+        }
+        if not action or (not action.get("ticket_assistant") and not metadata_only):
+            raise HTTPException(
+                status_code=403,
+                detail=f"{action_name} is not enabled for Ticket Assistant.",
+            )
+        integration = db.get(IntegrationCatalog, connection.provider)
+        catalog = db.get(IntegrationActionCatalog, action_name)
+        if (
+            integration is None
+            or integration.status != "active"
+            or not integration.is_enabled
+            or not integration.is_implemented
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="This provider is disabled in the integration catalog. Enable it in Connections settings.",
+            )
+        if catalog is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This action is not registered in the database catalog yet. Run `python -m scripts.seed_integration_catalog` in the backend to sync the reviewed actions.",
+            )
+        if not catalog.is_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="This action is disabled in the integration catalog. Enable it in the integration action settings.",
+            )
+        return execute_composio_tool_for_connection(
+            db, connection, action_name, arguments, expected_access="read"
+        )
+
+    if connection.provider == "gmail":
+        drafts = run_read("GMAIL_LIST_DRAFTS", {"max_results": 50})
+        return {"provider": "gmail", "drafts": drafts}
+    if connection.provider == "slack":
+        channels = run_read("SLACK_LIST_CONVERSATIONS", {})
+        if isinstance(channels, dict):
+            channels = channels.get("channels") or channels.get("data") or channels
+        return {"provider": "slack", "channels": channels}
+    if connection.provider == "hubspot":
+        schema = run_read("HUBSPOT_RETRIEVE_OBJECT_SCHEMA", {"objectType": "tickets"})
+
+        def unwrap_provider_payload(value):
+            if isinstance(value, str):
+                try:
+                    return unwrap_provider_payload(json.loads(value))
+                except (TypeError, ValueError):
+                    return value
+            if isinstance(value, dict):
+                for key in ("data", "response", "result", "output"):
+                    nested = value.get(key)
+                    if isinstance(nested, (dict, list, str)):
+                        unwrapped = unwrap_provider_payload(nested)
+                        if isinstance(unwrapped, (dict, list)):
+                            return unwrapped
+                return value
+            return value
+
+        normalized_schema = unwrap_provider_payload(schema)
+
+        def find_properties(value):
+            if isinstance(value, dict):
+                properties = value.get("properties")
+                if isinstance(properties, list):
+                    return properties
+                if isinstance(properties, dict):
+                    return [
+                        {"name": name, **(prop if isinstance(prop, dict) else {})}
+                        for name, prop in properties.items()
+                    ]
+                for nested in value.values():
+                    found = find_properties(nested)
+                    if found:
+                        return found
+            elif isinstance(value, list):
+                for nested in value:
+                    found = find_properties(nested)
+                    if found:
+                        return found
+            return []
+
+        properties = find_properties(normalized_schema)
+        fields = {}
+        priority_property = next(
+            (
+                prop
+                for prop in properties
+                if isinstance(prop, dict)
+                and str(prop.get("name") or prop.get("propertyName") or "")
+                == "hs_ticket_priority"
+            ),
+            None,
+        )
+        if priority_property:
+            fields["hs_ticket_priority"] = {
+                "label": priority_property.get("label") or "Priority",
+                "options": [
+                    {
+                        "label": str(
+                            option.get("label")
+                            or option.get("name")
+                            or option.get("value")
+                        ),
+                        "value": str(option.get("value") or option.get("id") or ""),
+                    }
+                    for option in (
+                        priority_property.get("options")
+                        or priority_property.get("optionList")
+                        or []
+                    )
+                    if isinstance(option, dict)
+                    and (
+                        option.get("value") is not None or option.get("id") is not None
+                    )
+                ],
+            }
+
+        pipeline_response = run_read(
+            "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE",
+            {"objectType": "tickets"},
+        )
+        normalized_pipelines = unwrap_provider_payload(pipeline_response)
+
+        def find_pipeline_list(value):
+            if isinstance(value, list):
+                if value and any(
+                    isinstance(item, dict)
+                    and ("stages" in item or "pipelineId" in item)
+                    for item in value
+                ):
+                    return value
+                for nested in value:
+                    found = find_pipeline_list(nested)
+                    if found:
+                        return found
+            elif isinstance(value, dict):
+                for key in ("results", "pipelines", "items"):
+                    candidate = value.get(key)
+                    if isinstance(candidate, list):
+                        return candidate
+                for nested in value.values():
+                    found = find_pipeline_list(nested)
+                    if found:
+                        return found
+            return []
+
+        pipeline_items = find_pipeline_list(normalized_pipelines)
+        pipelines = []
+        for item in pipeline_items:
+            if not isinstance(item, dict):
+                continue
+            pipeline_id = item.get("id") or item.get("pipelineId")
+            if pipeline_id is None:
+                continue
+            stages = []
+            for stage in item.get("stages") or []:
+                if not isinstance(stage, dict):
+                    continue
+                stage_id = stage.get("id") or stage.get("stageId")
+                if stage_id is None:
+                    continue
+                stages.append(
+                    {
+                        "value": str(stage_id),
+                        "label": str(
+                            stage.get("label") or stage.get("name") or stage_id
+                        ),
+                    }
+                )
+            pipelines.append(
+                {
+                    "value": str(pipeline_id),
+                    "label": str(item.get("label") or item.get("name") or pipeline_id),
+                    "stages": stages,
+                }
+            )
+
+        return {
+            "provider": "hubspot",
+            "fields": fields,
+            "pipelines": pipelines,
+            "metadata_available": bool(
+                fields.get("hs_ticket_priority", {}).get("options")
+            )
+            and bool(pipelines),
+        }
+    raise HTTPException(
+        status_code=400, detail="Metadata is not available for this provider."
+    )
+
+
+class TicketChatStructuredActionRequest(BaseModel):
+    connection_id: uuid.UUID
+    action_name: str = Field(min_length=3, max_length=160)
+    arguments: dict = Field(default_factory=dict, max_length=80)
+    conversation_id: uuid.UUID | None = None
+
+
+@router.post("/{ticket_id}/chat/actions", dependencies=[Depends(require_csrf)])
+def execute_ticket_chat_structured_action(
+    ticket_id: uuid.UUID,
+    payload: TicketChatStructuredActionRequest,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Validate and enqueue an explicitly submitted Ticket Assistant form action."""
+    from app.models.connector_connection import ConnectorConnection
+    from app.models.integration_catalog import (
+        IntegrationActionCatalog,
+        IntegrationCatalog,
+    )
+    from app.models.ticket_chat_execution import TicketChatExecution
+    from app.models.ticket_intelligence import (
+        TicketConversation,
+        TicketConversationMessage,
+    )
+    from app.tools.registry import (
+        catalog_action,
+        classify_tool_name,
+        provider_for_tool_name,
+    )
+    from app.workers.tasks import execute_ticket_structured_action
+
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+
+    action_name = payload.action_name.strip().upper()
+    action = catalog_action(action_name)
+    if not action or not action.get("ticket_assistant"):
+        raise HTTPException(
+            status_code=403, detail="This action is not enabled for Ticket Assistant."
+        )
+
+    provider = str(action["provider"])
+    connection = db.scalar(
+        select(ConnectorConnection).where(
+            ConnectorConnection.id == payload.connection_id,
+            ConnectorConnection.user_id == user.id,
+            ConnectorConnection.provider == provider,
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+        )
+    )
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Connected account not found.")
+    access = classify_tool_name(action_name, provider)
+    if (
+        access not in {"read", "write"}
+        or provider_for_tool_name(action_name) != provider
+    ):
+        raise HTTPException(
+            status_code=403, detail="This action is blocked by the tool access policy."
+        )
+    if access == "write" and connection.purpose != "general":
+        raise HTTPException(
+            status_code=403,
+            detail="Write actions require a general-purpose connection.",
+        )
+
+    integration = db.get(IntegrationCatalog, provider)
+    catalog_entry = db.get(IntegrationActionCatalog, action_name)
+    if (
+        integration is None
+        or integration.status != "active"
+        or not integration.is_enabled
+        or not integration.is_implemented
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="This provider is disabled in the integration catalog.",
+        )
+    if catalog_entry is None:
+        raise HTTPException(
+            status_code=409,
+            detail="This action is not registered in the database catalog. Run the integration catalog seeder.",
+        )
+    if not catalog_entry.is_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="This action is disabled in the integration action settings.",
+        )
+
+    args = dict(payload.arguments or {})
+    required_by_action = {
+        "GMAIL_SEND_EMAIL": ("to", "subject", "body"),
+        "GMAIL_SEND_DRAFT": ("draft_id",),
+        "SLACK_CHAT_POST_MESSAGE": ("channel", "text"),
+        "SLACK_FETCH_CONVERSATION_HISTORY": ("channel",),
+        "HUBSPOT_SEARCH_TICKETS": ("query",),
+        "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA": ("query",),
+        "HUBSPOT_CREATE_TICKET": ("subject", "content"),
+        "HUBSPOT_UPDATE_TICKET": ("ticket_id", "properties"),
+        "HUBSPOT_CREATE_NOTE": ("body", "associations"),
+    }
+    missing = [
+        key
+        for key in required_by_action.get(action_name, ())
+        if args.get(key) in (None, "", [], {})
+    ]
+    if missing:
+        raise HTTPException(
+            status_code=422, detail=f"Required fields are missing: {', '.join(missing)}"
+        )
+    if action_name == "GMAIL_FETCH_EMAILS":
+        count = args.get("max_results", 5)
+        if not isinstance(count, int) or count not in (3, 5, 10):
+            raise HTTPException(
+                status_code=422, detail="Email count must be 3, 5, or 10."
+            )
+        args["max_results"] = count
+    if action_name == "GMAIL_SEND_EMAIL":
+        args = normalize_gmail_send_arguments(args)
+    if (
+        action_name == "SLACK_CHAT_POST_MESSAGE"
+        and not str(args.get("text", "")).strip()
+    ):
+        raise HTTPException(status_code=422, detail="Message cannot be empty.")
+
+    if payload.conversation_id:
+        conversation = db.scalar(
+            select(TicketConversation).where(
+                TicketConversation.id == payload.conversation_id,
+                TicketConversation.ticket_id == ticket.id,
+                TicketConversation.user_id == user.id,
+            )
+        )
+        if conversation is None:
+            raise HTTPException(
+                status_code=404, detail="Ticket conversation not found."
+            )
+    else:
+        conversation = TicketConversation(
+            ticket_id=ticket.id,
+            user_id=user.id,
+            title=f"{provider.title()} {action_name.replace('_', ' ').title()}",
+        )
+        db.add(conversation)
+        db.flush()
+
+    message = TicketConversationMessage(
+        conversation_id=conversation.id,
+        role="user",
+        content=f"Submitted {provider.title()} action: {action.get('label') or action_name}",
+        citations=[],
+        tool_selection={
+            "provider": provider,
+            "action_name": action_name,
+            "connection_id": str(connection.id),
+            "structured_form": True,
+            "arguments": args,
+        },
+    )
+    db.add(message)
+    db.flush()
+
+    execution = TicketChatExecution(
+        ticket_id=ticket.id,
+        conversation_id=conversation.id,
+        user_id=user.id,
+        user_message_id=message.id,
+        selected_connection_id=connection.id,
+        selected_action_name=action_name,
+        action_arguments=args,
+        status="queued",
+    )
+    db.add(execution)
+    conversation.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(execution)
+
+    try:
+        task = execute_ticket_structured_action.apply_async(args=[str(execution.id)])
+        execution.celery_task_id = task.id
+        db.commit()
+    except Exception as exc:
+        logger.exception(
+            "Could not enqueue Ticket Assistant action execution_id=%s", execution.id
+        )
+        execution.status = "failed"
+        execution.error_message = "The action could not be queued. Please retry."
+        execution.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail="The background worker is unavailable. Please retry.",
+        ) from exc
+
+    return {
+        "ticket_id": str(ticket.id),
+        "conversation_id": str(conversation.id),
+        "execution_id": str(execution.id),
+        "provider": provider,
+        "action_name": action_name,
+        "status": execution.status,
+    }
+
+
 @router.get("/{ticket_id}/intelligence")
 def get_ticket_intelligence(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
     ticket = db.scalar(
@@ -1012,6 +1457,8 @@ def get_ticket_chat_execution(
         "conversation_id": str(execution.conversation_id),
         "status": execution.status,
         "error": execution.error_message,
+        "result": execution.action_result,
+        "action_name": execution.selected_action_name,
         "pending_action": pending_action,
         "created_at": execution.created_at,
         "started_at": execution.started_at,

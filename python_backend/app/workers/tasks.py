@@ -1493,3 +1493,207 @@ def schedule_support_insights_refreshes() -> dict[str, int]:
         "skipped_unchanged": skipped_unchanged,
         "failed_to_enqueue": failed_to_enqueue,
     }
+
+
+@celery_app.task(
+    bind=True,
+    name="awc.execute_ticket_structured_action",
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
+    """Execute a user-submitted Ticket Assistant form action in the worker."""
+    from app.models.ticket_chat_execution import TicketChatExecution
+    from app.models.connector_connection import ConnectorConnection
+    from app.models.integration_catalog import (
+        IntegrationActionCatalog,
+        IntegrationCatalog,
+    )
+    from app.tools.registry import (
+        catalog_action,
+        classify_tool_name,
+        provider_for_tool_name,
+    )
+    from app.services.composio_tool_service import execute_composio_tool_for_connection
+
+    execution_uuid = uuid.UUID(execution_id)
+    with SessionLocal() as db:
+        execution = db.scalar(
+            select(TicketChatExecution)
+            .where(TicketChatExecution.id == execution_uuid)
+            .with_for_update()
+        )
+        if execution is None:
+            return {"status": "missing", "execution_id": execution_id}
+        if execution.status in {"completed", "failed"}:
+            return {"status": execution.status, "execution_id": execution_id}
+        if not execution.selected_connection_id or not execution.selected_action_name:
+            execution.status = "failed"
+            execution.error_message = (
+                "The queued provider action is missing its connection or action."
+            )
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "failed", "execution_id": execution_id}
+
+        execution.status = "running"
+        execution.started_at = datetime.now(timezone.utc)
+        execution.celery_task_id = self.request.id
+        db.commit()
+
+        try:
+            action_name = execution.selected_action_name.strip().upper()
+            action = catalog_action(action_name)
+            if not action or not action.get("ticket_assistant"):
+                raise PermissionError(
+                    "This action is no longer enabled for Ticket Assistant."
+                )
+            provider = str(action["provider"])
+            connection = db.scalar(
+                select(ConnectorConnection).where(
+                    ConnectorConnection.id == execution.selected_connection_id,
+                    ConnectorConnection.user_id == execution.user_id,
+                    ConnectorConnection.provider == provider,
+                    ConnectorConnection.status == "connected",
+                    ConnectorConnection.connected_account_id.is_not(None),
+                )
+            )
+            if connection is None:
+                raise PermissionError("The connected account is no longer available.")
+            access = classify_tool_name(action_name, provider)
+            if (
+                access not in {"read", "write"}
+                or provider_for_tool_name(action_name) != provider
+            ):
+                raise PermissionError(
+                    "This action is blocked by the tool access policy."
+                )
+            if access == "write" and connection.purpose != "general":
+                raise PermissionError(
+                    "Write actions require a general-purpose connection."
+                )
+
+            integration = db.get(IntegrationCatalog, provider)
+            catalog_entry = db.get(IntegrationActionCatalog, action_name)
+            if (
+                integration is None
+                or integration.status != "active"
+                or not integration.is_enabled
+                or not integration.is_implemented
+            ):
+                raise PermissionError(
+                    "This provider is disabled in the integration catalog."
+                )
+            if catalog_entry is None or not catalog_entry.is_enabled:
+                raise PermissionError(
+                    "This action is missing or disabled in the integration catalog."
+                )
+
+            arguments = dict(execution.action_arguments or {})
+            result = execute_composio_tool_for_connection(
+                db, connection, action_name, arguments, expected_access=access
+            )
+
+            def find_provider_failure(value, depth=0):
+                if depth > 5 or not isinstance(value, dict):
+                    return None
+                if value.get("successful") is False or value.get("success") is False:
+                    return str(
+                        value.get("error")
+                        or value.get("message")
+                        or value.get("error_message")
+                        or "The provider reported an unsuccessful operation."
+                    )
+                for key in ("data", "response", "result", "output"):
+                    failure = find_provider_failure(value.get(key), depth + 1)
+                    if failure:
+                        return failure
+                if (
+                    value.get("error")
+                    and not value.get("data")
+                    and not value.get("result")
+                ):
+                    return str(value["error"])
+                return None
+
+            failure = find_provider_failure(result)
+            if failure:
+                raise RuntimeError(
+                    f"The provider did not confirm this action: {failure[:500]}"
+                )
+            execution.action_result = json.loads(json.dumps(result, default=str))
+            execution.status = "completed"
+            execution.error_message = None
+            from app.models.ticket_intelligence import TicketConversationMessage
+
+            action_name = execution.selected_action_name or "provider action"
+            provider = provider_for_tool_name(action_name) or "connected provider"
+            summary = {
+                "GMAIL_FETCH_EMAILS": "Fetched emails from the connected Gmail inbox.",
+                "GMAIL_SEND_EMAIL": "Email sent successfully.",
+                "GMAIL_SEND_DRAFT": "Gmail draft sent successfully.",
+                "SLACK_LIST_CONVERSATIONS": "Retrieved Slack channels.",
+                "SLACK_CHAT_POST_MESSAGE": "Slack message posted successfully.",
+                "SLACK_FETCH_CONVERSATION_HISTORY": "Retrieved channel messages.",
+                "HUBSPOT_SEARCH_TICKETS": "HubSpot ticket search completed.",
+                "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA": "HubSpot contact search completed.",
+                "HUBSPOT_CREATE_TICKET": "HubSpot ticket created successfully.",
+                "HUBSPOT_UPDATE_TICKET": "HubSpot ticket updated successfully.",
+                "HUBSPOT_CREATE_NOTE": "HubSpot internal note added successfully.",
+            }.get(action_name, f"{provider.title()} action completed successfully.")
+            db.add(
+                TicketConversationMessage(
+                    conversation_id=execution.conversation_id,
+                    role="assistant",
+                    content=summary,
+                    citations=[],
+                    tool_selection={
+                        "provider": provider,
+                        "action_name": action_name,
+                        "structured_action_result": True,
+                        "execution_id": str(execution.id),
+                        "result": execution.action_result,
+                    },
+                )
+            )
+        except Exception as exc:
+            logger.exception(
+                "Ticket Assistant background action failed execution_id=%s action=%s",
+                execution_id,
+                execution.selected_action_name,
+            )
+            execution.status = "failed"
+            execution.error_message = (
+                str(exc)[:1000]
+                if isinstance(exc, (PermissionError, ValueError))
+                or (
+                    isinstance(exc, RuntimeError)
+                    and str(exc).startswith("The provider did not confirm this action:")
+                )
+                else "The connected provider could not complete this action. Check the connection and provider logs."
+            )
+            execution.action_result = None
+            from app.models.ticket_intelligence import TicketConversationMessage
+
+            db.add(
+                TicketConversationMessage(
+                    conversation_id=execution.conversation_id,
+                    role="assistant",
+                    content=f"{execution.selected_action_name or 'Provider action'} failed: {execution.error_message}",
+                    citations=[],
+                    tool_selection={
+                        "provider": provider_for_tool_name(
+                            execution.selected_action_name or ""
+                        )
+                        or "provider",
+                        "action_name": execution.selected_action_name,
+                        "structured_action_error": True,
+                        "execution_id": str(execution.id),
+                    },
+                )
+            )
+        finally:
+            execution.completed_at = datetime.now(timezone.utc)
+            db.commit()
+
+        return {"status": execution.status, "execution_id": execution_id}

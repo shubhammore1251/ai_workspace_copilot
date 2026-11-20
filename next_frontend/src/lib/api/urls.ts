@@ -44,6 +44,7 @@ export const API_URLS = {
     lookup: "/tickets/lookup",
     intelligence: (ticketId: string) => `/tickets/${id(ticketId)}/intelligence`,
     chat: (ticketId: string) => `/tickets/${id(ticketId)}/chat`,
+    chatAction: (ticketId: string) => `/tickets/${id(ticketId)}/chat/actions`,
     chatExecution: (ticketId: string, executionId: string) =>
       `/tickets/${id(ticketId)}/chat/executions/${id(executionId)}`,
     retryChatExecution: (ticketId: string, executionId: string) =>

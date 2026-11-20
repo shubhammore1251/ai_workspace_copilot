@@ -21,9 +21,11 @@ def test_seed_integration_catalog_inserts_all_selected_providers_and_actions():
         result = seed_integration_catalog(db)
 
         assert result.integrations_inserted == 5
-        assert result.actions_inserted == 24
+        assert result.actions_inserted == len(ACTION_CATALOG)
         assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 24
+        assert db.scalar(
+            select(func.count()).select_from(IntegrationActionCatalog)
+        ) == len(ACTION_CATALOG)
 
         gmail = db.get(IntegrationCatalog, "gmail")
         slack = db.get(IntegrationCatalog, "slack")
@@ -34,9 +36,15 @@ def test_seed_integration_catalog_inserts_all_selected_providers_and_actions():
         assert gmail is not None and gmail.is_enabled and gmail.is_implemented
         assert slack is not None and slack.is_enabled and slack.is_implemented
         assert hubspot is not None and hubspot.is_enabled and hubspot.is_implemented
-        assert trello is not None and not trello.is_enabled and not trello.is_implemented
+        assert (
+            trello is not None and not trello.is_enabled and not trello.is_implemented
+        )
         assert trello.status == "unavailable"
-        assert zendesk is not None and not zendesk.is_enabled and not zendesk.is_implemented
+        assert (
+            zendesk is not None
+            and not zendesk.is_enabled
+            and not zendesk.is_implemented
+        )
         assert zendesk.status == "unavailable"
 
         gmail_read = db.get(IntegrationActionCatalog, "GMAIL_FETCH_EMAILS")
@@ -71,14 +79,19 @@ def test_seed_is_idempotent_and_preserves_database_auth_config_id():
         second = seed_integration_catalog(db)
 
         assert first.integrations_inserted == 5
-        assert first.actions_inserted == 24
+        assert first.actions_inserted == len(ACTION_CATALOG)
         assert second.integrations_inserted == 0
         assert second.actions_inserted == 0
         assert second.integrations_updated == 5
-        assert second.actions_updated == 24
-        assert db.get(IntegrationCatalog, "gmail").auth_config_id == "database-managed-auth-config"
+        assert second.actions_updated == len(ACTION_CATALOG)
+        assert (
+            db.get(IntegrationCatalog, "gmail").auth_config_id
+            == "database-managed-auth-config"
+        )
         assert db.scalar(select(func.count()).select_from(IntegrationCatalog)) == 5
-        assert db.scalar(select(func.count()).select_from(IntegrationActionCatalog)) == 24
+        assert db.scalar(
+            select(func.count()).select_from(IntegrationActionCatalog)
+        ) == len(ACTION_CATALOG)
 
 
 def test_seed_disables_obsolete_composio_slugs():
@@ -109,8 +122,13 @@ def test_seed_disables_obsolete_composio_slugs():
 
         seed_integration_catalog(db)
 
-        assert db.get(IntegrationActionCatalog, "GMAIL_SEARCH_EMAILS").is_enabled is False
-        assert db.get(IntegrationActionCatalog, "SLACK_REPLY_TO_MESSAGE").is_enabled is False
+        assert (
+            db.get(IntegrationActionCatalog, "GMAIL_SEARCH_EMAILS").is_enabled is False
+        )
+        assert (
+            db.get(IntegrationActionCatalog, "SLACK_REPLY_TO_MESSAGE").is_enabled
+            is False
+        )
         enabled = {
             row.action_name
             for row in db.scalars(select(IntegrationActionCatalog)).all()

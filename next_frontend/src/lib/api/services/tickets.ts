@@ -133,9 +133,15 @@ export interface TicketConversationSummary {
 }
 
 export interface TicketToolSelection {
-  connection_id: string;
+  connection_id?: string;
   provider?: string;
   action_name: string;
+  arguments?: Record<string, unknown>;
+  structured_form?: boolean;
+  structured_action_result?: boolean;
+  structured_action_error?: boolean;
+  execution_id?: string;
+  result?: unknown;
 }
 
 export interface TicketConversationAttachment {
@@ -178,6 +184,8 @@ export interface TicketChatExecutionStatus {
   id: string;
   status: "queued" | "running" | "completed" | "failed";
   error: string | null;
+  result?: unknown;
+  action_name?: string | null;
   conversation_id: string;
   pending_action?: {
     id: string;
@@ -193,6 +201,15 @@ export interface TicketChatExecutionStatus {
     requested_at: string;
     expires_at: string;
   } | null;
+}
+
+export interface TicketStructuredActionResponse {
+  ticket_id: string;
+  conversation_id: string;
+  execution_id: string;
+  provider: string;
+  action_name: string;
+  status: "queued" | "running";
 }
 
 export const ticketsApi = {
@@ -274,6 +291,66 @@ export const ticketsApi = {
       { timeout: 30000 },
     );
   },
+
+  executeChatAction: (
+    ticketId: string,
+    payload: {
+      connection_id: string;
+      action_name: string;
+      arguments: Record<string, unknown>;
+      conversation_id?: string | null;
+    },
+  ) =>
+    apiPost<TicketStructuredActionResponse>(
+      API_URLS.tickets.chatAction(ticketId),
+      payload,
+      { timeout: 15000 },
+    ),
+
+  actionMetadata: (ticketId: string, connectionId: string) =>
+    apiGet<{
+      provider: string;
+      channels?:
+        | Array<{
+            id?: string;
+            name?: string;
+            num_members?: number;
+            member_count?: number;
+            purpose?: string;
+            topic?: string | { value?: string };
+          }>
+        | {
+            channels?: Array<{
+              id?: string;
+              name?: string;
+              num_members?: number;
+              member_count?: number;
+              purpose?: string;
+              topic?: string | { value?: string };
+            }>;
+            data?: Array<{
+              id?: string;
+              name?: string;
+              num_members?: number;
+              member_count?: number;
+              purpose?: string;
+              topic?: string | { value?: string };
+            }>;
+          };
+      drafts?: unknown;
+      fields?: Record<
+        string,
+        { label: string; options: { label: string; value: string }[] }
+      >;
+      pipelines?: {
+        value: string;
+        label: string;
+        stages: { value: string; label: string }[];
+      }[];
+      metadata_available?: boolean;
+    }>(`${API_URLS.tickets.detail(ticketId)}/chat/action-metadata`, {
+      params: { connection_id: connectionId },
+    }),
 
   chatExecution: (
     ticketId: string,

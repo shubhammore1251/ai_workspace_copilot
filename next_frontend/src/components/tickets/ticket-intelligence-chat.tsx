@@ -50,6 +50,8 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { Textarea } from "@/components/ui/textarea";
+import { TicketChatActionForm } from "@/components/tickets/tool-actions/ticket-chat-action-form";
+
 import {
   Sheet,
   SheetContent,
@@ -71,7 +73,7 @@ import {
   type TicketConversationSummary,
 } from "@/lib/api/services/tickets";
 
-type Props = { ticketId: string };
+type Props = { ticketId: string; contactEmail?: string | null };
 
 type DisplayAttachment = {
   id: string;
@@ -241,7 +243,46 @@ function normalizeConversations(
   return Array.isArray(response) ? response : response.items || [];
 }
 
-export function TicketIntelligenceChat({ ticketId }: Props) {
+function actionFieldLabel(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function actionFieldValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) return value.map(actionFieldValue).join(", ");
+  if (typeof value === "object")
+    return Object.entries(value as Record<string, unknown>)
+      .map(([k, v]) => `${actionFieldLabel(k)}: ${actionFieldValue(v)}`)
+      .join(" · ");
+  return String(value);
+}
+function structuredResultRows(
+  value: unknown,
+  depth = 0,
+): Array<Record<string, unknown>> {
+  if (depth > 5 || value == null) return [];
+  if (Array.isArray(value))
+    return value.filter(
+      (v): v is Record<string, unknown> => !!v && typeof v === "object",
+    );
+  if (typeof value !== "object") return [];
+  const record = value as Record<string, unknown>;
+  for (const key of ["messages", "emails", "channels", "results", "items"]) {
+    if (Array.isArray(record[key]))
+      return (record[key] as unknown[]).filter(
+        (v): v is Record<string, unknown> => !!v && typeof v === "object",
+      );
+  }
+  for (const key of ["data", "response", "result", "output"]) {
+    const rows = structuredResultRows(record[key], depth + 1);
+    if (rows.length) return rows;
+  }
+  return [];
+}
+
+export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const [conversations, setConversations] = useState<
     TicketConversationSummary[]
   >([]);
@@ -440,7 +481,7 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
     setAvailableActions([]);
     setSelectedActionName("");
     if (!selected) return;
-    
+
     automationRulesApi
       .ticketActions(selected.id)
       .then((result) => {
@@ -1491,6 +1532,117 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
                         {message.content}
                       </p>
                     )}
+                    {message.tool_selection?.structured_form &&
+                      message.role === "user" && (
+                        <div className="mt-3 min-w-[240px] rounded-xl border border-primary-foreground/20 bg-black/10 p-3 text-xs">
+                          <p className="mb-2 font-semibold">
+                            {actionFieldLabel(
+                              message.tool_selection.action_name,
+                            )}{" "}
+                            · Submitted
+                          </p>
+                          <div className="space-y-1.5">
+                            {Object.entries(
+                              message.tool_selection.arguments || {},
+                            )
+                              .filter(
+                                ([key]) =>
+                                  !["max_results", "limit"].includes(key),
+                              )
+                              .map(([key, value]) => (
+                                <div
+                                  key={key}
+                                  className="grid grid-cols-[76px_minmax(0,1fr)] gap-2"
+                                >
+                                  <span className="text-primary-foreground/65">
+                                    {actionFieldLabel(key)}
+                                  </span>
+                                  <span className="whitespace-pre-wrap break-words">
+                                    {actionFieldValue(value)}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+                    {message.tool_selection?.structured_action_result && (
+                      <div className="mt-3 w-full min-w-[260px] max-w-2xl rounded-xl border border-border bg-background p-3 text-foreground">
+                        <p className="mb-2 text-xs font-semibold">
+                          {actionFieldLabel(message.tool_selection.action_name)}{" "}
+                          · Result
+                        </p>
+                        {(() => {
+                          const rows = structuredResultRows(
+                            message.tool_selection?.result,
+                          );
+                          return rows.length ? (
+                            <div className="space-y-2">
+                              {rows.slice(0, 10).map((row, index) => {
+                                const title = String(
+                                  row.subject ||
+                                    row.name ||
+                                    row.channel_name ||
+                                    row.email ||
+                                    row.text ||
+                                    row.title ||
+                                    `Result ${index + 1}`,
+                                );
+                                const detail = String(
+                                  row.from ||
+                                    row.sender ||
+                                    row.user_name ||
+                                    row.purpose ||
+                                    row.topic ||
+                                    row.snippet ||
+                                    row.content ||
+                                    "",
+                                );
+                                const date = String(
+                                  row.date ||
+                                    row.timestamp ||
+                                    row.created_at ||
+                                    "",
+                                );
+                                return (
+                                  <article
+                                    key={String(
+                                      row.id || row.message_id || index,
+                                    )}
+                                    className="rounded-lg border border-border bg-muted/30 p-2.5"
+                                  >
+                                    <div className="flex items-start justify-between gap-3">
+                                      <p className="text-sm font-medium">
+                                        {title}
+                                      </p>
+                                      {date && (
+                                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                                          {date}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {detail && (
+                                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
+                                        {detail}
+                                      </p>
+                                    )}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              The provider operation completed successfully.
+                            </p>
+                          );
+                        })()}
+                      </div>
+                    )}
+                    {message.tool_selection?.structured_action_error && (
+                      <div className="mt-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                        The provider action failed. Review the submitted details
+                        and correct the inputs before retrying.
+                      </div>
+                    )}
                     {message.role === "assistant" && message.tool_retry && (
                       <div className="mt-3">
                         <p className="text-xs text-muted-foreground">
@@ -2159,55 +2311,89 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
             </Select>
           </div>
 
-          {selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL" && (
-            <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
-              <p className="text-sm font-medium">Email recipients</p>
-              <input
-                value={emailTo}
-                onChange={(event) => setEmailTo(event.target.value)}
-                placeholder="To (comma-separated)"
-                disabled={sending}
-                autoComplete="email"
-                className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          {selectedAction &&
+            selectedToolId &&
+            [
+              "GMAIL_SEND_EMAIL",
+              "GMAIL_FETCH_EMAILS",
+              "GMAIL_SEND_DRAFT",
+              "SLACK_LIST_CONVERSATIONS",
+              "SLACK_CHAT_POST_MESSAGE",
+              "SLACK_FETCH_CONVERSATION_HISTORY",
+              "HUBSPOT_SEARCH_TICKETS",
+              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+              "HUBSPOT_CREATE_TICKET",
+              "HUBSPOT_UPDATE_TICKET",
+              "HUBSPOT_CREATE_NOTE",
+            ].includes(selectedActionName.toUpperCase()) && (
+              <TicketChatActionForm
+                ticketId={ticketId}
+                connectionId={selectedToolId}
+                actionName={selectedActionName}
+                contactEmail={contactEmail}
+                conversationId={activeConversationId}
+                onCompleted={async (_result, conversationId, executionId) => {
+                  // The worker commits the assistant result before the execution
+                  // status becomes completed. Fetch the exact conversation
+                  // returned by the enqueue endpoint, not a possibly stale
+                  // activeConversationId captured when the form mounted.
+                  setActiveConversationId(conversationId);
+                  let latest = await ticketsApi.conversation(
+                    ticketId,
+                    conversationId,
+                  );
+                  for (let attempt = 0; attempt < 4; attempt++) {
+                    const hasLatestAction = (latest.messages || []).some(
+                      (message) =>
+                        message.tool_selection?.execution_id === executionId &&
+                        (message.tool_selection?.structured_action_result ||
+                          message.tool_selection?.structured_action_error),
+                    );
+                    if (hasLatestAction) break;
+                    await new Promise((resolve) =>
+                      window.setTimeout(resolve, 300),
+                    );
+                    latest = await ticketsApi.conversation(
+                      ticketId,
+                      conversationId,
+                    );
+                  }
+                  setMessages(latest.messages || []);
+                  const history = await ticketsApi.conversations(ticketId);
+                  setConversations(normalizeConversations(history));
+                }}
               />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  value={emailCc}
-                  onChange={(event) => setEmailCc(event.target.value)}
-                  placeholder="CC (optional)"
-                  disabled={sending}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-                <input
-                  value={emailBcc}
-                  onChange={(event) => setEmailBcc(event.target.value)}
-                  placeholder="BCC (optional)"
-                  disabled={sending}
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Describe the email in the message box below, or ask the
-                assistant to reuse its previous draft. The assistant will
-                prepare the subject and body for your review; sending still
-                requires approval.
-              </p>
-            </div>
-          )}
+            )}
 
-          <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder={
-              selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL"
-                ? 'Describe the email to draft, e.g. "Write a polite update about the refund investigation" or "Use your previous response as the email body"…'
-                : "Ask about this ticket…"
-            }
-            rows={3}
-            maxLength={10000}
-            disabled={sending}
-            className="max-h-56 min-h-[76px] resize-y"
-          />
+          {(!selectedAction ||
+            !selectedToolId ||
+            ![
+              "GMAIL_SEND_EMAIL",
+              "GMAIL_FETCH_EMAILS",
+              "GMAIL_SEND_DRAFT",
+              "SLACK_LIST_CONVERSATIONS",
+              "SLACK_CHAT_POST_MESSAGE",
+              "SLACK_FETCH_CONVERSATION_HISTORY",
+              "HUBSPOT_SEARCH_TICKETS",
+              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+              "HUBSPOT_CREATE_TICKET",
+              "HUBSPOT_UPDATE_TICKET",
+              "HUBSPOT_CREATE_NOTE",
+            ].includes(selectedActionName.toUpperCase())) && (
+            <Textarea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={
+                selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL"
+                  ? 'Describe the email to draft, e.g. "Write a polite update about the refund investigation" or "Use your previous response as the email body"…'
+                  : "Ask about this ticket…"
+              }
+              rows={3}
+              maxLength={10000}
+              disabled={sending}
+              className="max-h-56 min-h-[76px] resize-y"
+            />
+          )}
 
           <div className="mt-2 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -2236,20 +2422,36 @@ export function TicketIntelligenceChat({ ticketId }: Props) {
               </p>
             </div>
 
-            <Button
-              type="submit"
-              size="sm"
-              disabled={
-                (!draft.trim() && selectedFiles.length === 0) || sending
-              }
-            >
-              {sending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="mr-2 h-4 w-4" />
-              )}
-              Send
-            </Button>
+            {(!selectedAction ||
+              !selectedToolId ||
+              ![
+                "GMAIL_SEND_EMAIL",
+                "GMAIL_FETCH_EMAILS",
+                "GMAIL_SEND_DRAFT",
+                "SLACK_LIST_CONVERSATIONS",
+                "SLACK_CHAT_POST_MESSAGE",
+                "SLACK_FETCH_CONVERSATION_HISTORY",
+                "HUBSPOT_SEARCH_TICKETS",
+                "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+                "HUBSPOT_CREATE_TICKET",
+                "HUBSPOT_UPDATE_TICKET",
+                "HUBSPOT_CREATE_NOTE",
+              ].includes(selectedActionName.toUpperCase())) && (
+              <Button
+                type="submit"
+                size="sm"
+                disabled={
+                  (!draft.trim() && selectedFiles.length === 0) || sending
+                }
+              >
+                {sending ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="mr-2 h-4 w-4" />
+                )}
+                Send
+              </Button>
+            )}
           </div>
         </form>
 

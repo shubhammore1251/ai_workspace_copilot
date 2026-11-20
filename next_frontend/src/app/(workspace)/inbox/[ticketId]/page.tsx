@@ -928,7 +928,7 @@ export default function TicketDetailPage() {
             </SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-hidden p-3 sm:p-5">
-            <TicketIntelligenceChat ticketId={ticket.id} />
+            <TicketIntelligenceChat ticketId={ticket.id} contactEmail={ticket.customer_email} />
           </div>
         </SheetContent> */}
         <SheetContent
@@ -982,7 +982,10 @@ export default function TicketDetailPage() {
           {/* Inner wrapper prevents child elements from squishing below MIN_WIDTH */}
           <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-3 sm:p-5">
             <div className="h-full min-w-[420px]">
-              <TicketIntelligenceChat ticketId={ticket.id} />
+              <TicketIntelligenceChat
+                ticketId={ticket.id}
+                contactEmail={ticket.customer_email}
+              />
             </div>
           </div>
         </SheetContent>
