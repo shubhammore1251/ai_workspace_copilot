@@ -331,21 +331,36 @@ function actionFieldValue(value: unknown): string {
   return String(value);
 }
 
-function decodeEmailText(value: string): string {
-  const candidate = value.replace(/-/g, "+").replace(/_/g, "/");
-  if (/^[A-Za-z0-9+/=\s]+$/.test(candidate) && candidate.length > 40) {
-    try {
-      const binary = atob(candidate);
-      const bytes = Uint8Array.from(binary, (character) =>
-        character.charCodeAt(0),
-      );
-      const decoded = new TextDecoder().decode(bytes);
-      if (/<(html|body|div|p|table|br)\b/i.test(decoded)) value = decoded;
-    } catch {
-      // The value was ordinary text, not base64-encoded content.
-    }
-  }
+function decodeBase64Url(value: string): string {
+  const compact = value
+    .replace(/\s+/g, "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  if (!compact || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return "";
 
+  try {
+    const padded = compact + "=".repeat((4 - (compact.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (character) =>
+      character.charCodeAt(0),
+    );
+    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    const printable = [...decoded].filter(
+      (character) =>
+        character === "\n" ||
+        character === "\r" ||
+        character === "\t" ||
+        character >= " ",
+    ).length;
+    return decoded && printable / Math.max(decoded.length, 1) > 0.85
+      ? decoded
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function cleanEmailText(value: string): string {
   return value
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -365,25 +380,98 @@ function decodeEmailText(value: string): string {
     .trim();
 }
 
+function decodeEmailText(value: string): string {
+  // Plain strings are already decoded. Base64 is decoded only at Gmail MIME
+  // `body.data` nodes, where the provider contract guarantees encoding.
+  return cleanEmailText(value);
+}
+
 function emailBodyText(value: unknown, depth = 0): string {
-  if (depth > 7 || value == null) return "";
-  if (typeof value === "string") return decodeEmailText(value);
+  if (depth > 10 || value == null) return "";
+  if (typeof value === "string") {
+    const compact = value.replace(/\s+/g, "");
+    if (compact.length > 32 && /^[A-Za-z0-9+/_=-]+$/.test(compact)) {
+      const decoded = decodeBase64Url(compact);
+      // Composio sometimes returns the encoded body directly instead of the
+      // Gmail MIME payload.body.data object. Decode only when the result looks
+      // like readable prose or HTML, avoiding accidental decoding of IDs.
+      if (decoded && /\s|<\/?[a-z][^>]*>/i.test(decoded)) {
+        return cleanEmailText(decoded);
+      }
+    }
+    return decodeEmailText(value);
+  }
   if (Array.isArray(value)) {
-    return value
+    const extracted = value
       .map((item) => emailBodyText(item, depth + 1))
-      .filter(Boolean)
-      .join(" ");
+      .filter(Boolean);
+    return extracted.join(" ");
   }
   if (typeof value !== "object") return "";
 
   const record = value as Record<string, unknown>;
-  for (const key of ["data", "text", "body", "html", "plain", "value"]) {
-    if (record[key] != null) {
-      const text = emailBodyText(record[key], depth + 1);
+  const mimeType = String(
+    record.mimeType || record.mime_type || "",
+  ).toLowerCase();
+  const body =
+    record.body && typeof record.body === "object"
+      ? (record.body as Record<string, unknown>)
+      : null;
+
+  // Gmail API payload parts store their content as Base64URL in body.data.
+  if (body && typeof body.data === "string") {
+    const decoded = decodeBase64Url(body.data);
+    if (decoded) return cleanEmailText(decoded);
+  }
+  if (
+    typeof record.data === "string" &&
+    (mimeType.startsWith("text/") || record.attachmentId)
+  ) {
+    const decoded = decodeBase64Url(record.data);
+    if (decoded) return cleanEmailText(decoded);
+  }
+
+  const parts = Array.isArray(record.parts) ? record.parts : [];
+  if (parts.length) {
+    const plainParts = parts.filter(
+      (part) =>
+        !!part &&
+        typeof part === "object" &&
+        String(
+          (part as Record<string, unknown>).mimeType || "",
+        ).toLowerCase() === "text/plain",
+    );
+    const htmlParts = parts.filter(
+      (part) =>
+        !!part &&
+        typeof part === "object" &&
+        String(
+          (part as Record<string, unknown>).mimeType || "",
+        ).toLowerCase() === "text/html",
+    );
+    const otherParts = parts.filter(
+      (part) => !plainParts.includes(part) && !htmlParts.includes(part),
+    );
+    for (const group of [plainParts, htmlParts, otherParts]) {
+      const text = emailBodyText(group, depth + 1);
       if (text) return text;
     }
   }
-  for (const key of ["parts", "payload", "content", "mimeType"]) {
+
+  for (const key of [
+    "textBody",
+    "text_body",
+    "plain",
+    "text",
+    "snippet",
+    "summary",
+    "ai_summary",
+  ]) {
+    if (typeof record[key] === "string" && record[key].trim()) {
+      return cleanEmailText(record[key] as string);
+    }
+  }
+  for (const key of ["payload", "body", "content", "data", "html", "value"]) {
     if (record[key] != null) {
       const text = emailBodyText(record[key], depth + 1);
       if (text) return text;
@@ -392,24 +480,45 @@ function emailBodyText(value: unknown, depth = 0): string {
   return "";
 }
 
+function createEmailSummary(value: string, maxLength = 260): string {
+  const content = value
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(
+      /\b(unsubscribe|manage preferences|view this email in your browser)\b[\s\S]*$/i,
+      "",
+    )
+    .replace(
+      /\b(on .*wrote:|-----original message-----|from: .*sent: .*to: .*subject:)[\s\S]*$/i,
+      "",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!content) return "No readable email summary is available.";
+
+  const sentences = content.match(/[^.!?]+[.!?]+(?:\s|$)/g) || [];
+  const concise = sentences.slice(0, 2).join(" ").trim() || content;
+  return concise.length > maxLength
+    ? `${concise.slice(0, maxLength - 1).trimEnd()}…`
+    : concise;
+}
+
 function emailSummary(row: Record<string, unknown>): string {
-  const explicit = [
-    row.summary,
-    row.ai_summary,
-    row.snippet,
-    row.preview,
-    row.body_preview,
-    row.purpose,
-    row.topic,
-  ]
+  const explicitSummary = [row.ai_summary, row.summary, row.purpose, row.topic]
     .map((value) => (typeof value === "string" ? value.trim() : ""))
     .find(Boolean);
+  if (explicitSummary) return createEmailSummary(explicitSummary, 220);
+
+  const snippet = [row.snippet, row.preview, row.body_preview]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean);
+  if (snippet) return createEmailSummary(snippet, 220);
+
   const body = emailBodyText(
     row.body ?? row.textBody ?? row.text_body ?? row.payload ?? row.content,
   );
-  const summary = explicit || body;
-  if (!summary) return "No message preview is available.";
-  return summary.length > 220 ? `${summary.slice(0, 217).trimEnd()}…` : summary;
+  return body
+    ? createEmailSummary(body, 220)
+    : "No readable email summary is available.";
 }
 
 function structuredResultRows(
@@ -463,6 +572,14 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   );
 
   const [selectedToolId, setSelectedToolId] = useState("");
+  const [toolPickerOpen, setToolPickerOpen] = useState(true);
+
+  const resetToolMode = () => {
+    setSelectedToolId("");
+    setSelectedActionName("");
+    setRevisionPendingActionId(null);
+    setToolPickerOpen(false);
+  };
 
   const [availableActions, setAvailableActions] = useState<AutomationAction[]>(
     [],
@@ -2521,89 +2638,105 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
             </div>
           )}
 
-          <div className="mb-2 flex w-full flex-col gap-2 sm:flex-row">
-            <Select
-              value={selectedToolId}
-              onValueChange={(value) => {
-                setRevisionPendingActionId(null);
-                setSelectedToolId(value);
-              }}
-              disabled={
-                sending ||
-                selectedFiles.length > 0 ||
-                connectedTools.length === 0
-              }
-            >
-              <SelectTrigger
-                aria-label="Select connected tool"
-                className="h-10 w-full rounded-lg bg-background text-sm shadow-sm sm:w-[230px]"
-              >
-                <SelectValue
-                  placeholder={
+          {toolPickerOpen ? (
+            <div className="mb-2 flex w-full items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
+                <Select
+                  value={selectedToolId}
+                  onValueChange={(value) => {
+                    setRevisionPendingActionId(null);
+                    setSelectedToolId(value);
+                  }}
+                  disabled={
+                    sending ||
+                    selectedFiles.length > 0 ||
                     connectedTools.length === 0
-                      ? "No connected tools"
-                      : "Select a tool"
-                  }
-                />
-              </SelectTrigger>
-              <SelectContent>
-                {connectedTools.map((tool) => (
-                  <SelectItem key={tool.id} value={tool.id}>
-                    {connectorToolLabel(tool)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={selectedActionName}
-              onValueChange={(value) => {
-                setRevisionPendingActionId(null);
-                setSelectedActionName(value);
-              }}
-              disabled={
-                !selectedToolId ||
-                sending ||
-                selectedFiles.length > 0 ||
-                visibleActions.length === 0
-              }
-            >
-              <SelectTrigger
-                aria-label="Select tool action"
-                className="h-10 min-w-0 w-full flex-1 rounded-lg bg-background text-sm shadow-sm"
-              >
-                <SelectValue
-                  placeholder={
-                    !selectedToolId
-                      ? "Select a tool first"
-                      : visibleActions.length === 0
-                        ? "No actions available"
-                        : "Select an action"
                   }
                 >
-                  {selectedAction?.label || selectedAction?.name}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {visibleActions.map((action) => (
-                  <SelectItem
-                    key={action.name}
-                    value={action.name}
-                    textValue={action.label || action.name}
+                  <SelectTrigger
+                    aria-label="Select connected tool"
+                    className="h-10 w-full rounded-lg bg-background text-sm shadow-sm sm:w-[230px]"
                   >
-                    <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
-                      <span className="truncate font-medium">
-                        {action.label || action.name}
-                      </span>
-                      <span className="line-clamp-2 max-w-[420px] text-xs text-muted-foreground">
-                        {action.description}
-                      </span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+                    <SelectValue
+                      placeholder={
+                        connectedTools.length === 0
+                          ? "No connected tools"
+                          : "Select a tool"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {connectedTools.map((tool) => (
+                      <SelectItem key={tool.id} value={tool.id}>
+                        {connectorToolLabel(tool)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={selectedActionName}
+                  onValueChange={(value) => {
+                    setRevisionPendingActionId(null);
+                    setSelectedActionName(value);
+                  }}
+                  disabled={
+                    !selectedToolId ||
+                    sending ||
+                    selectedFiles.length > 0 ||
+                    visibleActions.length === 0
+                  }
+                >
+                  <SelectTrigger
+                    aria-label="Select tool action"
+                    className="h-10 min-w-0 w-full flex-1 rounded-lg bg-background text-sm shadow-sm"
+                  >
+                    <SelectValue
+                      placeholder={
+                        !selectedToolId
+                          ? "Select a tool first"
+                          : visibleActions.length === 0
+                            ? "No actions available"
+                            : "Select an action"
+                      }
+                    >
+                      {selectedAction?.label || selectedAction?.name}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {visibleActions.map((action) => (
+                      <SelectItem
+                        key={action.name}
+                        value={action.name}
+                        textValue={action.label || action.name}
+                      >
+                        <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                          <span className="truncate font-medium">
+                            {action.label || action.name}
+                          </span>
+                          <span className="line-clamp-2 max-w-[420px] text-xs text-muted-foreground">
+                            {action.description}
+                          </span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-9 w-9 shrink-0 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                aria-label="Close tool mode and return to typing"
+                title="Back to typing"
+                onClick={resetToolMode}
+                disabled={sending || Boolean(actionBusy)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          ) : null}
 
           {selectedAction &&
             selectedToolId &&
@@ -2655,6 +2788,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   setMessages(latest.messages || []);
                   const history = await ticketsApi.conversations(ticketId);
                   setConversations(normalizeConversations(history));
+                  resetToolMode();
                 }}
               />
             )}
@@ -2709,6 +2843,18 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               >
                 <Paperclip className="mr-2 h-4 w-4" /> Attach
               </Button>
+
+              {!toolPickerOpen && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={sending || connectedTools.length === 0}
+                  onClick={() => setToolPickerOpen(true)}
+                >
+                  <Sparkles className="mr-2 h-4 w-4" /> Use a tool
+                </Button>
+              )}
 
               <p className="text-[11px] text-muted-foreground">
                 Ticket-scoped conversation · Recommendations require agent
@@ -2832,7 +2978,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
           if (!open) setSelectedEmail(null);
         }}
       >
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+        <DialogContent className="max-h-[85vh] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto [overflow-wrap:anywhere] sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="pr-6 text-base leading-6">
               {selectedEmail?.subject || "Email summary"}
@@ -2842,8 +2988,8 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               {selectedEmail?.date ? ` · ${selectedEmail.date}` : ""}
             </DialogDescription>
           </DialogHeader>
-          <div className="rounded-xl border bg-muted/30 p-4">
-            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground">
+          <div className="w-full min-w-0 overflow-x-hidden rounded-xl border bg-muted/30 p-4">
+            <p className="whitespace-pre-wrap break-all text-sm leading-6 text-foreground">
               {selectedEmail?.summary}
             </p>
           </div>

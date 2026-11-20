@@ -1593,6 +1593,18 @@ def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
             result = execute_composio_tool_for_connection(
                 db, connection, action_name, arguments, expected_access=access
             )
+            if action_name == "GMAIL_FETCH_EMAILS":
+                from app.services.gmail_email_summary_service import (
+                    normalize_and_summarize_gmail_result,
+                )
+
+                result = normalize_and_summarize_gmail_result(
+                    result,
+                    user_id=execution.user_id,
+                    ticket_id=execution.ticket_id,
+                    conversation_id=execution.conversation_id,
+                    execution_id=execution.id,
+                )
 
             def find_provider_failure(value, depth=0):
                 if depth > 5 or not isinstance(value, dict):
