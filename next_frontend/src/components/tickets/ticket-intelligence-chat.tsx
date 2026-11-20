@@ -25,6 +25,7 @@ import {
   Trash2,
   X,
   ExternalLink,
+  Eye,
   RefreshCw,
 } from "lucide-react";
 
@@ -48,6 +49,13 @@ import {
 } from "@/lib/api/services/pending-actions";
 
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 import { Textarea } from "@/components/ui/textarea";
 import { TicketChatActionForm } from "@/components/tickets/tool-actions/ticket-chat-action-form";
@@ -249,6 +257,70 @@ function actionFieldLabel(key: string): string {
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
+
+function friendlyActionLabel(actionName: string, result = false): string {
+  const labels: Record<string, { submitted: string; result: string }> = {
+    GMAIL_FETCH_EMAILS: { submitted: "Fetch emails", result: "Fetched emails" },
+    GMAIL_SEND_EMAIL: { submitted: "Send email", result: "Email sent" },
+    GMAIL_SEND_DRAFT: { submitted: "Send draft", result: "Draft sent" },
+    SLACK_LIST_CONVERSATIONS: {
+      submitted: "List channels",
+      result: "Channels",
+    },
+    SLACK_CHAT_POST_MESSAGE: {
+      submitted: "Post message",
+      result: "Message posted",
+    },
+    SLACK_FETCH_CONVERSATION_HISTORY: {
+      submitted: "Read messages",
+      result: "Channel messages",
+    },
+    HUBSPOT_SEARCH_TICKETS: {
+      submitted: "Search tickets",
+      result: "Ticket search results",
+    },
+    HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA: {
+      submitted: "Search contacts",
+      result: "Contact search results",
+    },
+    HUBSPOT_CREATE_TICKET: {
+      submitted: "Create ticket",
+      result: "Ticket created",
+    },
+    HUBSPOT_UPDATE_TICKET: {
+      submitted: "Update ticket",
+      result: "Ticket updated",
+    },
+    HUBSPOT_CREATE_NOTE: {
+      submitted: "Add internal note",
+      result: "Internal note added",
+    },
+  };
+  const label = labels[actionName];
+  return label
+    ? result
+      ? label.result
+      : label.submitted
+    : actionFieldLabel(
+        actionName.replace(/^(GMAIL|SLACK|HUBSPOT)_/, "").replaceAll("_", " "),
+      );
+}
+
+function isEmailDraftPrompt(message: DisplayMessage): boolean {
+  return (
+    message.role === "user" &&
+    /draft email subject and body for the currently open support ticket/i.test(
+      message.content,
+    )
+  );
+}
+
+function isEmailDraftResponse(message: DisplayMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    /^\s*Subject:\s*.+\n+\s*Body:\s*/i.test(message.content)
+  );
+}
 function actionFieldValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   if (Array.isArray(value)) return value.map(actionFieldValue).join(", ");
@@ -258,6 +330,88 @@ function actionFieldValue(value: unknown): string {
       .join(" · ");
   return String(value);
 }
+
+function decodeEmailText(value: string): string {
+  const candidate = value.replace(/-/g, "+").replace(/_/g, "/");
+  if (/^[A-Za-z0-9+/=\s]+$/.test(candidate) && candidate.length > 40) {
+    try {
+      const binary = atob(candidate);
+      const bytes = Uint8Array.from(binary, (character) =>
+        character.charCodeAt(0),
+      );
+      const decoded = new TextDecoder().decode(bytes);
+      if (/<(html|body|div|p|table|br)\b/i.test(decoded)) value = decoded;
+    } catch {
+      // The value was ordinary text, not base64-encoded content.
+    }
+  }
+
+  return value
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, code: string) =>
+      String.fromCharCode(Number(code)),
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function emailBodyText(value: unknown, depth = 0): string {
+  if (depth > 7 || value == null) return "";
+  if (typeof value === "string") return decodeEmailText(value);
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => emailBodyText(item, depth + 1))
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (typeof value !== "object") return "";
+
+  const record = value as Record<string, unknown>;
+  for (const key of ["data", "text", "body", "html", "plain", "value"]) {
+    if (record[key] != null) {
+      const text = emailBodyText(record[key], depth + 1);
+      if (text) return text;
+    }
+  }
+  for (const key of ["parts", "payload", "content", "mimeType"]) {
+    if (record[key] != null) {
+      const text = emailBodyText(record[key], depth + 1);
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+function emailSummary(row: Record<string, unknown>): string {
+  const explicit = [
+    row.summary,
+    row.ai_summary,
+    row.snippet,
+    row.preview,
+    row.body_preview,
+    row.purpose,
+    row.topic,
+  ]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean);
+  const body = emailBodyText(
+    row.body ?? row.textBody ?? row.text_body ?? row.payload ?? row.content,
+  );
+  const summary = explicit || body;
+  if (!summary) return "No message preview is available.";
+  return summary.length > 220 ? `${summary.slice(0, 217).trimEnd()}…` : summary;
+}
+
 function structuredResultRows(
   value: unknown,
   depth = 0,
@@ -292,6 +446,13 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   >(null);
 
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
+  const [selectedEmail, setSelectedEmail] = useState<{
+    subject: string;
+    sender: string;
+    date: string;
+    summary: string;
+    url: string;
+  } | null>(null);
 
   const [draft, setDraft] = useState("");
 
@@ -1497,6 +1658,15 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
             }
 
             return messages.map((message) => {
+              // AI drafting is an inline form-assist operation, not a chat turn.
+              // Keep its content out of the transcript; the final submitted
+              // values are shown in the user-side action card instead.
+              if (
+                isEmailDraftPrompt(message) ||
+                isEmailDraftResponse(message)
+              ) {
+                return null;
+              }
               const relatedActions =
                 approvalActionsByMessageId.get(message.id) || [];
               const relatedPendingActions = relatedActions.filter(
@@ -1527,19 +1697,23 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                         : `max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`
                     }
                   >
-                    {message.content && !hideApprovalInstruction && (
-                      <p className="whitespace-pre-wrap text-sm leading-6">
-                        {message.content}
-                      </p>
-                    )}
+                    {message.content &&
+                      !hideApprovalInstruction &&
+                      !message.tool_selection?.structured_form && (
+                        <p className="whitespace-pre-wrap text-sm leading-6">
+                          {message.content}
+                        </p>
+                      )}
                     {message.tool_selection?.structured_form &&
                       message.role === "user" && (
                         <div className="mt-3 min-w-[240px] rounded-xl border border-primary-foreground/20 bg-black/10 p-3 text-xs">
                           <p className="mb-2 font-semibold">
-                            {actionFieldLabel(
+                            {friendlyActionLabel(
                               message.tool_selection.action_name,
-                            )}{" "}
-                            · Submitted
+                              Boolean(
+                                message.tool_selection.structured_action_result,
+                              ),
+                            )}
                           </p>
                           <div className="space-y-1.5">
                             {Object.entries(
@@ -1563,13 +1737,55 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                 </div>
                               ))}
                           </div>
+                          {(() => {
+                            const messageIndex = messages.findIndex(
+                              (item) => item.id === message.id,
+                            );
+                            const draftSourceMessage = messages
+                              .slice(0, messageIndex)
+                              .reverse()
+                              .find(isEmailDraftResponse);
+                            const sources = (
+                              message.citations?.length
+                                ? message.citations
+                                : draftSourceMessage?.citations || []
+                            ).filter((citation) => citation.url);
+                            return sources.length > 0 ? (
+                              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-primary-foreground/20 pt-2">
+                                <span className="mr-1 text-[10px] font-medium text-primary-foreground/65">
+                                  Sources
+                                </span>
+                                {sources.map((citation, index) => (
+                                  <a
+                                    key={`${citation.url}-${index}`}
+                                    href={citation.url!}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={
+                                      citation.title ||
+                                      `Open source ${index + 1}`
+                                    }
+                                    aria-label={
+                                      citation.title ||
+                                      `Open source ${index + 1}`
+                                    }
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-primary-foreground/20 bg-primary-foreground/10 text-primary-foreground/90 transition-colors hover:bg-primary-foreground/20"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                ))}
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                     {message.tool_selection?.structured_action_result && (
                       <div className="mt-3 w-full min-w-[260px] max-w-2xl rounded-xl border border-border bg-background p-3 text-foreground">
                         <p className="mb-2 text-xs font-semibold">
-                          {actionFieldLabel(message.tool_selection.action_name)}{" "}
-                          · Result
+                          {friendlyActionLabel(
+                            message.tool_selection.action_name,
+                            true,
+                          )}
                         </p>
                         {(() => {
                           const rows = structuredResultRows(
@@ -1587,15 +1803,55 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                     row.title ||
                                     `Result ${index + 1}`,
                                 );
-                                const detail = String(
+                                const sender = String(
                                   row.from ||
                                     row.sender ||
-                                    row.user_name ||
-                                    row.purpose ||
-                                    row.topic ||
-                                    row.snippet ||
-                                    row.content ||
+                                    row.email ||
+                                    row.sender_email ||
                                     "",
+                                );
+                                const isGmailFetch =
+                                  message.tool_selection?.action_name ===
+                                  "GMAIL_FETCH_EMAILS";
+                                const detail = isGmailFetch
+                                  ? emailSummary(row)
+                                  : emailBodyText(
+                                      row.summary ||
+                                        row.ai_summary ||
+                                        row.snippet ||
+                                        row.preview ||
+                                        row.body_preview ||
+                                        row.purpose ||
+                                        row.topic ||
+                                        row.content ||
+                                        row.text ||
+                                        "",
+                                    );
+                                const emailId = String(
+                                  row.message_id ||
+                                    row.id ||
+                                    row.thread_id ||
+                                    row.messageId ||
+                                    row.threadId ||
+                                    "",
+                                );
+                                const subjectQuery = [
+                                  title ? `subject:(${title})` : "",
+                                  sender ? `from:(${sender})` : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ");
+                                const emailUrl = String(
+                                  row.web_url ||
+                                    row.html_url ||
+                                    row.message_url ||
+                                    row.gmail_url ||
+                                    row.permalink ||
+                                    (isGmailFetch && emailId
+                                      ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(emailId)}`
+                                      : isGmailFetch && subjectQuery
+                                        ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(subjectQuery)}`
+                                        : ""),
                                 );
                                 const date = String(
                                   row.date ||
@@ -1608,23 +1864,69 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                     key={String(
                                       row.id || row.message_id || index,
                                     )}
-                                    className="rounded-lg border border-border bg-muted/30 p-2.5"
+                                    className={
+                                      isGmailFetch
+                                        ? "rounded-xl border border-border/80 bg-card px-3.5 py-3 transition-colors hover:border-primary/30"
+                                        : "rounded-lg border border-border bg-muted/30 p-2.5"
+                                    }
                                   >
-                                    <div className="flex items-start justify-between gap-3">
-                                      <p className="text-sm font-medium">
-                                        {title}
-                                      </p>
-                                      {date && (
-                                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                                          {date}
-                                        </span>
+                                    <div className="flex items-start gap-3">
+                                      <div className="min-w-0 flex-1">
+                                        <p className="truncate text-sm font-semibold leading-5">
+                                          {title}
+                                        </p>
+                                        {sender && (
+                                          <p className="mt-1 truncate text-[11px] text-muted-foreground">
+                                            {sender}
+                                          </p>
+                                        )}
+                                        {date && (
+                                          <p className="mt-1 text-[10px] text-muted-foreground/80">
+                                            {date}
+                                          </p>
+                                        )}
+                                      </div>
+                                      {isGmailFetch && (
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="icon"
+                                          className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
+                                          aria-label={`View summary: ${title}`}
+                                          title="View email summary"
+                                          onClick={() =>
+                                            setSelectedEmail({
+                                              subject: title,
+                                              sender,
+                                              date,
+                                              summary:
+                                                detail ||
+                                                "No readable email content was returned.",
+                                              url: emailUrl,
+                                            })
+                                          }
+                                        >
+                                          <Eye className="h-4 w-4" />
+                                        </Button>
                                       )}
                                     </div>
-                                    {detail && (
-                                      <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
+                                    {!isGmailFetch && detail && (
+                                      <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
                                         {detail}
                                       </p>
                                     )}
+                                    {!isGmailFetch &&
+                                      emailUrl.startsWith("https://") && (
+                                        <a
+                                          href={emailUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                                        >
+                                          <ExternalLink className="h-3.5 w-3.5" />{" "}
+                                          Open
+                                        </a>
+                                      )}
                                   </article>
                                 );
                               })}
@@ -1728,14 +2030,6 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                         })}
                       </div>
                     )}
-                    {message.role === "user" && message.tool_selection && (
-                      <div className="mt-2 border-t border-primary-foreground/20 pt-2 text-[11px] font-medium text-primary-foreground/85">
-                        @
-                        {String(
-                          message.tool_selection.provider || "tool",
-                        ).toLowerCase()}
-                      </div>
-                    )}
 
                     {relatedPendingActions.map((action) => (
                       <div
@@ -1751,7 +2045,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           </span>
                         </div>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          @{action.provider.toLowerCase()} · {action.tool_name}
+                          {friendlyActionLabel(action.tool_name)}
                         </p>
                         <div className="mt-3 rounded-lg border bg-muted/30 p-3">
                           <p className="mb-2 text-xs font-semibold">
@@ -2532,6 +2826,43 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
           </div>
         </div>
       )}
+      <Dialog
+        open={selectedEmail !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedEmail(null);
+        }}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="pr-6 text-base leading-6">
+              {selectedEmail?.subject || "Email summary"}
+            </DialogTitle>
+            <DialogDescription>
+              {selectedEmail?.sender}
+              {selectedEmail?.date ? ` · ${selectedEmail.date}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-xl border bg-muted/30 p-4">
+            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-foreground">
+              {selectedEmail?.summary}
+            </p>
+          </div>
+          {selectedEmail?.url.startsWith("https://") && (
+            <div className="flex justify-end">
+              <Button asChild>
+                <a
+                  href={selectedEmail.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink className="mr-2 h-4 w-4" />
+                  Open email in Gmail
+                </a>
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
       <Sheet
         open={citationDrawerMessage !== null}
         onOpenChange={handleCitationDrawerOpenChange}
