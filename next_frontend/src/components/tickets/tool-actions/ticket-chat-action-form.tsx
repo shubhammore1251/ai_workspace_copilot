@@ -36,6 +36,28 @@ type Channel = {
   topic?: string | { value?: string };
 };
 
+function normalizeSlackChannels(value: unknown): Channel[] {
+  if (Array.isArray(value)) {
+    return value.filter(
+      (item): item is Channel =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item),
+    );
+  }
+
+  if (!value || typeof value !== "object") return [];
+
+  const record = value as Record<string, unknown>;
+  for (const key of ["channels", "data", "items", "results"]) {
+    const nested = record[key];
+    if (nested !== undefined && nested !== value) {
+      const normalized = normalizeSlackChannels(nested);
+      if (normalized.length > 0 || Array.isArray(nested)) return normalized;
+    }
+  }
+
+  return [];
+}
+
 type HubSpotPipeline = {
   value: string;
   label: string;
@@ -123,7 +145,7 @@ function readStoredSlackChannels(connectionId: string): Channel[] {
     const stored = window.localStorage.getItem(
       `ticket-chat-slack-channels:${connectionId}`,
     );
-    return stored ? (JSON.parse(stored) as Channel[]) : [];
+    return stored ? normalizeSlackChannels(JSON.parse(stored)) : [];
   } catch {
     return [];
   }
@@ -217,13 +239,7 @@ export function TicketChatActionForm({
       .then((metadata) => {
         if (cancelled) return;
         if (action === "SLACK_CHAT_POST_MESSAGE") {
-          const raw = metadata.channels as
-            | { channels?: Channel[]; data?: Channel[] }
-            | Channel[]
-            | undefined;
-          const items = Array.isArray(raw)
-            ? raw
-            : raw?.channels || raw?.data || [];
+          const items = normalizeSlackChannels(metadata.channels);
           setChannels(items);
           window.localStorage.setItem(
             `ticket-chat-slack-channels:${connectionId}`,
@@ -318,7 +334,7 @@ export function TicketChatActionForm({
         ...(filter.trim() ? { subject: filter.trim() } : {}),
       };
     } else if (action === "SLACK_LIST_CONVERSATIONS") {
-      args = {};
+      args = { limit: Number(count) };
     } else if (action === "SLACK_CHAT_POST_MESSAGE") {
       if (!channel || !body.trim()) {
         toast.error("Choose a channel and enter a message.");
@@ -429,12 +445,7 @@ export function TicketChatActionForm({
         queued.execution_id,
       );
       if (action === "SLACK_LIST_CONVERSATIONS") {
-        const raw = actionResult as
-          | { data?: Channel[]; channels?: Channel[] }
-          | Channel[];
-        const items = Array.isArray(raw)
-          ? raw
-          : raw?.channels || raw?.data || [];
+        const items = normalizeSlackChannels(actionResult);
         setChannels(items);
         window.localStorage.setItem(
           `ticket-chat-slack-channels:${connectionId}`,
@@ -737,8 +748,26 @@ export function TicketChatActionForm({
         )}
         {action === "SLACK_LIST_CONVERSATIONS" && (
           <>
-            <p className="text-sm text-muted-foreground">
-              No fields to fill — this action needs nothing from you.
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                Channels to fetch
+              </span>
+              {["3", "5", "10"].map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setCount(value)}
+                  disabled={busy}
+                  aria-pressed={count === value}
+                  className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${count === value ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
+                >
+                  {value}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Fetch only the selected number of channels from your Slack
+              workspace.
             </p>
             <Button
               type="button"
@@ -747,7 +776,7 @@ export function TicketChatActionForm({
               className="justify-self-end"
             >
               <Play className="mr-2 h-4 w-4" />
-              Run
+              {busy ? "Fetching…" : "Fetch channels"}
             </Button>
           </>
         )}

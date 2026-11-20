@@ -521,6 +521,77 @@ function emailSummary(row: Record<string, unknown>): string {
     : "No readable email summary is available.";
 }
 
+function slackMessageText(row: Record<string, unknown>): string {
+  const candidates = [
+    row.text,
+    row.message,
+    row.content,
+    row.body,
+    row.message_text,
+  ];
+  for (const candidate of candidates) {
+    const text = emailBodyText(candidate);
+    if (text) {
+      return text
+        .replace(/<@([A-Z0-9]+)>/g, "@$1")
+        .replace(/<#([A-Z0-9]+)\|([^>]+)>/g, "#$2")
+        .replace(/<((?:https?:\/\/)[^>|]+)(?:\|([^>]+))?>/g, "$2 ($1)")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/_([^_]+)_/g, "$1")
+        .replace(/~([^~]+)~/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+  }
+
+  const blocks = row.blocks;
+  if (Array.isArray(blocks)) {
+    const text = blocks
+      .map((block) => {
+        if (!block || typeof block !== "object") return "";
+        const record = block as Record<string, unknown>;
+        return emailBodyText(record.text ?? record.elements ?? record.fields);
+      })
+      .filter(Boolean)
+      .join(" ");
+    if (text) return text;
+  }
+  return "";
+}
+
+function slackMessageSummary(row: Record<string, unknown>): string {
+  const explicit = [row.ai_summary, row.summary, row.preview, row.snippet]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find(Boolean);
+  const content = explicit || slackMessageText(row);
+  return content
+    ? createEmailSummary(content, 180)
+    : "No message preview is available.";
+}
+
+function slackChannelSummary(row: Record<string, unknown>): string {
+  const readText = (value: unknown): string => {
+    if (typeof value === "string") return value.trim();
+    if (!value || typeof value !== "object") return "";
+    const record = value as Record<string, unknown>;
+    for (const key of ["value", "text", "description", "purpose", "topic"]) {
+      if (typeof record[key] === "string" && record[key].trim())
+        return String(record[key]).trim();
+    }
+    return "";
+  };
+
+  const description =
+    [
+      readText(row.purpose),
+      readText(row.description),
+      readText(row.topic),
+    ].find(Boolean) || "";
+  return description
+    ? createEmailSummary(description, 160)
+    : "No channel description available.";
+}
+
 function structuredResultRows(
   value: unknown,
   depth = 0,
@@ -561,6 +632,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
     date: string;
     summary: string;
     url: string;
+    kind?: "email" | "slack";
   } | null>(null);
 
   const [draft, setDraft] = useState("");
@@ -1908,9 +1980,81 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           const rows = structuredResultRows(
                             message.tool_selection?.result,
                           );
+                          const actionName = String(
+                            message.tool_selection?.action_name || "",
+                          ).toUpperCase();
+                          if (actionName === "SLACK_LIST_CONVERSATIONS") {
+                            return (
+                              <div className="space-y-3">
+                                <div>
+                                  <p className="text-xs font-semibold">
+                                    Channels
+                                  </p>
+                                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                    {rows.length}{" "}
+                                    {rows.length === 1 ? "channel" : "channels"}{" "}
+                                    fetched
+                                  </p>
+                                </div>
+                                {rows.length ? (
+                                  <div className="space-y-2">
+                                    {rows.map((row, index) => {
+                                      const name = String(
+                                        row.name ||
+                                          row.channel_name ||
+                                          row.display_name ||
+                                          `Channel ${index + 1}`,
+                                      );
+                                      const members =
+                                        row.num_members ??
+                                        row.member_count ??
+                                        row.members_count;
+                                      return (
+                                        <article
+                                          key={String(
+                                            row.id || row.channel_id || name,
+                                          )}
+                                          className="rounded-lg border border-border bg-card px-3 py-2.5"
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <p className="truncate text-sm font-semibold">
+                                              #{name.replace(/^#/, "")}
+                                            </p>
+                                            {members != null && (
+                                              <span className="shrink-0 text-[10px] text-muted-foreground">
+                                                {String(members)} members
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
+                                            {slackChannelSummary(row)}
+                                          </p>
+                                        </article>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <p className="text-xs text-muted-foreground">
+                                    No Slack channels were returned.
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
                           return rows.length ? (
                             <div className="space-y-2">
                               {rows.slice(0, 10).map((row, index) => {
+                                const isGmailFetch =
+                                  message.tool_selection?.action_name ===
+                                  "GMAIL_FETCH_EMAILS";
+                                const isSlackFetch =
+                                  String(
+                                    message.tool_selection?.action_name || "",
+                                  ).toUpperCase() ===
+                                  "SLACK_FETCH_CONVERSATION_HISTORY";
+                                const slackText = isSlackFetch
+                                  ? slackMessageText(row)
+                                  : "";
                                 const title = String(
                                   row.subject ||
                                     row.name ||
@@ -1918,32 +2062,35 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                     row.email ||
                                     row.text ||
                                     row.title ||
-                                    `Result ${index + 1}`,
+                                    (isSlackFetch
+                                      ? `Message ${index + 1}`
+                                      : `Result ${index + 1}`),
                                 );
                                 const sender = String(
                                   row.from ||
                                     row.sender ||
+                                    row.user_name ||
+                                    row.username ||
                                     row.email ||
                                     row.sender_email ||
                                     "",
                                 );
-                                const isGmailFetch =
-                                  message.tool_selection?.action_name ===
-                                  "GMAIL_FETCH_EMAILS";
                                 const detail = isGmailFetch
                                   ? emailSummary(row)
-                                  : emailBodyText(
-                                      row.summary ||
-                                        row.ai_summary ||
-                                        row.snippet ||
-                                        row.preview ||
-                                        row.body_preview ||
-                                        row.purpose ||
-                                        row.topic ||
-                                        row.content ||
-                                        row.text ||
-                                        "",
-                                    );
+                                  : isSlackFetch
+                                    ? slackMessageSummary(row)
+                                    : emailBodyText(
+                                        row.summary ||
+                                          row.ai_summary ||
+                                          row.snippet ||
+                                          row.preview ||
+                                          row.body_preview ||
+                                          row.purpose ||
+                                          row.topic ||
+                                          row.content ||
+                                          row.text ||
+                                          "",
+                                      );
                                 const emailId = String(
                                   row.message_id ||
                                     row.id ||
@@ -1974,6 +2121,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                   row.date ||
                                     row.timestamp ||
                                     row.created_at ||
+                                    row.ts ||
                                     "",
                                 );
                                 return (
@@ -1982,7 +2130,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                       row.id || row.message_id || index,
                                     )}
                                     className={
-                                      isGmailFetch
+                                      isGmailFetch || isSlackFetch
                                         ? "rounded-xl border border-border/80 bg-card px-3.5 py-3 transition-colors hover:border-primary/30"
                                         : "rounded-lg border border-border bg-muted/30 p-2.5"
                                     }
@@ -2003,23 +2151,32 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                           </p>
                                         )}
                                       </div>
-                                      {isGmailFetch && (
+                                      {(isGmailFetch || isSlackFetch) && (
                                         <Button
                                           type="button"
                                           variant="ghost"
                                           size="icon"
                                           className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
-                                          aria-label={`View summary: ${title}`}
-                                          title="View email summary"
+                                          aria-label={`View ${isSlackFetch ? "message" : "email"} details: ${title}`}
+                                          title={
+                                            isSlackFetch
+                                              ? "View message details"
+                                              : "View email summary"
+                                          }
                                           onClick={() =>
                                             setSelectedEmail({
                                               subject: title,
                                               sender,
                                               date,
-                                              summary:
-                                                detail ||
-                                                "No readable email content was returned.",
-                                              url: emailUrl,
+                                              summary: isSlackFetch
+                                                ? slackText ||
+                                                  "No readable message content was returned."
+                                                : detail ||
+                                                  "No readable email content was returned.",
+                                              url: isSlackFetch ? "" : emailUrl,
+                                              kind: isSlackFetch
+                                                ? "slack"
+                                                : "email",
                                             })
                                           }
                                         >
@@ -2027,11 +2184,18 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                         </Button>
                                       )}
                                     </div>
-                                    {!isGmailFetch && detail && (
-                                      <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
+                                    {isSlackFetch && (
+                                      <p className="mt-2 line-clamp-2 text-xs leading-5 text-muted-foreground">
                                         {detail}
                                       </p>
                                     )}
+                                    {!isGmailFetch &&
+                                      !isSlackFetch &&
+                                      detail && (
+                                        <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
+                                          {detail}
+                                        </p>
+                                      )}
                                     {!isGmailFetch &&
                                       emailUrl.startsWith("https://") && (
                                         <a
@@ -2981,7 +3145,10 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
         <DialogContent className="max-h-[85vh] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto [overflow-wrap:anywhere] sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="pr-6 text-base leading-6">
-              {selectedEmail?.subject || "Email summary"}
+              {selectedEmail?.subject ||
+                (selectedEmail?.kind === "slack"
+                  ? "Slack message"
+                  : "Email summary")}
             </DialogTitle>
             <DialogDescription>
               {selectedEmail?.sender}
