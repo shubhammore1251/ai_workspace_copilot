@@ -998,6 +998,10 @@ def execute_ticket_chat_structured_action(
                 status_code=422, detail="Email count must be 3, 5, or 10."
             )
         args["max_results"] = count
+        # Manual Ticket Assistant fetches always read the recent Primary Inbox,
+        # regardless of read/unread state. The ingestion worker has its own
+        # unread + 30-day query and must remain independent.
+        args["query"] = "in:inbox category:primary"
     if action_name == "GMAIL_SEND_EMAIL":
         args = normalize_gmail_send_arguments(args)
     if (

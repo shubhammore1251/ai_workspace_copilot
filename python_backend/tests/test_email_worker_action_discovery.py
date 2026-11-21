@@ -93,6 +93,8 @@ def test_fetch_builds_only_supported_arguments(monkeypatch):
     assert next_token == "next"
     assert fake_tools.execution["arguments"] == {
         "user_id": "me",
+        # Celery ingestion remains limited to unread Primary Inbox mail from
+        # the last 30 days; manual Ticket Assistant fetch uses a different query.
         "query": "in:inbox category:primary is:unread newer_than:30d",
         "max_results": 20,
         "page_token": "previous",

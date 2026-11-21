@@ -1645,6 +1645,12 @@ def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
                 )
 
             arguments = dict(execution.action_arguments or {})
+            if action_name == "GMAIL_FETCH_EMAILS":
+                # Enforce the manual-fetch scope at execution time as well as
+                # request time: latest Primary Inbox messages, read or unread.
+                # Automated ingestion intentionally uses a separate query
+                # (unread Primary Inbox messages newer than 30 days).
+                arguments["query"] = "in:inbox category:primary"
             if action_name == "HUBSPOT_CREATE_NOTE":
                 from app.services.hubspot_note_service import (
                     bind_hubspot_note_to_ticket,
