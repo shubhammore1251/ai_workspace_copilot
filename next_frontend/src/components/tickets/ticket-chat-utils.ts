@@ -1,6 +1,9 @@
 import type { ConnectorConnection } from "@/lib/api/services/connectors";
 import type { PendingAction } from "@/lib/api/services/pending-actions";
-import type { TicketConversationSummary } from "@/lib/api/services/tickets";
+import type {
+  TicketConversationMessage,
+  TicketConversationSummary,
+} from "@/lib/api/services/tickets";
 
 /**
  * Pure formatting and provider-payload helpers used by the ticket chat.
@@ -225,3 +228,71 @@ export function actionResultStatus(actionName: string): "sent" | "posted" | "cre
   return "read";
 }
 
+
+/**
+ * Associates pending approvals with the assistant message for the user turn
+ * that initiated them. Legacy actions without an origin ID are attached once.
+ */
+export function buildApprovalActionsByMessageId(
+  messages: TicketConversationMessage[],
+  pendingActions: PendingAction[],
+  conversationId: string | null,
+): Map<string, PendingAction[]> {
+  const actionsByMessageId = new Map<string, PendingAction[]>();
+  const claimedOriginMessageIds = new Set<string>();
+  const approvalInstructionPattern =
+    /approval\s+(?:is\s+)?required|review\s+the\s+pending\s+action|this action needs your approval/i;
+
+  messages.forEach((candidate, candidateIndex) => {
+    if (
+      candidate.role !== "assistant" ||
+      !approvalInstructionPattern.test(candidate.content)
+    ) {
+      return;
+    }
+
+    const originatingUserMessage = messages
+      .slice(0, candidateIndex)
+      .reverse()
+      .find((item) => item.role === "user");
+
+    if (!originatingUserMessage) return;
+
+    const originMessageId = originatingUserMessage.id;
+    if (claimedOriginMessageIds.has(originMessageId)) return;
+    claimedOriginMessageIds.add(originMessageId);
+
+    const matchingActions = pendingActions.filter(
+      (action) =>
+        action.ticket_conversation_id === conversationId &&
+        action.ticket_origin_message_id === originMessageId,
+    );
+
+    if (matchingActions.length > 0) {
+      actionsByMessageId.set(candidate.id, matchingActions);
+    }
+  });
+
+  const legacyActions = pendingActions.filter(
+    (action) =>
+      action.ticket_conversation_id === conversationId &&
+      !action.ticket_origin_message_id,
+  );
+
+  if (legacyActions.length > 0) {
+    const firstApprovalMessage = messages.find(
+      (candidate) =>
+        candidate.role === "assistant" &&
+        approvalInstructionPattern.test(candidate.content),
+    );
+
+    if (firstApprovalMessage) {
+      actionsByMessageId.set(firstApprovalMessage.id, [
+        ...(actionsByMessageId.get(firstApprovalMessage.id) || []),
+        ...legacyActions,
+      ]);
+    }
+  }
+
+  return actionsByMessageId;
+}

@@ -24,9 +24,8 @@ import {
   Sparkles,
   Trash2,
   X,
-  ExternalLink,
-  Eye,
   RefreshCw,
+  ExternalLink,
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -60,6 +59,12 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { TicketChatActionForm } from "@/components/tickets/tool-actions/ticket-chat-action-form";
 import { TicketToolCard } from "@/components/tickets/tool-actions/ticket-tool-card";
+import {
+  TicketStructuredActionResult,
+  type SelectedToolRecord,
+} from "@/components/tickets/tool-actions/ticket-structured-action-result";
+import { TicketPendingApprovalCard } from "@/components/tickets/tool-actions/ticket-pending-approval-card";
+import { actionFieldValue } from "@/components/tickets/ticket-chat-result-utils";
 
 import {
   Sheet,
@@ -84,15 +89,14 @@ import {
 
 import {
   actionFieldLabel,
+  buildApprovalActionsByMessageId,
   actionProviderLabel,
-  actionResultStatus,
   approvalEntries,
   approvalFieldLabel,
   approvalPreviewIssue,
   approvalValue,
   connectorToolLabel,
   friendlyActionLabel,
-  isMeaningfulApprovalValue,
   normalizeConversations,
 } from "@/components/tickets/ticket-chat-utils";
 
@@ -135,339 +139,6 @@ function isEmailDraftResponse(message: DisplayMessage): boolean {
     /^\s*Subject:\s*.+\n+\s*Body:\s*/i.test(message.content)
   );
 }
-function actionFieldValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (Array.isArray(value)) return value.map(actionFieldValue).join(", ");
-  if (typeof value === "object")
-    return Object.entries(value as Record<string, unknown>)
-      .map(([k, v]) => `${actionFieldLabel(k)}: ${actionFieldValue(v)}`)
-      .join(" · ");
-  return String(value);
-}
-
-function decodeBase64Url(value: string): string {
-  const compact = value
-    .replace(/\s+/g, "")
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-  if (!compact || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return "";
-
-  try {
-    const padded = compact + "=".repeat((4 - (compact.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (character) =>
-      character.charCodeAt(0),
-    );
-    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    const printable = [...decoded].filter(
-      (character) =>
-        character === "\n" ||
-        character === "\r" ||
-        character === "\t" ||
-        character >= " ",
-    ).length;
-    return decoded && printable / Math.max(decoded.length, 1) > 0.85
-      ? decoded
-      : "";
-  } catch {
-    return "";
-  }
-}
-
-function cleanEmailText(value: string): string {
-  return value
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;|&#160;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code: string) =>
-      String.fromCharCode(Number(code)),
-    )
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function decodeEmailText(value: string): string {
-  // Plain strings are already decoded. Base64 is decoded only at Gmail MIME
-  // `body.data` nodes, where the provider contract guarantees encoding.
-  return cleanEmailText(value);
-}
-
-function emailBodyText(value: unknown, depth = 0): string {
-  if (depth > 10 || value == null) return "";
-  if (typeof value === "string") {
-    const compact = value.replace(/\s+/g, "");
-    if (compact.length > 32 && /^[A-Za-z0-9+/_=-]+$/.test(compact)) {
-      const decoded = decodeBase64Url(compact);
-      // Composio sometimes returns the encoded body directly instead of the
-      // Gmail MIME payload.body.data object. Decode only when the result looks
-      // like readable prose or HTML, avoiding accidental decoding of IDs.
-      if (decoded && /\s|<\/?[a-z][^>]*>/i.test(decoded)) {
-        return cleanEmailText(decoded);
-      }
-    }
-    return decodeEmailText(value);
-  }
-  if (Array.isArray(value)) {
-    const extracted = value
-      .map((item) => emailBodyText(item, depth + 1))
-      .filter(Boolean);
-    return extracted.join(" ");
-  }
-  if (typeof value !== "object") return "";
-
-  const record = value as Record<string, unknown>;
-  const mimeType = String(
-    record.mimeType || record.mime_type || "",
-  ).toLowerCase();
-  const body =
-    record.body && typeof record.body === "object"
-      ? (record.body as Record<string, unknown>)
-      : null;
-
-  // Gmail API payload parts store their content as Base64URL in body.data.
-  if (body && typeof body.data === "string") {
-    const decoded = decodeBase64Url(body.data);
-    if (decoded) return cleanEmailText(decoded);
-  }
-  if (
-    typeof record.data === "string" &&
-    (mimeType.startsWith("text/") || record.attachmentId)
-  ) {
-    const decoded = decodeBase64Url(record.data);
-    if (decoded) return cleanEmailText(decoded);
-  }
-
-  const parts = Array.isArray(record.parts) ? record.parts : [];
-  if (parts.length) {
-    const plainParts = parts.filter(
-      (part) =>
-        !!part &&
-        typeof part === "object" &&
-        String(
-          (part as Record<string, unknown>).mimeType || "",
-        ).toLowerCase() === "text/plain",
-    );
-    const htmlParts = parts.filter(
-      (part) =>
-        !!part &&
-        typeof part === "object" &&
-        String(
-          (part as Record<string, unknown>).mimeType || "",
-        ).toLowerCase() === "text/html",
-    );
-    const otherParts = parts.filter(
-      (part) => !plainParts.includes(part) && !htmlParts.includes(part),
-    );
-    for (const group of [plainParts, htmlParts, otherParts]) {
-      const text = emailBodyText(group, depth + 1);
-      if (text) return text;
-    }
-  }
-
-  for (const key of [
-    "textBody",
-    "text_body",
-    "plain",
-    "text",
-    "snippet",
-    "summary",
-    "ai_summary",
-  ]) {
-    if (typeof record[key] === "string" && record[key].trim()) {
-      return cleanEmailText(record[key] as string);
-    }
-  }
-  for (const key of ["payload", "body", "content", "data", "html", "value"]) {
-    if (record[key] != null) {
-      const text = emailBodyText(record[key], depth + 1);
-      if (text) return text;
-    }
-  }
-  return "";
-}
-
-function createEmailSummary(value: string, maxLength = 260): string {
-  const content = value
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(
-      /\b(unsubscribe|manage preferences|view this email in your browser)\b[\s\S]*$/i,
-      "",
-    )
-    .replace(
-      /\b(on .*wrote:|-----original message-----|from: .*sent: .*to: .*subject:)[\s\S]*$/i,
-      "",
-    )
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!content) return "No readable email summary is available.";
-
-  const sentences = content.match(/[^.!?]+[.!?]+(?:\s|$)/g) || [];
-  const concise = sentences.slice(0, 2).join(" ").trim() || content;
-  return concise.length > maxLength
-    ? `${concise.slice(0, maxLength - 1).trimEnd()}…`
-    : concise;
-}
-
-function emailSummary(row: Record<string, unknown>): string {
-  const explicitSummary = [row.ai_summary, row.summary, row.purpose, row.topic]
-    .map((value) => (typeof value === "string" ? value.trim() : ""))
-    .find(Boolean);
-  if (explicitSummary) return createEmailSummary(explicitSummary, 220);
-
-  const snippet = [row.snippet, row.preview, row.body_preview]
-    .map((value) => (typeof value === "string" ? value.trim() : ""))
-    .find(Boolean);
-  if (snippet) return createEmailSummary(snippet, 220);
-
-  const body = emailBodyText(
-    row.body ?? row.textBody ?? row.text_body ?? row.payload ?? row.content,
-  );
-  return body
-    ? createEmailSummary(body, 220)
-    : "No readable email summary is available.";
-}
-
-function slackMessageText(row: Record<string, unknown>): string {
-  const candidates = [
-    row.text,
-    row.message,
-    row.content,
-    row.body,
-    row.message_text,
-  ];
-  for (const candidate of candidates) {
-    const text = emailBodyText(candidate);
-    if (text) {
-      return text
-        .replace(/<@([A-Z0-9]+)>/g, "@$1")
-        .replace(/<#([A-Z0-9]+)\|([^>]+)>/g, "#$2")
-        .replace(/<((?:https?:\/\/)[^>|]+)(?:\|([^>]+))?>/g, "$2 ($1)")
-        .replace(/\*([^*]+)\*/g, "$1")
-        .replace(/_([^_]+)_/g, "$1")
-        .replace(/~([^~]+)~/g, "$1")
-        .replace(/\s+/g, " ")
-        .trim();
-    }
-  }
-
-  const blocks = row.blocks;
-  if (Array.isArray(blocks)) {
-    const text = blocks
-      .map((block) => {
-        if (!block || typeof block !== "object") return "";
-        const record = block as Record<string, unknown>;
-        return emailBodyText(record.text ?? record.elements ?? record.fields);
-      })
-      .filter(Boolean)
-      .join(" ");
-    if (text) return text;
-  }
-  return "";
-}
-
-function slackMessageSummary(row: Record<string, unknown>): string {
-  const explicit = [row.ai_summary, row.summary, row.preview, row.snippet]
-    .map((value) => (typeof value === "string" ? value.trim() : ""))
-    .find(Boolean);
-  const content = explicit || slackMessageText(row);
-  return content
-    ? createEmailSummary(content, 180)
-    : "No message preview is available.";
-}
-
-function slackChannelSummary(row: Record<string, unknown>): string {
-  const readText = (value: unknown): string => {
-    if (typeof value === "string") return value.trim();
-    if (!value || typeof value !== "object") return "";
-    const record = value as Record<string, unknown>;
-    for (const key of ["value", "text", "description", "purpose", "topic"]) {
-      if (typeof record[key] === "string" && record[key].trim())
-        return String(record[key]).trim();
-    }
-    return "";
-  };
-
-  const description =
-    [
-      readText(row.purpose),
-      readText(row.description),
-      readText(row.topic),
-    ].find(Boolean) || "";
-  return description
-    ? createEmailSummary(description, 160)
-    : "No channel description available.";
-}
-
-function hubSpotRecordProperties(
-  row: Record<string, unknown>,
-): Record<string, unknown> {
-  const properties = row.properties;
-  return properties &&
-    typeof properties === "object" &&
-    !Array.isArray(properties)
-    ? (properties as Record<string, unknown>)
-    : row;
-}
-
-function hubSpotText(record: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === "string" || typeof value === "number") {
-      const text = String(value).trim();
-      if (text) return text;
-    }
-  }
-  return "";
-}
-
-function hubSpotDisplayDate(value: string): string {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
-
-function structuredResultRows(
-  value: unknown,
-  depth = 0,
-): Array<Record<string, unknown>> {
-  if (depth > 5 || value == null) return [];
-  if (Array.isArray(value))
-    return value.filter(
-      (v): v is Record<string, unknown> => !!v && typeof v === "object",
-    );
-  if (typeof value !== "object") return [];
-  const record = value as Record<string, unknown>;
-  for (const key of [
-    "messages",
-    "emails",
-    "channels",
-    "tickets",
-    "contacts",
-    "results",
-    "items",
-    "records",
-    "objects",
-  ]) {
-    if (Array.isArray(record[key]))
-      return (record[key] as unknown[]).filter(
-        (v): v is Record<string, unknown> => !!v && typeof v === "object",
-      );
-  }
-  for (const key of ["data", "response", "result", "output"]) {
-    const rows = structuredResultRows(record[key], depth + 1);
-    if (rows.length) return rows;
-  }
-  return [];
-}
-
 export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const [conversations, setConversations] = useState<
     TicketConversationSummary[]
@@ -478,14 +149,9 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   >(null);
 
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
-  const [selectedEmail, setSelectedEmail] = useState<{
-    subject: string;
-    sender: string;
-    date: string;
-    summary: string;
-    url: string;
-    kind?: "email" | "slack";
-  } | null>(null);
+  const [selectedEmail, setSelectedEmail] = useState<SelectedToolRecord | null>(
+    null,
+  );
 
   const [draft, setDraft] = useState("");
 
@@ -1403,6 +1069,256 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const handleCopyMessage = () => void copyMessage();
   const handleRunConfirmation = () => void runConfirmation();
 
+  const handleEditingTitleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setEditingTitle(event.target.value);
+  };
+
+  const handleConversationRenameKeyDown =
+    (conversationId: string) => (event: KeyboardEvent<HTMLInputElement>) =>
+      handleRenameKeyDown(event, conversationId);
+
+  const handleOpenConversation = (conversationId: string) => () => {
+    void openConversation(conversationId);
+  };
+
+  const handleSaveConversationRename = (conversationId: string) => () => {
+    void saveRename(conversationId);
+  };
+
+  const handleBeginConversationRename =
+    (conversation: TicketConversationSummary) => () =>
+      beginRename(conversation);
+
+  const handleDeleteConversation = (conversationId: string) => () => {
+    setConfirmation({ type: "delete", conversationId });
+  };
+
+  const handleClearConversation = () => {
+    if (!activeConversationId) return;
+    setConfirmation({ type: "clear", conversationId: activeConversationId });
+  };
+
+  const handleSuggestedQuestion = (question: string) => () => {
+    setDraft(question);
+  };
+
+  const handleMessageContextMenu =
+    (message: DisplayMessage) => (event: MouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      setMessageContextMenu({
+        x: Math.min(event.clientX, window.innerWidth - 180),
+        y: Math.min(event.clientY, window.innerHeight - 70),
+        content: message.content,
+      });
+    };
+
+  const handleRetryMessageTool = (executionId: string) => () => {
+    void retryFailedToolOperation(executionId);
+  };
+
+  const handleRemoveSelectedFile = (fileIndex: number) => () => {
+    setSelectedFiles((current) =>
+      current.filter((_, index) => index !== fileIndex),
+    );
+  };
+
+  const handleOpenCitationDrawer =
+    (message: TicketConversationMessage) => () => {
+      setCitationDrawerMessage(message);
+    };
+
+  const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    setDraft(event.target.value);
+  };
+
+  const handleOpenToolPicker = () => {
+    setToolPickerOpen(true);
+  };
+
+  const handleEditedPendingArgumentChange = (key: string, value: string) => {
+    setEditedPendingArguments((current) => ({ ...current, [key]: value }));
+  };
+
+  const handleCancelPendingActionEdit = () => {
+    setEditingPendingActionId(null);
+    setEditedPendingArguments({});
+  };
+
+  const handleCancelAiRevision = () => {
+    setAiRevisionActionId(null);
+    setAiRevisionInstruction("");
+  };
+
+  const handleStartEditingPendingAction = (action: PendingAction) => {
+    setSelectedToolId("");
+    setSelectedActionName("");
+    setEmailTo("");
+    setEmailCc("");
+    setEmailBcc("");
+    setRevisionPendingActionId(null);
+    setAiRevisionActionId(null);
+    setEditingPendingActionId(action.id);
+    setEditedPendingArguments(
+      Object.fromEntries(
+        Object.entries(action.arguments || {}).map(([key, value]) => [
+          key,
+          typeof value === "string"
+            ? value
+            : (JSON.stringify(value, null, 2) ?? ""),
+        ]),
+      ),
+    );
+  };
+
+  const handleStartAiRevision = (action: PendingAction) => {
+    setSelectedToolId("");
+    setSelectedActionName("");
+    setEmailTo("");
+    setEmailCc("");
+    setEmailBcc("");
+    setRevisionPendingActionId(null);
+    setEditingPendingActionId(null);
+    setAiRevisionActionId((current) =>
+      current === action.id ? null : action.id,
+    );
+    setAiRevisionInstruction("");
+  };
+
+  const handleSavePendingAction = async (action: PendingAction) => {
+    setActionBusy(action.id);
+    try {
+      const nextArguments: Record<string, unknown> = {
+        ...(action.arguments || {}),
+      };
+
+      for (const [key, rawValue] of Object.entries(editedPendingArguments)) {
+        const original = action.arguments?.[key];
+        if (
+          Array.isArray(original) ||
+          (original !== null && typeof original === "object")
+        ) {
+          nextArguments[key] = JSON.parse(rawValue);
+        } else if (typeof original === "number") {
+          const parsed = Number(rawValue);
+          if (!Number.isFinite(parsed)) {
+            throw new Error(
+              `${approvalFieldLabel(key)} must be a valid number.`,
+            );
+          }
+          nextArguments[key] = parsed;
+        } else if (typeof original === "boolean") {
+          const normalized = rawValue.trim().toLowerCase();
+          if (!["true", "false"].includes(normalized)) {
+            throw new Error(
+              `${approvalFieldLabel(key)} must be true or false.`,
+            );
+          }
+          nextArguments[key] = normalized === "true";
+        } else if (original === null && rawValue.trim() === "null") {
+          nextArguments[key] = null;
+        } else {
+          nextArguments[key] = rawValue;
+        }
+      }
+
+      const updated = await pendingActionsApi.revise(
+        action.id,
+        action.arguments_sha256,
+        nextArguments,
+      );
+      setPendingActions((items) =>
+        items.map((item) => (item.id === action.id ? updated : item)),
+      );
+      handleCancelPendingActionEdit();
+      toast.success(
+        "Changes saved. Review the updated approval before approving.",
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Unable to save changes.",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleApprovePendingAction = async (action: PendingAction) => {
+    setActionBusy(action.id);
+    try {
+      const result = await pendingActionsApi.approve(
+        action.id,
+        action.arguments_sha256,
+      );
+      setPendingActions((items) =>
+        items.map((item) => (item.id === action.id ? result.action : item)),
+      );
+      const assistantMessage = result.assistant_message;
+      const outcomeMessage: DisplayMessage = {
+        id: assistantMessage?.id ?? `pending-action-${action.id}-result`,
+        role: "assistant",
+        content: result.message,
+        citations: [],
+        created_at: assistantMessage?.created_at ?? new Date().toISOString(),
+      };
+      setMessages((items) =>
+        items.some((item) => item.id === outcomeMessage.id)
+          ? items.map((item) =>
+              item.id === outcomeMessage.id ? outcomeMessage : item,
+            )
+          : [...items, outcomeMessage],
+      );
+      if (result.action.status === "executed") {
+        toast.success(result.message);
+      } else {
+        toast.error(result.message);
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Action approval failed.",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleDenyPendingAction = async (action: PendingAction) => {
+    setActionBusy(action.id);
+    try {
+      const result = await pendingActionsApi.deny(action.id);
+      setPendingActions((items) =>
+        items.map((item) => (item.id === action.id ? result.action : item)),
+      );
+      const assistantMessage = result.assistant_message;
+      const outcomeMessage: DisplayMessage = {
+        id: assistantMessage?.id ?? `pending-action-${action.id}-result`,
+        role: "assistant",
+        content: result.message,
+        citations: [],
+        created_at: assistantMessage?.created_at ?? new Date().toISOString(),
+      };
+      setMessages((items) =>
+        items.some((item) => item.id === outcomeMessage.id)
+          ? items.map((item) =>
+              item.id === outcomeMessage.id ? outcomeMessage : item,
+            )
+          : [...items, outcomeMessage],
+      );
+      toast.success(result.message);
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Action cancellation failed.",
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const approvalActionsByMessageId = buildApprovalActionsByMessageId(
+    messages,
+    pendingActions,
+    activeConversationId,
+  );
+
   return (
     <section className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden md:grid-cols-[216px_minmax(0,1fr)] md:grid-rows-1">
       <aside className="max-h-36 min-h-0 overflow-y-auto rounded-2xl border border-border/80 bg-card/80 p-3 shadow-sm md:max-h-none">
@@ -1449,10 +1365,10 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                     <input
                       ref={renameInputRef}
                       value={editingTitle}
-                      onChange={(event) => setEditingTitle(event.target.value)}
-                      onKeyDown={(event) =>
-                        handleRenameKeyDown(event, conversation.id)
-                      }
+                      onChange={handleEditingTitleChange}
+                      onKeyDown={handleConversationRenameKeyDown(
+                        conversation.id,
+                      )}
                       maxLength={160}
                       aria-label="Conversation title"
                       className="min-w-0 flex-1 rounded border bg-background px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
@@ -1460,7 +1376,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void openConversation(conversation.id)}
+                      onClick={handleOpenConversation(conversation.id)}
                       className="min-w-0 flex-1 rounded-md px-1 py-1 text-left"
                     >
                       <span className="block truncate text-sm font-medium">
@@ -1484,7 +1400,9 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           className="h-7 w-7"
                           aria-label="Save conversation title"
                           disabled={savingTitle}
-                          onClick={() => void saveRename(conversation.id)}
+                          onClick={handleSaveConversationRename(
+                            conversation.id,
+                          )}
                         >
                           {savingTitle ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1511,7 +1429,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           variant="ghost"
                           className="h-7 w-7 opacity-70 hover:opacity-100 xl:opacity-0 xl:group-hover:opacity-100"
                           aria-label="Rename conversation"
-                          onClick={() => beginRename(conversation)}
+                          onClick={handleBeginConversationRename(conversation)}
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
@@ -1521,13 +1439,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           variant="ghost"
                           className="h-7 w-7 text-destructive opacity-70 hover:bg-destructive/10 hover:text-destructive xl:opacity-0 xl:group-hover:opacity-100"
                           aria-label="Delete conversation"
-                          onClick={() =>
-                            setConfirmation({
-                              type: "delete",
-
-                              conversationId: conversation.id,
-                            })
-                          }
+                          onClick={handleDeleteConversation(conversation.id)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -1562,13 +1474,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    setConfirmation({
-                      type: "clear",
-
-                      conversationId: activeConversationId,
-                    })
-                  }
+                  onClick={handleClearConversation}
                 >
                   Clear
                 </Button>
@@ -1623,7 +1529,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   <button
                     key={question}
                     type="button"
-                    onClick={() => setDraft(question)}
+                    onClick={handleSuggestedQuestion(question)}
                     className="rounded-full border px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
                   >
                     {question}
@@ -1633,1297 +1539,278 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
             </div>
           )}
 
-          {(() => {
-            // Each pending action belongs to the exact user message that
-            // initiated it. Do not attach every conversation action to every
-            // assistant approval instruction.
-            const approvalActionsByMessageId = new Map<
-              string,
-              PendingAction[]
-            >();
-            const claimedOriginMessageIds = new Set<string>();
-            const approvalInstructionPattern =
-              /approval\\s+(?:is\\s+)?required|review\\s+the\\s+pending\\s+action|this action needs your approval/i;
-
-            messages.forEach((candidate, candidateIndex) => {
-              if (
-                candidate.role !== "assistant" ||
-                !approvalInstructionPattern.test(candidate.content)
-              ) {
-                return;
-              }
-
-              const originatingUserMessage = messages
-                .slice(0, candidateIndex)
-                .reverse()
-                .find((item) => item.role === "user");
-
-              if (!originatingUserMessage) return;
-
-              const originMessageId = originatingUserMessage.id;
-              if (claimedOriginMessageIds.has(originMessageId)) return;
-              claimedOriginMessageIds.add(originMessageId);
-
-              const matchingActions = pendingActions.filter(
-                (action) =>
-                  action.ticket_conversation_id === activeConversationId &&
-                  action.ticket_origin_message_id === originMessageId,
-              );
-
-              if (matchingActions.length > 0) {
-                approvalActionsByMessageId.set(candidate.id, matchingActions);
-              }
-            });
-
-            // Legacy actions without an origin ID are shown once, not on
-            // every approval instruction in the conversation.
-            const legacyActions = pendingActions.filter(
-              (action) =>
-                action.ticket_conversation_id === activeConversationId &&
-                !action.ticket_origin_message_id,
+          {messages.map((message) => {
+            // AI drafting is an inline form-assist operation, not a chat turn.
+            // Keep its content out of the transcript; the final submitted
+            // values are shown in the user-side action card instead.
+            const messageIndex = messages.findIndex(
+              (item) => item.id === message.id,
             );
-            if (legacyActions.length > 0) {
-              const firstApprovalMessage = messages.find(
-                (candidate) =>
-                  candidate.role === "assistant" &&
-                  approvalInstructionPattern.test(candidate.content),
-              );
-              if (firstApprovalMessage) {
-                const existing =
-                  approvalActionsByMessageId.get(firstApprovalMessage.id) || [];
-                approvalActionsByMessageId.set(firstApprovalMessage.id, [
-                  ...existing,
-                  ...legacyActions,
-                ]);
-              }
+            const isInlineDraftResponse =
+              message.role === "assistant" &&
+              messageIndex > 0 &&
+              isInlineDraftPrompt(messages[messageIndex - 1]);
+
+            if (
+              isInlineDraftPrompt(message) ||
+              isEmailDraftResponse(message) ||
+              isInlineDraftResponse
+            ) {
+              return null;
             }
+            const relatedActions =
+              approvalActionsByMessageId.get(message.id) || [];
+            const relatedPendingActions = relatedActions.filter(
+              (action) => action.status === "pending_approval",
+            );
+            const hideApprovalInstruction = relatedActions.length > 0;
+            const draftSourceMessage = messages
+              .slice(0, messageIndex)
+              .reverse()
+              .find(isEmailDraftResponse);
+            const sourceCitations = (
+              message.citations?.length
+                ? message.citations
+                : draftSourceMessage?.citations || []
+            ).filter((citation) => citation.url);
 
-            // Render each conversation turn independently. Structured provider
-            // submissions and results share TicketToolCard; normal chat turns
-            // retain the compact user/assistant bubble treatment.
-            return messages.map((message) => {
-              // AI drafting is an inline form-assist operation, not a chat turn.
-              // Keep its content out of the transcript; the final submitted
-              // values are shown in the user-side action card instead.
-              const messageIndex = messages.findIndex(
-                (item) => item.id === message.id,
-              );
-              const isInlineDraftResponse =
-                message.role === "assistant" &&
-                messageIndex > 0 &&
-                isInlineDraftPrompt(messages[messageIndex - 1]);
-
-              if (
-                isInlineDraftPrompt(message) ||
-                isEmailDraftResponse(message) ||
-                isInlineDraftResponse
-              ) {
-                return null;
-              }
-              const relatedActions =
-                approvalActionsByMessageId.get(message.id) || [];
-              const relatedPendingActions = relatedActions.filter(
-                (action) => action.status === "pending_approval",
-              );
-              const hideApprovalInstruction = relatedActions.length > 0;
-
-              return (
+            return (
+              <div
+                key={message.id}
+                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+              >
+                {message.role !== "user" && (
+                  <div className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary shadow-sm">
+                    <Bot className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                )}
                 <div
-                  key={message.id}
-                  className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                  onContextMenu={handleMessageContextMenu(message)}
+                  className={
+                    hideApprovalInstruction
+                      ? "w-full min-w-0"
+                      : message.tool_selection?.structured_form
+                        ? "w-full min-w-0 max-w-[min(88%,560px)]"
+                        : `max-w-[min(82%,720px)] min-w-0 select-text rounded-2xl px-4 py-3 shadow-sm ${message.role === "user" ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border border-border/70 bg-card text-card-foreground"}`
+                  }
                 >
-                  {message.role !== "user" && (
-                    <div className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary shadow-sm">
-                      <Bot className="h-4 w-4" aria-hidden="true" />
-                    </div>
-                  )}
-                  <div
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-
-                      setMessageContextMenu({
-                        x: Math.min(event.clientX, window.innerWidth - 180),
-
-                        y: Math.min(event.clientY, window.innerHeight - 70),
-
-                        content: message.content,
-                      });
-                    }}
-                    className={
-                      hideApprovalInstruction
-                        ? "w-full min-w-0"
-                        : message.tool_selection?.structured_form
-                          ? "w-full min-w-0 max-w-[min(88%,560px)]"
-                          : `max-w-[min(82%,720px)] min-w-0 select-text rounded-2xl px-4 py-3 shadow-sm ${message.role === "user" ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border border-border/70 bg-card text-card-foreground"}`
-                    }
-                  >
-                    {message.content &&
-                      !hideApprovalInstruction &&
-                      !message.tool_selection?.structured_form && (
-                        <p className="whitespace-pre-wrap text-[13px] leading-6 sm:text-sm">
-                          {message.content}
-                        </p>
-                      )}
-                    {message.tool_selection?.structured_form &&
-                      message.role === "user" && (
-                        <div className="mt-3 min-w-[240px] max-w-full">
-                          <TicketToolCard
-                            provider={actionProviderLabel(
-                              message.tool_selection.action_name,
-                            )}
-                            title={friendlyActionLabel(
-                              message.tool_selection.action_name,
-                              Boolean(
-                                message.tool_selection.structured_action_result,
-                              ),
-                            )}
-                            compact
-                          >
-                            <div className="space-y-2 text-xs">
-                              {Object.entries(
-                                message.tool_selection.arguments || {},
-                              )
-                                .filter(
-                                  ([key]) =>
-                                    !["max_results", "limit"].includes(key),
-                                )
-                                .map(([key, value]) => (
-                                  <div
-                                    key={key}
-                                    className="grid grid-cols-[76px_minmax(0,1fr)] gap-2"
-                                  >
-                                    <span className="text-muted-foreground">
-                                      {actionFieldLabel(key)}
-                                    </span>
-                                    <span className="whitespace-pre-wrap break-words">
-                                      {actionFieldValue(value)}
-                                    </span>
-                                  </div>
-                                ))}
-                            </div>
-                            {(() => {
-                              const messageIndex = messages.findIndex(
-                                (item) => item.id === message.id,
-                              );
-                              const draftSourceMessage = messages
-                                .slice(0, messageIndex)
-                                .reverse()
-                                .find(isEmailDraftResponse);
-                              const sources = (
-                                message.citations?.length
-                                  ? message.citations
-                                  : draftSourceMessage?.citations || []
-                              ).filter((citation) => citation.url);
-                              return sources.length > 0 ? (
-                                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-2">
-                                  <span className="mr-1 text-[10px] font-medium text-muted-foreground">
-                                    Sources
-                                  </span>
-                                  {sources.map((citation, index) => (
-                                    <a
-                                      key={`${citation.url}-${index}`}
-                                      href={citation.url!}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={
-                                        citation.title ||
-                                        `Open source ${index + 1}`
-                                      }
-                                      aria-label={
-                                        citation.title ||
-                                        `Open source ${index + 1}`
-                                      }
-                                      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground transition-colors hover:bg-primary-foreground/20"
-                                    >
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                    </a>
-                                  ))}
-                                </div>
-                              ) : null;
-                            })()}
-                          </TicketToolCard>
-                        </div>
-                      )}
-                    {message.tool_selection?.structured_action_result && (
-                      <div className="mt-3 w-full min-w-0 max-w-2xl">
+                  {message.content &&
+                    !hideApprovalInstruction &&
+                    !message.tool_selection?.structured_form && (
+                      <p className="whitespace-pre-wrap text-[13px] leading-6 sm:text-sm">
+                        {message.content}
+                      </p>
+                    )}
+                  {message.tool_selection?.structured_form &&
+                    message.role === "user" && (
+                      <div className="mt-3 min-w-[240px] max-w-full">
                         <TicketToolCard
                           provider={actionProviderLabel(
                             message.tool_selection.action_name,
                           )}
                           title={friendlyActionLabel(
                             message.tool_selection.action_name,
-                            true,
+                            Boolean(
+                              message.tool_selection.structured_action_result,
+                            ),
                           )}
-                          status={
-                            message.tool_selection.structured_action_error
-                              ? "failed"
-                              : actionResultStatus(
-                                  message.tool_selection.action_name,
-                                )
-                          }
-                          meta={
-                            /FETCH|SEARCH|LIST|GET|READ/.test(
-                              message.tool_selection.action_name.toUpperCase(),
-                            )
-                              ? `${structuredResultRows(message.tool_selection.result).length} results`
-                              : undefined
-                          }
-                          expandable={/FETCH|SEARCH|LIST|GET|READ/.test(
-                            message.tool_selection.action_name.toUpperCase(),
-                          )}
-                          preview={(() => {
-                            const first = structuredResultRows(
-                              message.tool_selection?.result,
-                            )[0];
-                            if (!first)
-                              return "No matching records were returned.";
-                            return String(
-                              first.subject ||
-                                first.name ||
-                                first.title ||
-                                first.text ||
-                                first.body ||
-                                "Results are ready to review.",
-                            ).slice(0, 150);
-                          })()}
                           compact
                         >
-                          {(() => {
-                            const rows = structuredResultRows(
-                              message.tool_selection?.result,
-                            );
-                            const actionName = String(
-                              message.tool_selection?.action_name || "",
-                            ).toUpperCase();
-                            if (actionName === "SLACK_LIST_CONVERSATIONS") {
-                              return (
-                                <div className="space-y-3">
-                                  <div>
-                                    <p className="text-xs font-semibold">
-                                      Channels
-                                    </p>
-                                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                      {rows.length}{" "}
-                                      {rows.length === 1
-                                        ? "channel"
-                                        : "channels"}{" "}
-                                      fetched
-                                    </p>
-                                  </div>
-                                  {rows.length ? (
-                                    <div className="space-y-2">
-                                      {rows.map((row, index) => {
-                                        const name = String(
-                                          row.name ||
-                                            row.channel_name ||
-                                            row.display_name ||
-                                            `Channel ${index + 1}`,
-                                        );
-                                        const members =
-                                          row.num_members ??
-                                          row.member_count ??
-                                          row.members_count;
-                                        return (
-                                          <article
-                                            key={String(
-                                              row.id || row.channel_id || name,
-                                            )}
-                                            className="rounded-lg border border-border bg-card px-3 py-2.5"
-                                          >
-                                            <div className="flex items-center justify-between gap-2">
-                                              <p className="truncate text-sm font-semibold">
-                                                #{name.replace(/^#/, "")}
-                                              </p>
-                                              {members != null && (
-                                                <span className="shrink-0 text-[10px] text-muted-foreground">
-                                                  {String(members)} members
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                                              {slackChannelSummary(row)}
-                                            </p>
-                                          </article>
-                                        );
-                                      })}
-                                    </div>
-                                  ) : (
-                                    <p className="text-xs text-muted-foreground">
-                                      No Slack channels were returned.
-                                    </p>
-                                  )}
+                          <div className="space-y-2 text-xs">
+                            {Object.entries(
+                              message.tool_selection.arguments || {},
+                            )
+                              .filter(
+                                ([key]) =>
+                                  !["max_results", "limit"].includes(key),
+                              )
+                              .map(([key, value]) => (
+                                <div
+                                  key={key}
+                                  className="grid grid-cols-[76px_minmax(0,1fr)] gap-2"
+                                >
+                                  <span className="text-muted-foreground">
+                                    {actionFieldLabel(key)}
+                                  </span>
+                                  <span className="whitespace-pre-wrap break-words">
+                                    {actionFieldValue(value)}
+                                  </span>
                                 </div>
-                              );
-                            }
-                            const isHubSpotTicketSearch =
-                              actionName === "HUBSPOT_SEARCH_TICKETS";
-                            const isHubSpotContactSearch =
-                              actionName ===
-                              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA";
-                            if (
-                              isHubSpotTicketSearch ||
-                              isHubSpotContactSearch
-                            ) {
-                              return rows.length ? (
-                                <div className="space-y-2.5">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <p className="text-xs font-semibold">
-                                      {isHubSpotTicketSearch
-                                        ? "Matching tickets"
-                                        : "Matching contacts"}
-                                    </p>
-                                    <span className="text-[11px] text-muted-foreground">
-                                      {rows.length} found
-                                    </span>
-                                  </div>
-                                  {rows.slice(0, 10).map((row, index) => {
-                                    const properties =
-                                      hubSpotRecordProperties(row);
-                                    const recordId =
-                                      hubSpotText(row, [
-                                        "id",
-                                        "objectId",
-                                        "hs_object_id",
-                                      ]) ||
-                                      hubSpotText(properties, [
-                                        "hs_object_id",
-                                        "id",
-                                      ]);
-                                    if (isHubSpotTicketSearch) {
-                                      const subject =
-                                        hubSpotText(properties, [
-                                          "subject",
-                                          "hs_ticket_subject",
-                                        ]) || `Ticket ${recordId || index + 1}`;
-                                      const description = hubSpotText(
-                                        properties,
-                                        [
-                                          "content",
-                                          "description",
-                                          "hs_ticket_description",
-                                        ],
-                                      );
-                                      const status = hubSpotText(properties, [
-                                        "hs_pipeline_stage",
-                                        "status",
-                                        "hs_ticket_status",
-                                      ]);
-                                      const priority = hubSpotText(properties, [
-                                        "hs_ticket_priority",
-                                        "priority",
-                                      ]);
-                                      const category = hubSpotText(properties, [
-                                        "hs_ticket_category",
-                                        "category",
-                                      ]);
-                                      const created = hubSpotDisplayDate(
-                                        hubSpotText(row, [
-                                          "createdAt",
-                                          "created_at",
-                                        ]) ||
-                                          hubSpotText(properties, [
-                                            "createdate",
-                                            "created_at",
-                                          ]),
-                                      );
-                                      const updated = hubSpotDisplayDate(
-                                        hubSpotText(row, [
-                                          "updatedAt",
-                                          "updated_at",
-                                        ]) ||
-                                          hubSpotText(properties, [
-                                            "hs_lastmodifieddate",
-                                            "updated_at",
-                                          ]),
-                                      );
-                                      return (
-                                        <article
-                                          key={recordId || index}
-                                          className="rounded-xl border border-border bg-card p-3"
-                                        >
-                                          <div className="flex items-start justify-between gap-3">
-                                            <div className="min-w-0">
-                                              <p className="text-sm font-semibold leading-5">
-                                                {subject}
-                                              </p>
-                                              {recordId && (
-                                                <p className="mt-1 text-[11px] text-muted-foreground">
-                                                  Ticket ID: {recordId}
-                                                </p>
-                                              )}
-                                            </div>
-                                            {priority && (
-                                              <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] font-medium capitalize">
-                                                {priority.replace(/_/g, " ")}
-                                              </span>
-                                            )}
-                                          </div>
-                                          {description && (
-                                            <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
-                                              {createEmailSummary(
-                                                description,
-                                                220,
-                                              )}
-                                            </p>
-                                          )}
-                                          <div className="mt-2 flex flex-wrap gap-1.5">
-                                            {status && (
-                                              <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
-                                                Status:{" "}
-                                                {status.replace(/_/g, " ")}
-                                              </span>
-                                            )}
-                                            {category && (
-                                              <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
-                                                Category:{" "}
-                                                {category.replace(/_/g, " ")}
-                                              </span>
-                                            )}
-                                          </div>
-                                          {(created || updated) && (
-                                            <p className="mt-2 text-[10px] text-muted-foreground">
-                                              {updated
-                                                ? `Updated ${updated}`
-                                                : `Created ${created}`}
-                                            </p>
-                                          )}
-                                        </article>
-                                      );
-                                    }
-                                    const firstName = hubSpotText(properties, [
-                                      "firstname",
-                                      "first_name",
-                                    ]);
-                                    const lastName = hubSpotText(properties, [
-                                      "lastname",
-                                      "last_name",
-                                    ]);
-                                    const fullName =
-                                      hubSpotText(properties, [
-                                        "name",
-                                        "full_name",
-                                      ]) ||
-                                      [firstName, lastName]
-                                        .filter(Boolean)
-                                        .join(" ") ||
-                                      hubSpotText(row, ["name", "label"]) ||
-                                      `Contact ${recordId || index + 1}`;
-                                    const email = hubSpotText(properties, [
-                                      "email",
-                                      "hs_email",
-                                    ]);
-                                    const phone = hubSpotText(properties, [
-                                      "phone",
-                                      "mobilephone",
-                                      "mobile_phone",
-                                    ]);
-                                    const company = hubSpotText(properties, [
-                                      "company",
-                                      "associatedcompany",
-                                    ]);
-                                    const jobTitle = hubSpotText(properties, [
-                                      "jobtitle",
-                                      "job_title",
-                                    ]);
-                                    const lifecycle = hubSpotText(properties, [
-                                      "lifecyclestage",
-                                      "lifecyclestage_label",
-                                    ]);
-                                    const created = hubSpotDisplayDate(
-                                      hubSpotText(row, [
-                                        "createdAt",
-                                        "created_at",
-                                      ]) ||
-                                        hubSpotText(properties, [
-                                          "createdate",
-                                          "created_at",
-                                        ]),
-                                    );
-                                    return (
-                                      <article
-                                        key={recordId || email || index}
-                                        className="rounded-xl border border-border bg-card p-3"
-                                      >
-                                        <div className="flex items-start justify-between gap-3">
-                                          <div className="min-w-0">
-                                            <p className="text-sm font-semibold leading-5">
-                                              {fullName}
-                                            </p>
-                                            {email && (
-                                              <p className="mt-1 break-all text-xs text-primary">
-                                                {email}
-                                              </p>
-                                            )}
-                                          </div>
-                                          {lifecycle && (
-                                            <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] capitalize">
-                                              {lifecycle.replace(/_/g, " ")}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                                          {company && <p>Company: {company}</p>}
-                                          {jobTitle && <p>Role: {jobTitle}</p>}
-                                          {phone && <p>Phone: {phone}</p>}
-                                          {recordId && (
-                                            <p>Contact ID: {recordId}</p>
-                                          )}
-                                        </div>
-                                        {created && (
-                                          <p className="mt-2 text-[10px] text-muted-foreground">
-                                            Created {created}
-                                          </p>
-                                        )}
-                                      </article>
-                                    );
-                                  })}
-                                  {rows.length > 10 && (
-                                    <p className="text-[11px] text-muted-foreground">
-                                      Showing 10 of {rows.length} results.
-                                    </p>
-                                  )}
-                                </div>
-                              ) : (
-                                <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center">
-                                  <p className="text-sm font-medium">
-                                    No{" "}
-                                    {isHubSpotTicketSearch
-                                      ? "tickets"
-                                      : "contacts"}{" "}
-                                    found
-                                  </p>
-                                  <p className="mt-1 text-xs text-muted-foreground">
-                                    Try a different search value or search
-                                    criterion.
-                                  </p>
-                                </div>
-                              );
-                            }
-                            return rows.length ? (
-                              <div className="space-y-2">
-                                {rows.slice(0, 10).map((row, index) => {
-                                  const isGmailFetch =
-                                    message.tool_selection?.action_name ===
-                                    "GMAIL_FETCH_EMAILS";
-                                  const isSlackFetch =
-                                    String(
-                                      message.tool_selection?.action_name || "",
-                                    ).toUpperCase() ===
-                                    "SLACK_FETCH_CONVERSATION_HISTORY";
-                                  const slackText = isSlackFetch
-                                    ? slackMessageText(row)
-                                    : "";
-                                  const title = String(
-                                    row.subject ||
-                                      row.name ||
-                                      row.channel_name ||
-                                      row.email ||
-                                      row.text ||
-                                      row.title ||
-                                      (isSlackFetch
-                                        ? `Message ${index + 1}`
-                                        : `Result ${index + 1}`),
-                                  );
-                                  const sender = String(
-                                    row.from ||
-                                      row.sender ||
-                                      row.user_name ||
-                                      row.username ||
-                                      row.email ||
-                                      row.sender_email ||
-                                      "",
-                                  );
-                                  const detail = isGmailFetch
-                                    ? emailSummary(row)
-                                    : isSlackFetch
-                                      ? slackMessageSummary(row)
-                                      : emailBodyText(
-                                          row.summary ||
-                                            row.ai_summary ||
-                                            row.snippet ||
-                                            row.preview ||
-                                            row.body_preview ||
-                                            row.purpose ||
-                                            row.topic ||
-                                            row.content ||
-                                            row.text ||
-                                            "",
-                                        );
-                                  const emailId = String(
-                                    row.message_id ||
-                                      row.id ||
-                                      row.thread_id ||
-                                      row.messageId ||
-                                      row.threadId ||
-                                      "",
-                                  );
-                                  const subjectQuery = [
-                                    title ? `subject:(${title})` : "",
-                                    sender ? `from:(${sender})` : "",
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" ");
-                                  const emailUrl = String(
-                                    row.web_url ||
-                                      row.html_url ||
-                                      row.message_url ||
-                                      row.gmail_url ||
-                                      row.permalink ||
-                                      (isGmailFetch && emailId
-                                        ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(emailId)}`
-                                        : isGmailFetch && subjectQuery
-                                          ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(subjectQuery)}`
-                                          : ""),
-                                  );
-                                  const date = String(
-                                    row.date ||
-                                      row.timestamp ||
-                                      row.created_at ||
-                                      row.ts ||
-                                      "",
-                                  );
-                                  return (
-                                    <article
-                                      key={String(
-                                        row.id || row.message_id || index,
-                                      )}
-                                      className={
-                                        isGmailFetch || isSlackFetch
-                                          ? "rounded-xl border border-border/80 bg-card px-3.5 py-3 transition-colors hover:border-primary/30"
-                                          : "rounded-lg border border-border bg-muted/30 p-2.5"
-                                      }
-                                    >
-                                      <div className="flex items-start gap-3">
-                                        <div className="min-w-0 flex-1">
-                                          <p className="truncate text-sm font-semibold leading-5">
-                                            {title}
-                                          </p>
-                                          {sender && (
-                                            <p className="mt-1 truncate text-[11px] text-muted-foreground">
-                                              {sender}
-                                            </p>
-                                          )}
-                                          {date && (
-                                            <p className="mt-1 text-[10px] text-muted-foreground/80">
-                                              {date}
-                                            </p>
-                                          )}
-                                        </div>
-                                        {(isGmailFetch || isSlackFetch) && (
-                                          <Button
-                                            type="button"
-                                            variant="ghost"
-                                            size="icon"
-                                            className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
-                                            aria-label={`View ${isSlackFetch ? "message" : "email"} details: ${title}`}
-                                            title={
-                                              isSlackFetch
-                                                ? "View message details"
-                                                : "View email summary"
-                                            }
-                                            onClick={() =>
-                                              setSelectedEmail({
-                                                subject: title,
-                                                sender,
-                                                date,
-                                                summary: isSlackFetch
-                                                  ? slackText ||
-                                                    "No readable message content was returned."
-                                                  : detail ||
-                                                    "No readable email content was returned.",
-                                                url: isSlackFetch
-                                                  ? ""
-                                                  : emailUrl,
-                                                kind: isSlackFetch
-                                                  ? "slack"
-                                                  : "email",
-                                              })
-                                            }
-                                          >
-                                            <Eye className="h-4 w-4" />
-                                          </Button>
-                                        )}
-                                      </div>
-                                      {isSlackFetch && (
-                                        <p className="mt-2 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                                          {detail}
-                                        </p>
-                                      )}
-                                      {!isGmailFetch &&
-                                        !isSlackFetch &&
-                                        detail && (
-                                          <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
-                                            {detail}
-                                          </p>
-                                        )}
-                                      {!isGmailFetch &&
-                                        emailUrl.startsWith("https://") && (
-                                          <a
-                                            href={emailUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
-                                          >
-                                            <ExternalLink className="h-3.5 w-3.5" />{" "}
-                                            Open
-                                          </a>
-                                        )}
-                                    </article>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <p className="text-xs text-muted-foreground">
-                                The provider operation completed successfully.
-                              </p>
-                            );
-                          })()}
+                              ))}
+                          </div>
+                          {sourceCitations.length > 0 && (
+                            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-2">
+                              <span className="mr-1 text-[10px] font-medium text-muted-foreground">
+                                Sources
+                              </span>
+                              {sourceCitations.map((citation, index) => (
+                                <a
+                                  key={`${citation.url}-${index}`}
+                                  href={citation.url!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={
+                                    citation.title || `Open source ${index + 1}`
+                                  }
+                                  aria-label={
+                                    citation.title || `Open source ${index + 1}`
+                                  }
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground transition-colors hover:bg-primary-foreground/20"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
                         </TicketToolCard>
                       </div>
                     )}
-                    {message.tool_selection?.structured_action_error && (
-                      <div className="mt-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                        The provider action failed. Review the submitted details
-                        and correct the inputs before retrying.
-                      </div>
-                    )}
-                    {message.role === "assistant" && message.tool_retry && (
-                      <div className="mt-3">
-                        <p className="text-xs text-muted-foreground">
-                          The selected tool operation failed. Please try again.
-                        </p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="mt-2"
-                          disabled={retryingExecutionId !== null}
-                          onClick={() =>
-                            retryFailedToolOperation(
-                              message.tool_retry!.execution_id,
-                            )
-                          }
-                        >
-                          {retryingExecutionId ===
-                          message.tool_retry.execution_id ? (
-                            <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                          )}
-                          Retry operation
-                        </Button>
-                      </div>
-                    )}
-                    {message.attachments && message.attachments.length > 0 && (
-                      <div className="mt-3 space-y-2">
-                        {message.attachments.map((attachment) => {
-                          const busy =
-                            attachment.localStatus === "processing" ||
-                            attachment.ingestion_status === "pending" ||
-                            attachment.ingestion_status === "processing";
-                          const failed =
-                            attachment.localStatus === "failed" ||
-                            attachment.ingestion_status === "failed";
-                          const sizeLabel =
-                            attachment.size_bytes < 1024 * 1024
-                              ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB`
-                              : `${(attachment.size_bytes / (1024 * 1024)).toFixed(1)} MB`;
-                          return (
-                            <div
-                              key={attachment.id}
-                              className="flex min-w-0 max-w-[min(100%,380px)] items-center gap-3 rounded-xl border border-border/80 bg-background/80 px-3 py-2.5 text-foreground shadow-sm"
-                            >
-                              <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
-                                {busy && (
-                                  <Loader2
-                                    className="absolute -inset-1 h-11 w-11 animate-spin text-primary/70"
-                                    strokeWidth={1.5}
-                                    aria-label="File processing"
-                                  />
-                                )}
-                                <Paperclip className="relative h-4 w-4" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p
-                                  className="truncate text-xs font-medium"
-                                  title={attachment.original_filename}
-                                >
-                                  {attachment.original_filename}
-                                </p>
-                                <p className="text-[11px] text-muted-foreground">
-                                  {sizeLabel}
-                                </p>
-                              </div>
-                              {failed ? (
-                                <span
-                                  title="File processing failed"
-                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </span>
-                              ) : (
-                                <Check
-                                  className="h-4 w-4 shrink-0 text-emerald-600"
-                                  aria-label="File ready"
+                  <TicketStructuredActionResult
+                    message={message}
+                    onSelectRecord={setSelectedEmail}
+                  />
+                  {message.tool_selection?.structured_action_error && (
+                    <div className="mt-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                      The provider action failed. Review the submitted details
+                      and correct the inputs before retrying.
+                    </div>
+                  )}
+                  {message.role === "assistant" && message.tool_retry && (
+                    <div className="mt-3">
+                      <p className="text-xs text-muted-foreground">
+                        The selected tool operation failed. Please try again.
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="mt-2"
+                        disabled={retryingExecutionId !== null}
+                        onClick={handleRetryMessageTool(
+                          message.tool_retry.execution_id,
+                        )}
+                      >
+                        {retryingExecutionId ===
+                        message.tool_retry.execution_id ? (
+                          <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                        )}
+                        Retry operation
+                      </Button>
+                    </div>
+                  )}
+                  {message.attachments && message.attachments.length > 0 && (
+                    <div className="mt-3 space-y-2">
+                      {message.attachments.map((attachment) => {
+                        const busy =
+                          attachment.localStatus === "processing" ||
+                          attachment.ingestion_status === "pending" ||
+                          attachment.ingestion_status === "processing";
+                        const failed =
+                          attachment.localStatus === "failed" ||
+                          attachment.ingestion_status === "failed";
+                        const sizeLabel =
+                          attachment.size_bytes < 1024 * 1024
+                            ? `${Math.max(1, Math.round(attachment.size_bytes / 1024))} KB`
+                            : `${(attachment.size_bytes / (1024 * 1024)).toFixed(1)} MB`;
+                        return (
+                          <div
+                            key={attachment.id}
+                            className="flex min-w-0 max-w-[min(100%,380px)] items-center gap-3 rounded-xl border border-border/80 bg-background/80 px-3 py-2.5 text-foreground shadow-sm"
+                          >
+                            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
+                              {busy && (
+                                <Loader2
+                                  className="absolute -inset-1 h-11 w-11 animate-spin text-primary/70"
+                                  strokeWidth={1.5}
+                                  aria-label="File processing"
                                 />
                               )}
+                              <Paperclip className="relative h-4 w-4" />
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {relatedPendingActions.map((action) => (
-                      <div
-                        key={action.id}
-                        className="mt-3 rounded-xl border bg-background p-3 text-foreground shadow-sm"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <p className="text-xs font-semibold">
-                            Approval required
-                          </p>
-                          <span className="rounded-full bg-amber-500/10 px-2 py-1 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                            Pending
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {friendlyActionLabel(action.tool_name)}
-                        </p>
-                        <div className="mt-3 rounded-lg border bg-muted/30 p-3">
-                          <p className="mb-2 text-xs font-semibold">
-                            Review exactly what will be sent or changed
-                          </p>
-                          {editingPendingActionId === action.id ? (
-                            <div className="space-y-3">
-                              {approvalEntries(action.arguments || {}).map(
-                                ([key, value]) => (
-                                  <div key={key} className="min-w-0">
-                                    <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                                      {approvalFieldLabel(key)}
-                                    </label>
-                                    <Textarea
-                                      value={editedPendingArguments[key] ?? ""}
-                                      onChange={(event) =>
-                                        setEditedPendingArguments(
-                                          (current) => ({
-                                            ...current,
-                                            [key]: event.target.value,
-                                          }),
-                                        )
-                                      }
-                                      rows={
-                                        [
-                                          "body",
-                                          "text",
-                                          "message",
-                                          "content",
-                                          "hs_note_body",
-                                        ].includes(key)
-                                          ? 6
-                                          : 2
-                                      }
-                                      className="mt-1 min-h-0 resize-y bg-background text-sm"
-                                    />
-                                  </div>
-                                ),
-                              )}
-                              <div className="flex justify-end gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={actionBusy === action.id}
-                                  onClick={() => {
-                                    setEditingPendingActionId(null);
-                                    setEditedPendingArguments({});
-                                  }}
-                                >
-                                  Cancel
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  disabled={actionBusy === action.id}
-                                  onClick={async () => {
-                                    setActionBusy(action.id);
-                                    try {
-                                      const nextArguments: Record<
-                                        string,
-                                        unknown
-                                      > = {
-                                        ...(action.arguments || {}),
-                                      };
-                                      for (const [
-                                        key,
-                                        rawValue,
-                                      ] of Object.entries(
-                                        editedPendingArguments,
-                                      )) {
-                                        const original =
-                                          action.arguments?.[key];
-                                        if (
-                                          Array.isArray(original) ||
-                                          (original !== null &&
-                                            typeof original === "object")
-                                        ) {
-                                          nextArguments[key] =
-                                            JSON.parse(rawValue);
-                                        } else if (
-                                          typeof original === "number"
-                                        ) {
-                                          const parsed = Number(rawValue);
-                                          if (!Number.isFinite(parsed)) {
-                                            throw new Error(
-                                              `${approvalFieldLabel(key)} must be a valid number.`,
-                                            );
-                                          }
-                                          nextArguments[key] = parsed;
-                                        } else if (
-                                          typeof original === "boolean"
-                                        ) {
-                                          if (
-                                            !["true", "false"].includes(
-                                              rawValue.trim().toLowerCase(),
-                                            )
-                                          ) {
-                                            throw new Error(
-                                              `${approvalFieldLabel(key)} must be true or false.`,
-                                            );
-                                          }
-                                          nextArguments[key] =
-                                            rawValue.trim().toLowerCase() ===
-                                            "true";
-                                        } else if (
-                                          original === null &&
-                                          rawValue.trim() === "null"
-                                        ) {
-                                          nextArguments[key] = null;
-                                        } else {
-                                          nextArguments[key] = rawValue;
-                                        }
-                                      }
-                                      const updated =
-                                        await pendingActionsApi.revise(
-                                          action.id,
-                                          action.arguments_sha256,
-                                          nextArguments,
-                                        );
-                                      setPendingActions((items) =>
-                                        items.map((item) =>
-                                          item.id === action.id
-                                            ? updated
-                                            : item,
-                                        ),
-                                      );
-                                      setEditingPendingActionId(null);
-                                      setEditedPendingArguments({});
-                                      toast.success(
-                                        "Changes saved. Review the updated approval before approving.",
-                                      );
-                                    } catch (error) {
-                                      toast.error(
-                                        error instanceof Error
-                                          ? error.message
-                                          : "Unable to save changes.",
-                                      );
-                                    } finally {
-                                      setActionBusy(null);
-                                    }
-                                  }}
-                                >
-                                  {actionBusy === action.id ? (
-                                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                  ) : null}
-                                  Save changes
-                                </Button>
-                              </div>
-                            </div>
-                          ) : (
-                            <dl className="space-y-3">
-                              {approvalEntries(action.arguments || {}).map(
-                                ([key, value]) => (
-                                  <div key={key} className="min-w-0">
-                                    <dt className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                                      {approvalFieldLabel(key)}
-                                    </dt>
-                                    <dd className="mt-1 whitespace-pre-wrap break-words text-sm leading-5">
-                                      {approvalValue(value)}
-                                    </dd>
-                                  </div>
-                                ),
-                              )}
-                            </dl>
-                          )}
-                          {Object.keys(action.arguments || {}).length === 0 && (
-                            <p className="text-sm text-destructive">
-                              No action details were generated. Do not approve
-                              this request.
-                            </p>
-                          )}
-                        </div>
-                        {approvalPreviewIssue(action) && (
-                          <p className="mt-2 rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-                            Cannot approve: {approvalPreviewIssue(action)}
-                          </p>
-                        )}
-                        <p className="mt-2 text-xs text-muted-foreground">
-                          Approval executes this exact payload. Save edits or
-                          retry with AI to update it before approval.
-                        </p>
-                        {aiRevisionActionId === action.id && (
-                          <div className="mt-3 space-y-2 rounded-lg border bg-muted/20 p-3">
-                            <Textarea
-                              value={aiRevisionInstruction}
-                              onChange={(event) =>
-                                setAiRevisionInstruction(event.target.value)
-                              }
-                              placeholder="Describe how the assistant should revise this action…"
-                              rows={3}
-                              maxLength={5000}
-                              disabled={revisionAiBusyId === action.id}
-                            />
-                            <div className="flex justify-end gap-2">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={revisionAiBusyId === action.id}
-                                onClick={() => {
-                                  setAiRevisionActionId(null);
-                                  setAiRevisionInstruction("");
-                                }}
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className="truncate text-xs font-medium"
+                                title={attachment.original_filename}
                               >
-                                Cancel
-                              </Button>
-                              <Button
-                                size="sm"
-                                disabled={
-                                  !aiRevisionInstruction.trim() ||
-                                  revisionAiBusyId === action.id
-                                }
-                                onClick={() => retryPendingActionWithAI(action)}
-                              >
-                                {revisionAiBusyId === action.id ? (
-                                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Sparkles className="mr-1 h-3.5 w-3.5" />
-                                )}
-                                Generate revision
-                              </Button>
+                                {attachment.original_filename}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {sizeLabel}
+                              </p>
                             </div>
+                            {failed ? (
+                              <span
+                                title="File processing failed"
+                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </span>
+                            ) : (
+                              <Check
+                                className="h-4 w-4 shrink-0 text-emerald-600"
+                                aria-label="File ready"
+                              />
+                            )}
                           </div>
-                        )}
-                        <div className="mt-3 flex flex-wrap justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              actionBusy === action.id ||
-                              revisionAiBusyId === action.id
-                            }
-                            onClick={() => {
-                              setSelectedToolId("");
-                              setSelectedActionName("");
-                              setEmailTo("");
-                              setEmailCc("");
-                              setEmailBcc("");
-                              setRevisionPendingActionId(null);
-                              setAiRevisionActionId(null);
-                              setEditingPendingActionId(action.id);
-                              setEditedPendingArguments(
-                                Object.fromEntries(
-                                  Object.entries(action.arguments || {}).map(
-                                    ([key, value]) => [
-                                      key,
-                                      typeof value === "string"
-                                        ? value
-                                        : (JSON.stringify(value, null, 2) ??
-                                          ""),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }}
-                          >
-                            <Pencil className="mr-1 h-3.5 w-3.5" />
-                            Edit
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              actionBusy === action.id ||
-                              revisionAiBusyId === action.id
-                            }
-                            onClick={() => {
-                              setSelectedToolId("");
-                              setSelectedActionName("");
-                              setEmailTo("");
-                              setEmailCc("");
-                              setEmailBcc("");
-                              setRevisionPendingActionId(null);
-                              setEditingPendingActionId(null);
-                              setAiRevisionActionId((current) =>
-                                current === action.id ? null : action.id,
-                              );
-                              setAiRevisionInstruction("");
-                            }}
-                          >
-                            <Sparkles className="mr-1 h-3.5 w-3.5" />
-                            Retry with AI
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={
-                              actionBusy === action.id ||
-                              revisionAiBusyId === action.id ||
-                              editingPendingActionId === action.id ||
-                              aiRevisionActionId === action.id ||
-                              Boolean(approvalPreviewIssue(action))
-                            }
-                            onClick={async () => {
-                              setActionBusy(action.id);
-                              try {
-                                const result = await pendingActionsApi.approve(
-                                  action.id,
-                                  action.arguments_sha256,
-                                );
-                                setPendingActions((items) =>
-                                  items.map((item) =>
-                                    item.id === action.id
-                                      ? result.action
-                                      : item,
-                                  ),
-                                );
-                                const outcomeMessage: DisplayMessage = {
-                                  id:
-                                    result.assistant_message?.id ??
-                                    `pending-action-${action.id}-result`,
-                                  role: "assistant",
-                                  content: result.message,
-                                  citations: [],
-                                  created_at:
-                                    result.assistant_message?.created_at ??
-                                    new Date().toISOString(),
-                                };
-                                setMessages((items) =>
-                                  items.some(
-                                    (item) => item.id === outcomeMessage.id,
-                                  )
-                                    ? items.map((item) =>
-                                        item.id === outcomeMessage.id
-                                          ? outcomeMessage
-                                          : item,
-                                      )
-                                    : [...items, outcomeMessage],
-                                );
-                                if (result.action.status === "executed") {
-                                  toast.success(result.message);
-                                } else {
-                                  toast.error(result.message);
-                                }
-                              } catch (error) {
-                                toast.error(
-                                  error instanceof Error
-                                    ? error.message
-                                    : "Action approval failed.",
-                                );
-                              } finally {
-                                setActionBusy(null);
-                              }
-                            }}
-                          >
-                            {actionBusy === action.id ? (
-                              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                            ) : null}
-                            Approve
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              actionBusy === action.id ||
-                              revisionAiBusyId === action.id ||
-                              editingPendingActionId === action.id ||
-                              aiRevisionActionId === action.id
-                            }
-                            onClick={async () => {
-                              setActionBusy(action.id);
-                              try {
-                                const result = await pendingActionsApi.deny(
-                                  action.id,
-                                );
-                                setPendingActions((items) =>
-                                  items.map((item) =>
-                                    item.id === action.id
-                                      ? result.action
-                                      : item,
-                                  ),
-                                );
-                                const outcomeMessage: DisplayMessage = {
-                                  id:
-                                    result.assistant_message?.id ??
-                                    `pending-action-${action.id}-result`,
-                                  role: "assistant",
-                                  content: result.message,
-                                  citations: [],
-                                  created_at:
-                                    result.assistant_message?.created_at ??
-                                    new Date().toISOString(),
-                                };
-                                setMessages((items) =>
-                                  items.some(
-                                    (item) => item.id === outcomeMessage.id,
-                                  )
-                                    ? items.map((item) =>
-                                        item.id === outcomeMessage.id
-                                          ? outcomeMessage
-                                          : item,
-                                      )
-                                    : [...items, outcomeMessage],
-                                );
-                                toast.success(result.message);
-                              } catch (error) {
-                                toast.error(
-                                  error instanceof Error
-                                    ? error.message
-                                    : "Action cancellation failed.",
-                                );
-                              } finally {
-                                setActionBusy(null);
-                              }
-                            }}
-                          >
-                            Deny
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
+                        );
+                      })}
+                    </div>
+                  )}
 
-                    {message.localStatus === "failed" && (
-                      <p className="mt-1 text-xs text-red-300">
-                        Not sent — edit the message and try again.
-                      </p>
+                  {relatedPendingActions.map((action) => (
+                    <TicketPendingApprovalCard
+                      key={action.id}
+                      action={action}
+                      actionBusy={actionBusy === action.id}
+                      isEditing={editingPendingActionId === action.id}
+                      editedArguments={editedPendingArguments}
+                      onEditedArgumentChange={handleEditedPendingArgumentChange}
+                      onCancelEdit={handleCancelPendingActionEdit}
+                      onSaveEdit={() => void handleSavePendingAction(action)}
+                      aiRevisionOpen={aiRevisionActionId === action.id}
+                      aiRevisionInstruction={aiRevisionInstruction}
+                      onAiRevisionInstructionChange={setAiRevisionInstruction}
+                      revisionAiBusy={revisionAiBusyId === action.id}
+                      onCancelAiRevision={handleCancelAiRevision}
+                      onGenerateAiRevision={() =>
+                        void retryPendingActionWithAI(action)
+                      }
+                      onEdit={() => handleStartEditingPendingAction(action)}
+                      onRetryWithAI={() => handleStartAiRevision(action)}
+                      onApprove={() => void handleApprovePendingAction(action)}
+                      onDeny={() => void handleDenyPendingAction(action)}
+                      previewIssue={approvalPreviewIssue(action)}
+                    />
+                  ))}
+
+                  {message.localStatus === "failed" && (
+                    <p className="mt-1 text-xs text-red-300">
+                      Not sent — edit the message and try again.
+                    </p>
+                  )}
+
+                  {message.role !== "user" &&
+                    message.citations?.some((citation) => citation.url) && (
+                      <button
+                        type="button"
+                        onClick={handleOpenCitationDrawer(message)}
+                        className="mt-3 inline-flex items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary hover:underline"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Sources (
+                        {
+                          message.citations.filter((citation) => citation.url)
+                            .length
+                        }
+                        )
+                      </button>
                     )}
-
-                    {message.role !== "user" &&
-                      message.citations?.some((citation) => citation.url) && (
-                        <button
-                          type="button"
-                          onClick={() => setCitationDrawerMessage(message)}
-                          className="mt-3 inline-flex items-center gap-1.5 border-t border-border/70 pt-2 text-xs font-medium text-primary hover:underline"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          Sources (
-                          {
-                            message.citations.filter((citation) => citation.url)
-                              .length
-                          }
-                          )
-                        </button>
-                      )}
-                  </div>
                 </div>
-              );
-            });
-          })()}
+              </div>
+            );
+          })}
 
           {sending && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -2962,11 +1849,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                     type="button"
                     className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                     aria-label={`Remove ${file.name}`}
-                    onClick={() =>
-                      setSelectedFiles((current) =>
-                        current.filter((_, i) => i !== index),
-                      )
-                    }
+                    onClick={handleRemoveSelectedFile(index)}
                   >
                     ×
                   </button>
@@ -3170,7 +2053,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               </Button>
               <Textarea
                 value={draft}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={handleDraftChange}
                 placeholder="Ask about this ticket…"
                 rows={1}
                 maxLength={10000}
@@ -3184,7 +2067,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   variant="secondary"
                   className="mb-0.5 h-8 shrink-0 rounded-lg px-2.5 text-xs"
                   disabled={sending || connectedTools.length === 0}
-                  onClick={() => setToolPickerOpen(true)}
+                  onClick={handleOpenToolPicker}
                 >
                   <Sparkles className="mr-1.5 h-3.5 w-3.5" /> Use a tool
                 </Button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { Sparkles, Loader2, Search, Send, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -558,6 +558,28 @@ export function TicketChatActionForm({
     }
   };
 
+  const handleAiInstructionsChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setAiInstructions(event.target.value);
+  };
+  const handleToChange = (event: ChangeEvent<HTMLInputElement>) => setTo(event.target.value);
+  const handleCcChange = (event: ChangeEvent<HTMLInputElement>) => setCc(event.target.value);
+  const handleBccChange = (event: ChangeEvent<HTMLInputElement>) => setBcc(event.target.value);
+  const handleSubjectChange = (event: ChangeEvent<HTMLInputElement>) => setSubject(event.target.value);
+  const handleBodyChange = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setBody(event.target.value);
+  const handleFilterChange = (event: ChangeEvent<HTMLInputElement>) => setFilter(event.target.value);
+  const handleChannelChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setChannel(event.target.value);
+    window.localStorage.setItem(
+      `ticket-chat-slack-channel:${connectionId}`,
+      event.target.value,
+    );
+  };
+  const handleQueryChange = (event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value);
+  const handleTargetTicketChange = (event: ChangeEvent<HTMLInputElement>) => setTargetTicket(event.target.value);
+  const handleNoteChange = (event: ChangeEvent<HTMLTextAreaElement>) => setNote(event.target.value);
+  const handleCountSelection = (value: string) => () => setCount(value);
+  const handleSearchBySelection = (value: string) => () => setSearchBy(value);
+
   return (
     <section
       className="my-2.5 rounded-2xl border border-border/80 bg-card p-3.5 text-card-foreground shadow-sm sm:p-4"
@@ -590,7 +612,7 @@ export function TicketChatActionForm({
           <input
             className={inputClass}
             value={aiInstructions}
-            onChange={(e) => setAiInstructions(e.target.value)}
+            onChange={handleAiInstructionsChange}
             placeholder="Optional extra instructions for AI (tone, details...)"
           />
         )}
@@ -601,7 +623,7 @@ export function TicketChatActionForm({
               <input
                 className={inputClass}
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={handleToChange}
                 placeholder="name@example.com"
               />
             </label>
@@ -611,7 +633,7 @@ export function TicketChatActionForm({
                 <input
                   className={inputClass}
                   value={cc}
-                  onChange={(e) => setCc(e.target.value)}
+                  onChange={handleCcChange}
                   placeholder="Optional"
                 />
               </label>
@@ -620,7 +642,7 @@ export function TicketChatActionForm({
                 <input
                   className={inputClass}
                   value={bcc}
-                  onChange={(e) => setBcc(e.target.value)}
+                  onChange={handleBccChange}
                   placeholder="Optional"
                 />
               </label>
@@ -628,13 +650,13 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={subject}
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={handleSubjectChange}
               placeholder="Subject"
             />
             <Textarea
               className={textareaClass}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={handleBodyChange}
               placeholder="Write the email..."
             />
             <div className="flex items-center justify-between">
@@ -643,7 +665,7 @@ export function TicketChatActionForm({
                 variant="ghost"
                 size="sm"
                 className="h-9 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                onClick={() => void draftWithAI()}
+                onClick={draftWithAI}
                 disabled={drafting}
               >
                 <Sparkles className="mr-2 h-4 w-4" />
@@ -651,7 +673,7 @@ export function TicketChatActionForm({
               </Button>
               <Button
                 type="button"
-                onClick={() => void execute()}
+                onClick={execute}
                 disabled={busy}
                 className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
@@ -726,7 +748,7 @@ export function TicketChatActionForm({
             )}
             <Button
               type="button"
-              onClick={() => void execute()}
+              onClick={execute}
               disabled={busy || !selectedDraft}
               className="h-10 rounded-xl px-5 font-semibold shadow-sm"
             >
@@ -744,7 +766,7 @@ export function TicketChatActionForm({
                 <button
                   key={v}
                   type="button"
-                  onClick={() => setCount(v)}
+                  onClick={handleCountSelection(v)}
                   className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${count === v ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
                 >
                   {v}
@@ -754,12 +776,12 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              onChange={handleFilterChange}
               placeholder="Optional: subject contains..."
             />
             <Button
               type="button"
-              onClick={() => void execute()}
+              onClick={execute}
               disabled={busy}
               className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
@@ -777,7 +799,7 @@ export function TicketChatActionForm({
                 <button
                   key={value}
                   type="button"
-                  onClick={() => setCount(value)}
+                  onClick={handleCountSelection(value)}
                   disabled={busy}
                   aria-pressed={count === value}
                   className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${count === value ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
@@ -792,7 +814,7 @@ export function TicketChatActionForm({
             </p>
             <Button
               type="button"
-              onClick={() => void execute()}
+              onClick={execute}
               disabled={busy}
               className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
@@ -834,7 +856,7 @@ export function TicketChatActionForm({
             <Textarea
               className={textareaClass}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={handleBodyChange}
               placeholder="Write your message..."
             />
             <div className="flex items-center justify-between">
@@ -843,7 +865,7 @@ export function TicketChatActionForm({
                 variant="ghost"
                 size="sm"
                 className="h-9 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                onClick={() => void draftWithAI()}
+                onClick={draftWithAI}
                 disabled={drafting}
               >
                 <Sparkles className="mr-2 h-4 w-4" />
@@ -851,7 +873,7 @@ export function TicketChatActionForm({
               </Button>
               <Button
                 type="button"
-                onClick={() => void execute()}
+                onClick={execute}
                 disabled={busy}
                 className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
@@ -865,13 +887,7 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={channel}
-              onChange={(e) => {
-                setChannel(e.target.value);
-                window.localStorage.setItem(
-                  `ticket-chat-slack-channel:${connectionId}`,
-                  e.target.value,
-                );
-              }}
+              onChange={handleChannelChange}
               placeholder="Channel ID"
             />
             <ActionSelect
@@ -886,7 +902,7 @@ export function TicketChatActionForm({
             />
             <Button
               type="button"
-              onClick={() => void execute()}
+              onClick={execute}
               disabled={busy}
               className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
@@ -913,7 +929,7 @@ export function TicketChatActionForm({
                 <button
                   key={v}
                   type="button"
-                  onClick={() => setSearchBy(v)}
+                  onClick={handleSearchBySelection(v)}
                   className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${searchBy === v ? "border-primary bg-primary text-primary-foreground shadow-sm" : "border-border/70 bg-muted/50 text-muted-foreground hover:bg-muted"}`}
                 >
                   {label}
@@ -923,7 +939,7 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={handleQueryChange}
               placeholder={
                 searchBy === "contact_email" || searchBy === "email"
                   ? "contact@example.com"
@@ -932,7 +948,7 @@ export function TicketChatActionForm({
             />
             <Button
               type="button"
-              onClick={() => void execute()}
+              onClick={execute}
               disabled={busy}
               className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
@@ -946,7 +962,7 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={subject}
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={handleSubjectChange}
               placeholder="Ticket subject"
             />
             {metadataLoading && (
@@ -1026,7 +1042,7 @@ export function TicketChatActionForm({
             <Textarea
               className={textareaClass}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={handleBodyChange}
               placeholder="Description"
             />
             <div className="flex items-center justify-between">
@@ -1035,7 +1051,7 @@ export function TicketChatActionForm({
                 variant="ghost"
                 size="sm"
                 className="h-9 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                onClick={() => void draftWithAI()}
+                onClick={draftWithAI}
                 disabled={drafting}
               >
                 <Sparkles className="mr-2 h-4 w-4" />
@@ -1043,7 +1059,7 @@ export function TicketChatActionForm({
               </Button>
               <Button
                 type="button"
-                onClick={() => void execute()}
+                onClick={execute}
                 disabled={busy}
                 className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
@@ -1058,7 +1074,7 @@ export function TicketChatActionForm({
             <input
               className={inputClass}
               value={targetTicket}
-              onChange={(e) => setTargetTicket(e.target.value)}
+              onChange={handleTargetTicketChange}
               placeholder="HubSpot ticket ID"
             />
             {action === "HUBSPOT_UPDATE_TICKET" ? (
@@ -1108,7 +1124,7 @@ export function TicketChatActionForm({
                 <Textarea
                   className={textareaClass}
                   value={note}
-                  onChange={(e) => setNote(e.target.value)}
+                  onChange={handleNoteChange}
                   placeholder="Internal note content"
                 />
                 <div className="flex items-center justify-between gap-2">
@@ -1117,7 +1133,7 @@ export function TicketChatActionForm({
                     variant="ghost"
                     size="sm"
                     className="h-9 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                    onClick={() => void draftWithAI()}
+                    onClick={draftWithAI}
                     disabled={drafting}
                   >
                     <Sparkles className="mr-2 h-4 w-4" />
@@ -1125,7 +1141,7 @@ export function TicketChatActionForm({
                   </Button>
                   <Button
                     type="button"
-                    onClick={() => void execute()}
+                    onClick={execute}
                     disabled={busy}
                   >
                     Add note
@@ -1136,7 +1152,7 @@ export function TicketChatActionForm({
             {action === "HUBSPOT_UPDATE_TICKET" && (
               <Button
                 type="button"
-                onClick={() => void execute()}
+                onClick={execute}
                 disabled={busy}
               >
                 Update
