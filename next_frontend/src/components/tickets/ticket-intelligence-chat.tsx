@@ -2926,44 +2926,47 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               "HUBSPOT_UPDATE_TICKET",
               "HUBSPOT_CREATE_NOTE",
             ].includes(selectedActionName.toUpperCase()) && (
-              <TicketChatActionForm
-                ticketId={ticketId}
-                connectionId={selectedToolId}
-                actionName={selectedActionName}
-                contactEmail={contactEmail}
-                conversationId={activeConversationId}
-                onCompleted={async (_result, conversationId, executionId) => {
-                  // The worker commits the assistant result before the execution
-                  // status becomes completed. Fetch the exact conversation
-                  // returned by the enqueue endpoint, not a possibly stale
-                  // activeConversationId captured when the form mounted.
-                  setActiveConversationId(conversationId);
-                  let latest = await ticketsApi.conversation(
-                    ticketId,
-                    conversationId,
-                  );
-                  for (let attempt = 0; attempt < 4; attempt++) {
-                    const hasLatestAction = (latest.messages || []).some(
-                      (message) =>
-                        message.tool_selection?.execution_id === executionId &&
-                        (message.tool_selection?.structured_action_result ||
-                          message.tool_selection?.structured_action_error),
-                    );
-                    if (hasLatestAction) break;
-                    await new Promise((resolve) =>
-                      window.setTimeout(resolve, 300),
-                    );
-                    latest = await ticketsApi.conversation(
+              <div className="max-h-[min(48vh,460px)] min-h-0 overflow-y-auto overscroll-contain pr-1">
+                <TicketChatActionForm
+                  ticketId={ticketId}
+                  connectionId={selectedToolId}
+                  actionName={selectedActionName}
+                  contactEmail={contactEmail}
+                  conversationId={activeConversationId}
+                  onCompleted={async (_result, conversationId, executionId) => {
+                    // The worker commits the assistant result before the execution
+                    // status becomes completed. Fetch the exact conversation
+                    // returned by the enqueue endpoint, not a possibly stale
+                    // activeConversationId captured when the form mounted.
+                    setActiveConversationId(conversationId);
+                    let latest = await ticketsApi.conversation(
                       ticketId,
                       conversationId,
                     );
-                  }
-                  setMessages(latest.messages || []);
-                  const history = await ticketsApi.conversations(ticketId);
-                  setConversations(normalizeConversations(history));
-                  resetToolMode();
-                }}
-              />
+                    for (let attempt = 0; attempt < 4; attempt++) {
+                      const hasLatestAction = (latest.messages || []).some(
+                        (message) =>
+                          message.tool_selection?.execution_id ===
+                            executionId &&
+                          (message.tool_selection?.structured_action_result ||
+                            message.tool_selection?.structured_action_error),
+                      );
+                      if (hasLatestAction) break;
+                      await new Promise((resolve) =>
+                        window.setTimeout(resolve, 300),
+                      );
+                      latest = await ticketsApi.conversation(
+                        ticketId,
+                        conversationId,
+                      );
+                    }
+                    setMessages(latest.messages || []);
+                    const history = await ticketsApi.conversations(ticketId);
+                    setConversations(normalizeConversations(history));
+                    resetToolMode();
+                  }}
+                />
+              </div>
             )}
 
           {(!selectedAction ||

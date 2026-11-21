@@ -145,3 +145,19 @@ def test_company_policy_question_is_not_misclassified_as_document_follow_up():
     assert not is_document_focused_query(
         "What is our cancellation and compensation policy?"
     )
+
+
+
+def test_internal_note_draft_prompt_excludes_application_diagnostics():
+    from app.services.ticket_intelligence_service import build_ticket_chat_system_prompt
+
+    prompt = build_ticket_chat_system_prompt(
+        "Draft internal note for the currently open support ticket. "
+        "Use only facts from the ticket context."
+    )
+    assert "Return ONLY the note text" in prompt
+    assert "normally 60-140 words" in prompt
+    assert "integration failures, API errors, missing scopes/fields" in prompt
+    assert "prior failed HubSpot note attempts" in prompt
+    assert "Do not invent checks, outcomes, owners, timelines, or commitments" in prompt
+    assert "operator will review and explicitly submit this note" in prompt

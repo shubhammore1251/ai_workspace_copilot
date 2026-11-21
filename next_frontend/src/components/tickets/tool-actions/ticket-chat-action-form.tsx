@@ -482,7 +482,7 @@ export function TicketChatActionForm({
         `Draft ${target} for the currently open support ticket.`,
         "Use only facts from the ticket context. Do not invent facts.",
         action === "HUBSPOT_CREATE_NOTE"
-          ? "Return only the internal note as plain text. Do not include a subject, title, or Body: label."
+          ? "Write a concise, professional CRM internal note for the support team. Include only relevant ticket facts: the customer's issue, impact, troubleshooting already attempted, current ticket status, and actionable next steps. Do not include a subject, title, or Body: label. Exclude AI prompts, previous generated drafts, provider/tool execution details, integration or API errors, debugging logs, source lists, unrelated ticket history, and speculative claims. Do not repeat sensitive customer information unless essential to resolving the issue. Prefer a short, scannable note with clear paragraphs or bullets."
           : action === "GMAIL_SEND_EMAIL"
             ? "Return exactly two sections: Subject: ... and Body: ..."
             : action === "HUBSPOT_CREATE_TICKET"
