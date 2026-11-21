@@ -32,7 +32,7 @@ def test_note_association_is_bound_to_current_ticket_not_model_arguments():
     user_id = uuid4()
     ticket_id = uuid4()
     conversation_id = uuid4()
-    external_id = "hs-ticket-123"
+    external_id = "358608178929"
     conversation = SimpleNamespace(ticket_id=ticket_id)
     ticket = SimpleNamespace(
         id=ticket_id,
@@ -65,7 +65,32 @@ def test_note_association_is_bound_to_current_ticket_not_model_arguments():
     ]
 
 
-def test_note_binding_rejects_non_hubspot_tickets():
+def test_note_can_target_explicit_hubspot_ticket_from_local_ticket():
+    user_id = uuid4()
+    ticket_id = uuid4()
+    external_id = "358608178929"
+    conversation = SimpleNamespace(ticket_id=ticket_id)
+    ticket = SimpleNamespace(
+        id=ticket_id,
+        user_id=user_id,
+        source="email",
+        source_metadata={},
+    )
+
+    result = bind_hubspot_note_to_ticket(
+        FakeDB([conversation, ticket]),
+        user_id=user_id,
+        ticket_conversation_id=uuid4(),
+        arguments={
+            "body": "Internal note",
+            "hubspot_ticket_id": external_id,
+        },
+    )
+
+    assert result["associations"][0]["to"]["id"] == external_id
+
+
+def test_note_rejects_non_numeric_hubspot_ticket_id():
     user_id = uuid4()
     ticket_id = uuid4()
     conversation = SimpleNamespace(ticket_id=ticket_id)
@@ -76,10 +101,44 @@ def test_note_binding_rejects_non_hubspot_tickets():
         source_metadata={},
     )
 
-    with pytest.raises(ValueError, match="HubSpot-origin"):
+    with pytest.raises(ValueError, match="digits only"):
         bind_hubspot_note_to_ticket(
             FakeDB([conversation, ticket]),
             user_id=user_id,
             ticket_conversation_id=uuid4(),
-            arguments={"hs_note_body": "Internal note"},
+            arguments={
+                "body": "Internal note",
+                "hubspot_ticket_id": "not-a-ticket-id",
+            },
         )
+
+
+
+def test_ticket_assistant_note_body_is_normalized_to_composio_schema():
+    user_id = uuid4()
+    ticket_id = uuid4()
+    conversation_id = uuid4()
+    external_id = "358608178929"
+    conversation = SimpleNamespace(ticket_id=ticket_id)
+    ticket = SimpleNamespace(
+        id=ticket_id,
+        user_id=user_id,
+        source="email",
+        source_metadata={},
+    )
+
+    result = bind_hubspot_note_to_ticket(
+        FakeDB([conversation, ticket]),
+        user_id=user_id,
+        ticket_conversation_id=conversation_id,
+        arguments={
+            "body": "AI drafted internal investigation note",
+            "hubspot_ticket_id": external_id,
+            "associations": {"ticket_ids": ["untrusted-ticket-id"]},
+        },
+    )
+
+    assert result["hs_note_body"] == "AI drafted internal investigation note"
+    assert "body" not in result
+    assert result["hs_timestamp"].endswith("Z")
+    assert result["associations"][0]["to"]["id"] == external_id

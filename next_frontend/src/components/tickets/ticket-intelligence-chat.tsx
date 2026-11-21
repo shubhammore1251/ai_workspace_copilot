@@ -306,11 +306,11 @@ function friendlyActionLabel(actionName: string, result = false): string {
       );
 }
 
-function isEmailDraftPrompt(message: DisplayMessage): boolean {
+function isInlineDraftPrompt(message: DisplayMessage): boolean {
   return (
     message.role === "user" &&
-    /draft email subject and body for the currently open support ticket/i.test(
-      message.content,
+    /^Draft (?:email subject and body|internal note|Slack message|ticket subject and description) for the currently open support ticket\./i.test(
+      message.content.trim(),
     )
   );
 }
@@ -1850,9 +1850,18 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               // AI drafting is an inline form-assist operation, not a chat turn.
               // Keep its content out of the transcript; the final submitted
               // values are shown in the user-side action card instead.
+              const messageIndex = messages.findIndex(
+                (item) => item.id === message.id,
+              );
+              const isInlineDraftResponse =
+                message.role === "assistant" &&
+                messageIndex > 0 &&
+                isInlineDraftPrompt(messages[messageIndex - 1]);
+
               if (
-                isEmailDraftPrompt(message) ||
-                isEmailDraftResponse(message)
+                isInlineDraftPrompt(message) ||
+                isEmailDraftResponse(message) ||
+                isInlineDraftResponse
               ) {
                 return null;
               }

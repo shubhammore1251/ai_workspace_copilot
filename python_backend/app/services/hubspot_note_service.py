@@ -38,21 +38,42 @@ def bind_hubspot_note_to_ticket(
             SupportTicket.user_id == user_id,
         )
     )
-    if ticket is None or str(ticket.source or "").lower() != "hubspot":
-        raise ValueError("HubSpot notes are only supported for HubSpot-origin tickets.")
+    if ticket is None:
+        raise ValueError("The current support ticket is unavailable.")
 
     metadata = ticket.source_metadata or {}
-    external_ticket_id = str(metadata.get("external_ticket_id") or "").strip()
+    # The structured Ticket Assistant form explicitly asks the user for the
+    # HubSpot ticket ID. This supports local/email-origin tickets too, where
+    # the HubSpot record is not the local ticket's origin. Prefer that explicit
+    # form value; otherwise allow the linked ID on HubSpot-origin tickets.
+    external_ticket_id = str(
+        arguments.get("hubspot_ticket_id")
+        or (
+            metadata.get("external_ticket_id")
+            if str(ticket.source or "").lower() == "hubspot"
+            else ""
+        )
+        or ""
+    ).strip()
     if not external_ticket_id:
-        raise ValueError("This ticket does not have a stored HubSpot ticket ID.")
+        raise ValueError(
+            "Enter the HubSpot ticket ID to associate this internal note with."
+        )
+    if not external_ticket_id.isdigit():
+        raise ValueError("The HubSpot ticket ID must contain digits only.")
 
-    note_body = arguments.get("hs_note_body")
+    # Ticket Assistant submits the user-facing `body` field; Composio's
+    # HUBSPOT_CREATE_NOTE schema expects `hs_note_body`. Accept the provider
+    # field too for internal callers, but always normalize before execution.
+    note_body = arguments.get("hs_note_body", arguments.get("body"))
     if not isinstance(note_body, str) or not note_body.strip():
         raise ValueError("The internal note body is required.")
 
-    # The association is application-derived. Any association IDs supplied by
-    # the model are discarded so a note cannot be attached to another CRM record.
+    # The association is application-derived. Ignore all caller-supplied
+    # association IDs so a note cannot be attached to another CRM record.
     prepared = dict(arguments)
+    prepared.pop("body", None)
+    prepared.pop("hubspot_ticket_id", None)
     prepared["hs_note_body"] = note_body.strip()[:65536]
     prepared["hs_timestamp"] = (
         str(prepared.get("hs_timestamp") or "").strip()

@@ -1590,6 +1590,17 @@ def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
                 )
 
             arguments = dict(execution.action_arguments or {})
+            if action_name == "HUBSPOT_CREATE_NOTE":
+                from app.services.hubspot_note_service import (
+                    bind_hubspot_note_to_ticket,
+                )
+
+                arguments = bind_hubspot_note_to_ticket(
+                    db,
+                    user_id=execution.user_id,
+                    ticket_conversation_id=execution.conversation_id,
+                    arguments=arguments,
+                )
             result = execute_composio_tool_for_connection(
                 db, connection, action_name, arguments, expected_access=access
             )

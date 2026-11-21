@@ -979,7 +979,7 @@ def execute_ticket_chat_structured_action(
         "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA": ("query",),
         "HUBSPOT_CREATE_TICKET": ("subject", "content"),
         "HUBSPOT_UPDATE_TICKET": ("ticket_id", "properties"),
-        "HUBSPOT_CREATE_NOTE": ("body", "associations"),
+        "HUBSPOT_CREATE_NOTE": ("body", "hubspot_ticket_id"),
     }
     missing = [
         key

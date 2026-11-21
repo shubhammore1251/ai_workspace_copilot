@@ -391,7 +391,7 @@ export function TicketChatActionForm({
       }
       args = {
         body: note,
-        associations: { ticket_ids: [targetTicket.trim()] },
+        hubspot_ticket_id: targetTicket.trim(),
       };
     } else if (action === "GMAIL_SEND_DRAFT") {
       if (!selectedDraft) {
@@ -481,7 +481,13 @@ export function TicketChatActionForm({
       const instruction = [
         `Draft ${target} for the currently open support ticket.`,
         "Use only facts from the ticket context. Do not invent facts.",
-        "Return only the draft content. For email, use exactly two sections: Subject: ... and Body: ...",
+        action === "HUBSPOT_CREATE_NOTE"
+          ? "Return only the internal note as plain text. Do not include a subject, title, or Body: label."
+          : action === "GMAIL_SEND_EMAIL"
+            ? "Return exactly two sections: Subject: ... and Body: ..."
+            : action === "HUBSPOT_CREATE_TICKET"
+              ? "Return exactly two sections: Subject: ... and Description: ..."
+              : "Return only the draft content as plain text.",
         aiInstructions.trim()
           ? `Additional instructions: ${aiInstructions.trim()}`
           : "",
@@ -1083,20 +1089,44 @@ export function TicketChatActionForm({
                 </label>
               </>
             ) : (
-              <Textarea
-                className={textareaClass}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Internal note content"
-              />
+              <>
+                <Textarea
+                  className={textareaClass}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Internal note content"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    onClick={() => void draftWithAI()}
+                    disabled={drafting}
+                  >
+                    <Sparkles className="mr-2 h-4 w-4" />
+                    {drafting ? "Drafting…" : "Draft with AI"}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => void execute()}
+                    disabled={busy}
+                  >
+                    Add note
+                  </Button>
+                </div>
+              </>
             )}
-            <Button
-              type="button"
-              onClick={() => void execute()}
-              disabled={busy}
-            >
-              {action === "HUBSPOT_UPDATE_TICKET" ? "Update" : "Add note"}
-            </Button>
+            {action === "HUBSPOT_UPDATE_TICKET" && (
+              <Button
+                type="button"
+                onClick={() => void execute()}
+                disabled={busy}
+              >
+                Update
+              </Button>
+            )}
           </>
         )}
       </div>
