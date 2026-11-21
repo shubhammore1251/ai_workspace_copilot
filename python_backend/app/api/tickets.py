@@ -1522,22 +1522,37 @@ def get_ticket_chat_execution(
             "expires_at": action.expires_at,
         }
     draft_result = None
+    response_status = execution.status
+    response_error = execution.error_message
     if execution.user_message_id is None and execution.celery_task_id:
         # Draft text is delivered from Redis/Celery, not persisted in SQL or chat.
+        # The worker commits execution.status="completed" immediately before it
+        # returns. Celery stores the returned value in Redis only after the task
+        # function exits, so SQL completion can briefly precede result readiness.
         from app.workers.celery_app import celery_app
 
         task_result = celery_app.AsyncResult(execution.celery_task_id)
-        if task_result.successful():
+        task_state = str(task_result.state or "").upper()
+        if task_state == "SUCCESS":
             task_payload = task_result.result
             if isinstance(task_payload, dict):
                 draft_result = task_payload.get("draft")
+        elif task_state == "FAILURE":
+            response_status = "failed"
+            response_error = str(task_result.result or "AI drafting task failed.")[
+                :2000
+            ]
+        elif execution.status == "completed":
+            # Do not tell the client to stop polling until the transient payload
+            # is available from the Celery result backend.
+            response_status = "running"
 
     return {
         "id": str(execution.id),
         "execution_id": str(execution.id),
         "conversation_id": str(execution.conversation_id),
-        "status": execution.status,
-        "error": execution.error_message,
+        "status": response_status,
+        "error": response_error,
         "result": execution.action_result,
         "draft_result": draft_result,
         "action_name": execution.selected_action_name,

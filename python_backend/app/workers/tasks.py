@@ -958,7 +958,12 @@ def process_ticket_chat_execution(
                             re.IGNORECASE,
                         )
                     )
-                should_run_tools_agent = (
+                # AI draft requests are content-generation jobs, not connected-tool
+                # operations. Their synthetic task text can mention a provider (for
+                # example, "Slack support update"), which must never trigger the
+                # tools agent or allow it to select an unrelated write tool. Drafts
+                # are structured and returned transiently below via the Celery result.
+                should_run_tools_agent = draft_request is None and (
                     explicit_tool_selection or explicit_provider_operation
                 )
                 if should_run_tools_agent:

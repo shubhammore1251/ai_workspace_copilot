@@ -499,7 +499,10 @@ export function TicketChatActionForm({
       );
       for (
         let attempt = 0;
-        attempt < 120 && ["queued", "running"].includes(status.status);
+        attempt < 120 &&
+        (["queued", "running"].includes(status.status) ||
+          (status.status === "completed" &&
+            (!status.draft_result || typeof status.draft_result !== "object")));
         attempt++
       ) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
