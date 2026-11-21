@@ -29,10 +29,12 @@ class TicketChatExecution(Base):
         nullable=False,
         index=True,
     )
-    user_message_id: Mapped[uuid.UUID] = mapped_column(
+    # AI action drafts are transient form-generation jobs, not chat turns.
+    # They intentionally have no conversation-message row.
+    user_message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ticket_conversation_messages.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     attachment_file_ids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default="[]"

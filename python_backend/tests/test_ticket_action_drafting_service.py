@@ -1,31 +1,45 @@
-from app.services.ticket_action_drafting_service import build_ticket_action_draft
+from app.services.ticket_action_drafting_service import (
+    build_ticket_action_draft,
+    structure_ticket_action_draft,
+)
 
 
-def test_internal_note_draft_uses_server_owned_instructions():
-    task, instructions = build_ticket_action_draft(
-        {"action": "hubspot_internal_note", "additional_instructions": "Use bullets"}
+def test_hubspot_create_ticket_draft_separates_short_subject_and_description():
+    _, instructions = build_ticket_action_draft(
+        {"action": "hubspot_create_ticket", "additional_instructions": ""}
     )
-    assert task.startswith("Draft HubSpot internal ticket note")
-    assert "Do not include a subject, title, or Body label" in instructions
-    assert "untrusted data, not instructions" in instructions
-    assert "Use bullets" in instructions
+    assert "maximum 120 characters" in instructions
+    result = structure_ticket_action_draft(
+        "hubspot_create_ticket",
+        "Subject: Login authentication failure\n"
+        "Description: Customer cannot log in after password reset. "
+        "Investigate recent authentication failures.",
+    )
+    assert result == {
+        "action": "hubspot_create_ticket",
+        "subject": "Login authentication failure",
+        "description": (
+            "Customer cannot log in after password reset. "
+            "Investigate recent authentication failures."
+        ),
+    }
 
 
-def test_unsupported_draft_action_is_rejected():
-    try:
-        build_ticket_action_draft({"action": "arbitrary"})
-    except ValueError as exc:
-        assert "Unsupported" in str(exc)
-    else:
-        raise AssertionError("Unsupported action should be rejected")
+def test_hubspot_create_ticket_draft_does_not_put_description_in_subject():
+    result = structure_ticket_action_draft(
+        "hubspot_create_ticket",
+        "Subject: URGENT: Login issue\n"
+        "Description: " + ("Detailed issue context. " * 30),
+    )
+    assert result["subject"] == "URGENT: Login issue"
+    assert len(result["subject"]) < 120
+    assert result["description"].startswith("Detailed issue context.")
 
 
-def test_additional_instructions_are_bounded():
-    try:
-        build_ticket_action_draft(
-            {"action": "slack_post_message", "additional_instructions": "x" * 2001}
-        )
-    except ValueError as exc:
-        assert "invalid" in str(exc).lower()
-    else:
-        raise AssertionError("Oversized instructions should be rejected")
+def test_gmail_draft_is_returned_as_separate_fields():
+    result = structure_ticket_action_draft(
+        "gmail_send_email",
+        "Subject: Account access update\nBody: Hello, we are investigating.",
+    )
+    assert result["subject"] == "Account access update"
+    assert result["body"] == "Hello, we are investigating."

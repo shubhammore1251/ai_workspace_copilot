@@ -1191,7 +1191,13 @@ def chat_with_ticket(
                 detail="A conversation is required to revise an existing approval.",
             )
         conversation = TicketConversation(
-            ticket_id=ticket.id, user_id=user.id, title=payload.message[:180]
+            ticket_id=ticket.id,
+            user_id=user.id,
+            title=(
+                "Ticket investigation"
+                if payload.draft_request is not None
+                else payload.message[:180]
+            ),
         )
         db.add(conversation)
         db.flush()
@@ -1271,6 +1277,11 @@ def chat_with_ticket(
                 status_code=422,
                 detail="AI drafting cannot be combined with a provider execution.",
             )
+        if payload.attachment_file_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="AI action drafting does not accept chat attachments.",
+            )
         draft_request = {
             "action": draft_action,
             "additional_instructions": additional_instructions.strip(),
@@ -1338,16 +1349,20 @@ def chat_with_ticket(
             "action_name": selected_action_name,
         }
 
-    user_message = TicketConversationMessage(
-        conversation_id=conversation.id,
-        # AI revisions are internal operations on an existing approval, not
-        # user-facing chat turns. The worker still uses this row as its input.
-        role=("revision" if payload.revision_pending_action_id is not None else "user"),
-        content=payload.message,
-        tool_selection=tool_selection,
-    )
-    db.add(user_message)
-    db.flush()
+    user_message = None
+    if draft_request is None:
+        user_message = TicketConversationMessage(
+            conversation_id=conversation.id,
+            # AI revisions are internal operations on an existing approval, not
+            # user-facing chat turns. The worker still uses this row as its input.
+            role=(
+                "revision" if payload.revision_pending_action_id is not None else "user"
+            ),
+            content=payload.message,
+            tool_selection=tool_selection,
+        )
+        db.add(user_message)
+        db.flush()
 
     attachment_ids = list(dict.fromkeys(payload.attachment_file_ids))
     if attachment_ids:
@@ -1375,12 +1390,14 @@ def chat_with_ticket(
         ticket_id=ticket.id,
         conversation_id=conversation.id,
         user_id=user.id,
-        user_message_id=user_message.id,
+        user_message_id=user_message.id if user_message is not None else None,
         attachment_file_ids=[str(file_id) for file_id in attachment_ids],
         selected_connection_id=selected_connection_id,
         selected_action_name=selected_action_name,
         email_composition=email_composition,
-        draft_request=draft_request,
+        # Draft instructions are passed directly to the worker and are never
+        # persisted in the execution row or conversation transcript.
+        draft_request=None,
         revision_pending_action_id=payload.revision_pending_action_id,
         status="queued",
     )
@@ -1388,11 +1405,12 @@ def chat_with_ticket(
     conversation.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(execution)
-    db.refresh(user_message)
+    if user_message is not None:
+        db.refresh(user_message)
 
     try:
         task_result = process_ticket_chat_execution.apply_async(
-            args=[str(execution.id)]
+            args=[str(execution.id), draft_request]
         )
     except Exception as exc:
         logger.exception("Could not enqueue ticket chat execution %s", execution.id)
@@ -1407,25 +1425,31 @@ def chat_with_ticket(
             detail="Ticket assistant is temporarily unavailable. Please retry.",
         ) from exc
 
-    # Avoid overwriting a fast worker's running/completed state.
+    # Persist the Celery task ID even when a fast worker has already completed.
+    # The polling endpoint uses this ID to retrieve the transient draft payload
+    # from the Celery result backend; gating on status == queued creates a race
+    # where completed drafts become unreachable by the frontend.
     db.refresh(execution)
-    if execution.status == "queued":
-        execution.celery_task_id = task_result.id
-        db.commit()
+    execution.celery_task_id = task_result.id
+    db.commit()
 
     return {
         "execution_id": str(execution.id),
         "conversation_id": str(conversation.id),
         "ticket_id": str(ticket.id),
         "status": execution.status,
-        "user_message": {
-            "id": str(user_message.id),
-            "role": "user",
-            "content": user_message.content,
-            "citations": [],
-            "tool_selection": user_message.tool_selection,
-            "created_at": user_message.created_at,
-        },
+        "user_message": (
+            {
+                "id": str(user_message.id),
+                "role": "user",
+                "content": user_message.content,
+                "citations": [],
+                "tool_selection": user_message.tool_selection,
+                "created_at": user_message.created_at,
+            }
+            if user_message is not None
+            else None
+        ),
     }
 
 
@@ -1459,15 +1483,19 @@ def get_ticket_chat_execution(
 
     from app.models.pending_action import PendingAction
 
-    action = db.scalar(
-        select(PendingAction)
-        .where(
-            PendingAction.ticket_conversation_id == execution.conversation_id,
-            PendingAction.ticket_origin_message_id == execution.user_message_id,
-            PendingAction.user_id == user.id,
+    action = (
+        db.scalar(
+            select(PendingAction)
+            .where(
+                PendingAction.ticket_conversation_id == execution.conversation_id,
+                PendingAction.ticket_origin_message_id == execution.user_message_id,
+                PendingAction.user_id == user.id,
+            )
+            .order_by(PendingAction.requested_at.desc())
+            .limit(1)
         )
-        .order_by(PendingAction.requested_at.desc())
-        .limit(1)
+        if execution.user_message_id is not None
+        else None
     )
     pending_action = None
     if action is not None:
@@ -1489,6 +1517,17 @@ def get_ticket_chat_execution(
             "requested_at": action.requested_at,
             "expires_at": action.expires_at,
         }
+    draft_result = None
+    if execution.user_message_id is None and execution.celery_task_id:
+        # Draft text is delivered from Redis/Celery, not persisted in SQL or chat.
+        from app.workers.celery_app import celery_app
+
+        task_result = celery_app.AsyncResult(execution.celery_task_id)
+        if task_result.successful():
+            task_payload = task_result.result
+            if isinstance(task_payload, dict):
+                draft_result = task_payload.get("draft")
+
     return {
         "id": str(execution.id),
         "execution_id": str(execution.id),
@@ -1496,6 +1535,7 @@ def get_ticket_chat_execution(
         "status": execution.status,
         "error": execution.error_message,
         "result": execution.action_result,
+        "draft_result": draft_result,
         "action_name": execution.selected_action_name,
         "pending_action": pending_action,
         "created_at": execution.created_at,

@@ -3,6 +3,7 @@
 User-provided instructions are treated as preferences, never as trusted policy.
 Ticket and connector content must always be treated as untrusted evidence.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -21,8 +22,13 @@ _DRAFT_TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "hubspot_create_ticket": (
         "HubSpot ticket subject and description",
-        "Write a clear ticket subject and concise description using only verified facts. "
-        "Return exactly two sections: Subject: ... and Description: ...",
+        "Return exactly two clearly separated fields. Subject must be a short, informative "
+        "one-line title (ideally 8-14 words, maximum 120 characters); do not include the "
+        "word Subject, a ticket ID, the full customer message, or description text in it. "
+        "Description must contain the concise factual issue details, impact, troubleshooting "
+        "already attempted, and next steps. Do not put the description in the subject. "
+        "Use only verified ticket facts. Format exactly as: Subject: <short title>\\n"
+        "Description: <description>",
     ),
     "hubspot_internal_note": (
         "HubSpot internal ticket note",
@@ -66,3 +72,58 @@ def build_ticket_action_draft(
             + extra.strip()
         )
     return f"Draft {task} for the currently open support ticket.", instruction
+
+
+def _extract_labeled_section(
+    text: str, label: str, next_labels: tuple[str, ...]
+) -> str:
+    """Extract a labeled draft field without leaking its label into the value."""
+    import re
+
+    following = "|".join(re.escape(value) for value in next_labels)
+    if following:
+        boundary = rf"(?=^\s*(?:{following})\s*:|\Z)"
+    else:
+        boundary = r"(?=\Z)"
+    pattern = rf"(?ims)^\s*{re.escape(label)}\s*:\s*(.*?){boundary}"
+    match = re.search(pattern, text.strip())
+    return match.group(1).strip() if match else ""
+
+
+def structure_ticket_action_draft(action: str, response: str) -> dict[str, str]:
+    """Convert model text into form fields; the caller returns this transiently."""
+    normalized_action = str(action or "").strip().lower()
+    text = str(response or "").strip()
+    if normalized_action == "gmail_send_email":
+        subject = _extract_labeled_section(text, "Subject", ("Body",))
+        body = _extract_labeled_section(text, "Body", ())
+        if not body:
+            body = text
+        return {"action": normalized_action, "subject": subject, "body": body}
+    if normalized_action == "hubspot_create_ticket":
+        subject = _extract_labeled_section(text, "Subject", ("Description", "Body"))
+        description = _extract_labeled_section(text, "Description", ("Subject",))
+        if not description:
+            description = _extract_labeled_section(text, "Body", ("Subject",))
+        if not subject:
+            first_line = next(
+                (line.strip() for line in text.splitlines() if line.strip()), ""
+            )
+            subject = first_line.removeprefix("Subject:").strip()
+        if not description:
+            description = text
+            if subject and description.startswith(subject):
+                description = description[len(subject) :].lstrip(" :\\n")
+        subject = subject.removeprefix("Subject:").strip()
+        # Defensively keep accidental long-form model output out of the title field.
+        subject = subject.splitlines()[0][:120].strip()
+        return {
+            "action": normalized_action,
+            "subject": subject,
+            "description": description.strip(),
+        }
+    if normalized_action == "slack_post_message":
+        return {"action": normalized_action, "message": text}
+    if normalized_action == "hubspot_internal_note":
+        return {"action": normalized_action, "body": text}
+    raise ValueError("Unsupported Ticket Assistant draft action.")

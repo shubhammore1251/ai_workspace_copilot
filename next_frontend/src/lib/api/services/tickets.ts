@@ -185,6 +185,14 @@ export interface TicketChatExecutionStatus {
   status: "queued" | "running" | "completed" | "failed";
   error: string | null;
   result?: unknown;
+  /** Transient AI-generated form fields returned by the Celery result backend. */
+  draft_result?: {
+    action?: string;
+    subject?: string;
+    body?: string;
+    description?: string;
+    message?: string;
+  } | null;
   action_name?: string | null;
   conversation_id: string;
   pending_action?: {

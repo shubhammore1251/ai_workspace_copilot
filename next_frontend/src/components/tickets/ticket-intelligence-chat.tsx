@@ -59,6 +59,7 @@ import {
 
 import { Textarea } from "@/components/ui/textarea";
 import { TicketChatActionForm } from "@/components/tickets/tool-actions/ticket-chat-action-form";
+import { TicketToolCard } from "@/components/tickets/tool-actions/ticket-tool-card";
 
 import {
   Sheet,
@@ -80,6 +81,20 @@ import {
   type TicketConversationMessage,
   type TicketConversationSummary,
 } from "@/lib/api/services/tickets";
+
+import {
+  actionFieldLabel,
+  actionProviderLabel,
+  actionResultStatus,
+  approvalEntries,
+  approvalFieldLabel,
+  approvalPreviewIssue,
+  approvalValue,
+  connectorToolLabel,
+  friendlyActionLabel,
+  isMeaningfulApprovalValue,
+  normalizeConversations,
+} from "@/components/tickets/ticket-chat-utils";
 
 type Props = { ticketId: string; contactEmail?: string | null };
 
@@ -104,207 +119,6 @@ type ConfirmationAction =
   | null;
 
 type MessageContextMenu = { x: number; y: number; content: string } | null;
-
-function connectorToolLabel(connection: ConnectorConnection): string {
-  const provider = String(connection.provider || "").trim();
-
-  if (provider) {
-    const normalized = provider
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .replace(/[._-]+/g, " ")
-      .trim();
-
-    const knownNames: Record<string, string> = {
-      gmail: "Gmail",
-      "google drive": "Google Drive",
-      "google sheets": "Google Sheets",
-      "google calendar": "Google Calendar",
-      slack: "Slack",
-      "microsoft teams": "Microsoft Teams",
-      outlook: "Outlook",
-      jira: "Jira",
-      trello: "Trello",
-      notion: "Notion",
-      hubspot: "HubSpot",
-      zendesk: "Zendesk",
-    };
-
-    return (
-      knownNames[normalized.toLowerCase()] ??
-      normalized.replace(/\b\w/g, (character) => character.toUpperCase())
-    );
-  }
-
-  const displayName = String(connection.display_name || "").trim();
-  if (displayName && !/^primary connection$/i.test(displayName)) {
-    return displayName;
-  }
-
-  return "Connected tool";
-}
-
-function approvalFieldLabel(value: string): string {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-}
-
-function approvalValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (typeof value === "string") {
-    if (!isMeaningfulApprovalValue(value)) return "Not generated";
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean")
-    return String(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => approvalValue(item)).join("\n");
-  }
-  return JSON.stringify(value, null, 2) ?? String(value);
-}
-
-function isMeaningfulApprovalValue(value: unknown): boolean {
-  if (typeof value !== "string") return value !== undefined && value !== null;
-  const text = value.trim();
-  if (!text) return false;
-  if (
-    /^(?::|;|-|--|\.{3}|…|n\/a|none|null|subject:|body:|message:|\[subject\]|\[body\])$/i.test(
-      text,
-    )
-  ) {
-    return false;
-  }
-  return (
-    !/^[\s:;,.!?…\-–—_]+$/.test(text) &&
-    !/^(subject|body|message)\s*:\s*$/i.test(text)
-  );
-}
-
-function approvalPreviewIssue(action: PendingAction): string | null {
-  const args = action.arguments || {};
-  const value = (...keys: string[]) =>
-    keys.map((key) => args[key]).find(isMeaningfulApprovalValue);
-  const name = action.tool_name.toUpperCase();
-  if (name === "GMAIL_SEND_EMAIL") {
-    if (!value("recipient_email", "to")) return "Recipient is missing.";
-    if (!value("subject")) return "Email subject is missing.";
-    if (!value("body", "message")) return "Email body is missing.";
-  } else if (name === "GMAIL_SEND_DRAFT") {
-    if (!value("draft_id")) return "Draft ID is missing.";
-    if (!value("subject") || !value("body", "message")) {
-      return "The existing draft content is not included in this approval payload. Retrieve and preview the draft before it can be sent.";
-    }
-  } else if (
-    name === "SLACK_CHAT_POST_MESSAGE" ||
-    name === "SLACK_REPLY_TO_MESSAGE"
-  ) {
-    if (!value("channel", "channel_id")) return "Slack channel is missing.";
-    if (!value("text", "message", "content"))
-      return "Slack message content is missing.";
-  } else if (name === "HUBSPOT_CREATE_NOTE") {
-    if (!value("hs_note_body", "body", "content"))
-      return "Internal note content is missing.";
-  } else if (name === "HUBSPOT_CREATE_TICKET") {
-    if (!value("properties")) return "Ticket properties are missing.";
-  } else if (name === "HUBSPOT_UPDATE_TICKET") {
-    if (!value("ticket_id", "hs_object_id", "object_id"))
-      return "Ticket identifier is missing.";
-    if (!value("properties")) return "Ticket update fields are missing.";
-  }
-  return null;
-}
-
-function approvalEntries(arguments_: Record<string, unknown>) {
-  const preferred = [
-    "recipient_email",
-    "to",
-    "cc",
-    "bcc",
-    "subject",
-    "body",
-    "message",
-    "text",
-    "channel",
-    "draft_id",
-    "ticket_id",
-    "properties",
-    "hs_ticket_subject",
-    "hs_ticket_priority",
-    "hs_pipeline_stage",
-    "content",
-    "note",
-  ];
-  const keys = Object.keys(arguments_);
-  const ordered = [
-    ...preferred.filter((key) => keys.includes(key)),
-    ...keys.filter((key) => !preferred.includes(key)),
-  ];
-  return ordered.map((key) => [key, arguments_[key]] as const);
-}
-
-function normalizeConversations(
-  response:
-    | TicketConversationSummary[]
-    | { items: TicketConversationSummary[]; total: number },
-): TicketConversationSummary[] {
-  return Array.isArray(response) ? response : response.items || [];
-}
-
-function actionFieldLabel(key: string): string {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function friendlyActionLabel(actionName: string, result = false): string {
-  const labels: Record<string, { submitted: string; result: string }> = {
-    GMAIL_FETCH_EMAILS: { submitted: "Fetch emails", result: "Fetched emails" },
-    GMAIL_SEND_EMAIL: { submitted: "Send email", result: "Email sent" },
-    GMAIL_SEND_DRAFT: { submitted: "Send draft", result: "Draft sent" },
-    SLACK_LIST_CONVERSATIONS: {
-      submitted: "List channels",
-      result: "Channels",
-    },
-    SLACK_CHAT_POST_MESSAGE: {
-      submitted: "Post message",
-      result: "Message posted",
-    },
-    SLACK_FETCH_CONVERSATION_HISTORY: {
-      submitted: "Read messages",
-      result: "Channel messages",
-    },
-    HUBSPOT_SEARCH_TICKETS: {
-      submitted: "Search tickets",
-      result: "Ticket search results",
-    },
-    HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA: {
-      submitted: "Search contacts",
-      result: "Contact search results",
-    },
-    HUBSPOT_CREATE_TICKET: {
-      submitted: "Create ticket",
-      result: "Ticket created",
-    },
-    HUBSPOT_UPDATE_TICKET: {
-      submitted: "Update ticket",
-      result: "Ticket updated",
-    },
-    HUBSPOT_CREATE_NOTE: {
-      submitted: "Add internal note",
-      result: "Internal note added",
-    },
-  };
-  const label = labels[actionName];
-  return label
-    ? result
-      ? label.result
-      : label.submitted
-    : actionFieldLabel(
-        actionName.replace(/^(GMAIL|SLACK|HUBSPOT)_/, "").replaceAll("_", " "),
-      );
-}
 
 function isInlineDraftPrompt(message: DisplayMessage): boolean {
   return (
@@ -1590,8 +1404,8 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const handleRunConfirmation = () => void runConfirmation();
 
   return (
-    <section className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
-      <aside className="max-h-40 min-h-0 overflow-y-auto rounded-xl border bg-card p-3 md:max-h-none">
+    <section className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden md:grid-cols-[216px_minmax(0,1fr)] md:grid-rows-1">
+      <aside className="max-h-36 min-h-0 overflow-y-auto rounded-2xl border border-border/80 bg-card/80 p-3 shadow-sm md:max-h-none">
         <div className="flex items-center justify-between gap-2 px-1 py-1">
           <div>
             <h2 className="text-sm font-semibold">Conversations</h2>
@@ -1629,7 +1443,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               return (
                 <div
                   key={conversation.id}
-                  className={`group flex min-w-0 items-center gap-1 rounded-lg px-2 py-2 transition-colors hover:bg-muted ${active ? "bg-muted" : ""}`}
+                  className={`group flex min-w-0 items-center gap-1 rounded-xl border px-2 py-2 transition-colors ${active ? "border-primary/20 bg-primary/5 shadow-sm" : "border-transparent hover:border-border/70 hover:bg-muted/60"}`}
                 >
                   {editing ? (
                     <input
@@ -1727,9 +1541,9 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
         </div>
       </aside>
 
-      <div className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card">
-        <header className="flex items-center gap-3 border-b px-4 py-3.5">
-          <div className="rounded-lg bg-primary/10 p-2">
+      <div className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-border/80 bg-card shadow-sm">
+        <header className="flex items-center gap-3 border-b border-border/80 bg-card/90 px-4 py-3.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/10">
             <Bot className="h-4 w-4 text-primary" />
           </div>
 
@@ -1777,7 +1591,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
         <div
           ref={messageScrollRef}
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6"
+          className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain bg-background/30 p-4 sm:p-6"
         >
           {messages.length === 0 && (
             <div className="mx-auto flex max-w-md flex-col items-center py-16 text-center">
@@ -1884,6 +1698,9 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               }
             }
 
+            // Render each conversation turn independently. Structured provider
+            // submissions and results share TicketToolCard; normal chat turns
+            // retain the compact user/assistant bubble treatment.
             return messages.map((message) => {
               // AI drafting is an inline form-assist operation, not a chat turn.
               // Keep its content out of the transcript; the final submitted
@@ -1915,6 +1732,11 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   key={message.id}
                   className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
                 >
+                  {message.role !== "user" && (
+                    <div className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary/10 text-primary shadow-sm">
+                      <Bot className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                  )}
                   <div
                     onContextMenu={(event) => {
                       event.preventDefault();
@@ -1929,222 +1751,383 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                     }}
                     className={
                       hideApprovalInstruction
-                        ? "w-full"
-                        : `max-w-[88%] select-text rounded-2xl px-4 py-3 ${message.role === "user" ? "bg-primary text-primary-foreground" : "bg-muted/70"}`
+                        ? "w-full min-w-0"
+                        : message.tool_selection?.structured_form
+                          ? "w-full min-w-0 max-w-[min(88%,560px)]"
+                          : `max-w-[min(82%,720px)] min-w-0 select-text rounded-2xl px-4 py-3 shadow-sm ${message.role === "user" ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border border-border/70 bg-card text-card-foreground"}`
                     }
                   >
                     {message.content &&
                       !hideApprovalInstruction &&
                       !message.tool_selection?.structured_form && (
-                        <p className="whitespace-pre-wrap text-sm leading-6">
+                        <p className="whitespace-pre-wrap text-[13px] leading-6 sm:text-sm">
                           {message.content}
                         </p>
                       )}
                     {message.tool_selection?.structured_form &&
                       message.role === "user" && (
-                        <div className="mt-3 min-w-[240px] rounded-xl border border-primary-foreground/20 bg-black/10 p-3 text-xs">
-                          <p className="mb-2 font-semibold">
-                            {friendlyActionLabel(
+                        <div className="mt-3 min-w-[240px] max-w-full">
+                          <TicketToolCard
+                            provider={actionProviderLabel(
+                              message.tool_selection.action_name,
+                            )}
+                            title={friendlyActionLabel(
                               message.tool_selection.action_name,
                               Boolean(
                                 message.tool_selection.structured_action_result,
                               ),
                             )}
-                          </p>
-                          <div className="space-y-1.5">
-                            {Object.entries(
-                              message.tool_selection.arguments || {},
-                            )
-                              .filter(
-                                ([key]) =>
-                                  !["max_results", "limit"].includes(key),
+                            compact
+                          >
+                            <div className="space-y-2 text-xs">
+                              {Object.entries(
+                                message.tool_selection.arguments || {},
                               )
-                              .map(([key, value]) => (
-                                <div
-                                  key={key}
-                                  className="grid grid-cols-[76px_minmax(0,1fr)] gap-2"
-                                >
-                                  <span className="text-primary-foreground/65">
-                                    {actionFieldLabel(key)}
-                                  </span>
-                                  <span className="whitespace-pre-wrap break-words">
-                                    {actionFieldValue(value)}
-                                  </span>
-                                </div>
-                              ))}
-                          </div>
-                          {(() => {
-                            const messageIndex = messages.findIndex(
-                              (item) => item.id === message.id,
-                            );
-                            const draftSourceMessage = messages
-                              .slice(0, messageIndex)
-                              .reverse()
-                              .find(isEmailDraftResponse);
-                            const sources = (
-                              message.citations?.length
-                                ? message.citations
-                                : draftSourceMessage?.citations || []
-                            ).filter((citation) => citation.url);
-                            return sources.length > 0 ? (
-                              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-primary-foreground/20 pt-2">
-                                <span className="mr-1 text-[10px] font-medium text-primary-foreground/65">
-                                  Sources
-                                </span>
-                                {sources.map((citation, index) => (
-                                  <a
-                                    key={`${citation.url}-${index}`}
-                                    href={citation.url!}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title={
-                                      citation.title ||
-                                      `Open source ${index + 1}`
-                                    }
-                                    aria-label={
-                                      citation.title ||
-                                      `Open source ${index + 1}`
-                                    }
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-primary-foreground/20 bg-primary-foreground/10 text-primary-foreground/90 transition-colors hover:bg-primary-foreground/20"
+                                .filter(
+                                  ([key]) =>
+                                    !["max_results", "limit"].includes(key),
+                                )
+                                .map(([key, value]) => (
+                                  <div
+                                    key={key}
+                                    className="grid grid-cols-[76px_minmax(0,1fr)] gap-2"
                                   >
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                  </a>
+                                    <span className="text-muted-foreground">
+                                      {actionFieldLabel(key)}
+                                    </span>
+                                    <span className="whitespace-pre-wrap break-words">
+                                      {actionFieldValue(value)}
+                                    </span>
+                                  </div>
                                 ))}
-                              </div>
-                            ) : null;
-                          })()}
+                            </div>
+                            {(() => {
+                              const messageIndex = messages.findIndex(
+                                (item) => item.id === message.id,
+                              );
+                              const draftSourceMessage = messages
+                                .slice(0, messageIndex)
+                                .reverse()
+                                .find(isEmailDraftResponse);
+                              const sources = (
+                                message.citations?.length
+                                  ? message.citations
+                                  : draftSourceMessage?.citations || []
+                              ).filter((citation) => citation.url);
+                              return sources.length > 0 ? (
+                                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-2">
+                                  <span className="mr-1 text-[10px] font-medium text-muted-foreground">
+                                    Sources
+                                  </span>
+                                  {sources.map((citation, index) => (
+                                    <a
+                                      key={`${citation.url}-${index}`}
+                                      href={citation.url!}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={
+                                        citation.title ||
+                                        `Open source ${index + 1}`
+                                      }
+                                      aria-label={
+                                        citation.title ||
+                                        `Open source ${index + 1}`
+                                      }
+                                      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border bg-muted/40 text-muted-foreground transition-colors hover:bg-primary-foreground/20"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  ))}
+                                </div>
+                              ) : null;
+                            })()}
+                          </TicketToolCard>
                         </div>
                       )}
                     {message.tool_selection?.structured_action_result && (
-                      <div className="mt-3 w-full min-w-[260px] max-w-2xl rounded-xl border border-border bg-background p-3 text-foreground">
-                        <p className="mb-2 text-xs font-semibold">
-                          {friendlyActionLabel(
+                      <div className="mt-3 w-full min-w-0 max-w-2xl">
+                        <TicketToolCard
+                          provider={actionProviderLabel(
+                            message.tool_selection.action_name,
+                          )}
+                          title={friendlyActionLabel(
                             message.tool_selection.action_name,
                             true,
                           )}
-                        </p>
-                        {(() => {
-                          const rows = structuredResultRows(
-                            message.tool_selection?.result,
-                          );
-                          const actionName = String(
-                            message.tool_selection?.action_name || "",
-                          ).toUpperCase();
-                          if (actionName === "SLACK_LIST_CONVERSATIONS") {
-                            return (
-                              <div className="space-y-3">
-                                <div>
-                                  <p className="text-xs font-semibold">
-                                    Channels
-                                  </p>
-                                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                    {rows.length}{" "}
-                                    {rows.length === 1 ? "channel" : "channels"}{" "}
-                                    fetched
-                                  </p>
+                          status={
+                            message.tool_selection.structured_action_error
+                              ? "failed"
+                              : actionResultStatus(
+                                  message.tool_selection.action_name,
+                                )
+                          }
+                          meta={
+                            /FETCH|SEARCH|LIST|GET|READ/.test(
+                              message.tool_selection.action_name.toUpperCase(),
+                            )
+                              ? `${structuredResultRows(message.tool_selection.result).length} results`
+                              : undefined
+                          }
+                          expandable={/FETCH|SEARCH|LIST|GET|READ/.test(
+                            message.tool_selection.action_name.toUpperCase(),
+                          )}
+                          preview={(() => {
+                            const first = structuredResultRows(
+                              message.tool_selection?.result,
+                            )[0];
+                            if (!first)
+                              return "No matching records were returned.";
+                            return String(
+                              first.subject ||
+                                first.name ||
+                                first.title ||
+                                first.text ||
+                                first.body ||
+                                "Results are ready to review.",
+                            ).slice(0, 150);
+                          })()}
+                          compact
+                        >
+                          {(() => {
+                            const rows = structuredResultRows(
+                              message.tool_selection?.result,
+                            );
+                            const actionName = String(
+                              message.tool_selection?.action_name || "",
+                            ).toUpperCase();
+                            if (actionName === "SLACK_LIST_CONVERSATIONS") {
+                              return (
+                                <div className="space-y-3">
+                                  <div>
+                                    <p className="text-xs font-semibold">
+                                      Channels
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                      {rows.length}{" "}
+                                      {rows.length === 1
+                                        ? "channel"
+                                        : "channels"}{" "}
+                                      fetched
+                                    </p>
+                                  </div>
+                                  {rows.length ? (
+                                    <div className="space-y-2">
+                                      {rows.map((row, index) => {
+                                        const name = String(
+                                          row.name ||
+                                            row.channel_name ||
+                                            row.display_name ||
+                                            `Channel ${index + 1}`,
+                                        );
+                                        const members =
+                                          row.num_members ??
+                                          row.member_count ??
+                                          row.members_count;
+                                        return (
+                                          <article
+                                            key={String(
+                                              row.id || row.channel_id || name,
+                                            )}
+                                            className="rounded-lg border border-border bg-card px-3 py-2.5"
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <p className="truncate text-sm font-semibold">
+                                                #{name.replace(/^#/, "")}
+                                              </p>
+                                              {members != null && (
+                                                <span className="shrink-0 text-[10px] text-muted-foreground">
+                                                  {String(members)} members
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
+                                              {slackChannelSummary(row)}
+                                            </p>
+                                          </article>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <p className="text-xs text-muted-foreground">
+                                      No Slack channels were returned.
+                                    </p>
+                                  )}
                                 </div>
-                                {rows.length ? (
-                                  <div className="space-y-2">
-                                    {rows.map((row, index) => {
-                                      const name = String(
-                                        row.name ||
-                                          row.channel_name ||
-                                          row.display_name ||
-                                          `Channel ${index + 1}`,
+                              );
+                            }
+                            const isHubSpotTicketSearch =
+                              actionName === "HUBSPOT_SEARCH_TICKETS";
+                            const isHubSpotContactSearch =
+                              actionName ===
+                              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA";
+                            if (
+                              isHubSpotTicketSearch ||
+                              isHubSpotContactSearch
+                            ) {
+                              return rows.length ? (
+                                <div className="space-y-2.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs font-semibold">
+                                      {isHubSpotTicketSearch
+                                        ? "Matching tickets"
+                                        : "Matching contacts"}
+                                    </p>
+                                    <span className="text-[11px] text-muted-foreground">
+                                      {rows.length} found
+                                    </span>
+                                  </div>
+                                  {rows.slice(0, 10).map((row, index) => {
+                                    const properties =
+                                      hubSpotRecordProperties(row);
+                                    const recordId =
+                                      hubSpotText(row, [
+                                        "id",
+                                        "objectId",
+                                        "hs_object_id",
+                                      ]) ||
+                                      hubSpotText(properties, [
+                                        "hs_object_id",
+                                        "id",
+                                      ]);
+                                    if (isHubSpotTicketSearch) {
+                                      const subject =
+                                        hubSpotText(properties, [
+                                          "subject",
+                                          "hs_ticket_subject",
+                                        ]) || `Ticket ${recordId || index + 1}`;
+                                      const description = hubSpotText(
+                                        properties,
+                                        [
+                                          "content",
+                                          "description",
+                                          "hs_ticket_description",
+                                        ],
                                       );
-                                      const members =
-                                        row.num_members ??
-                                        row.member_count ??
-                                        row.members_count;
+                                      const status = hubSpotText(properties, [
+                                        "hs_pipeline_stage",
+                                        "status",
+                                        "hs_ticket_status",
+                                      ]);
+                                      const priority = hubSpotText(properties, [
+                                        "hs_ticket_priority",
+                                        "priority",
+                                      ]);
+                                      const category = hubSpotText(properties, [
+                                        "hs_ticket_category",
+                                        "category",
+                                      ]);
+                                      const created = hubSpotDisplayDate(
+                                        hubSpotText(row, [
+                                          "createdAt",
+                                          "created_at",
+                                        ]) ||
+                                          hubSpotText(properties, [
+                                            "createdate",
+                                            "created_at",
+                                          ]),
+                                      );
+                                      const updated = hubSpotDisplayDate(
+                                        hubSpotText(row, [
+                                          "updatedAt",
+                                          "updated_at",
+                                        ]) ||
+                                          hubSpotText(properties, [
+                                            "hs_lastmodifieddate",
+                                            "updated_at",
+                                          ]),
+                                      );
                                       return (
                                         <article
-                                          key={String(
-                                            row.id || row.channel_id || name,
-                                          )}
-                                          className="rounded-lg border border-border bg-card px-3 py-2.5"
+                                          key={recordId || index}
+                                          className="rounded-xl border border-border bg-card p-3"
                                         >
-                                          <div className="flex items-center justify-between gap-2">
-                                            <p className="truncate text-sm font-semibold">
-                                              #{name.replace(/^#/, "")}
-                                            </p>
-                                            {members != null && (
-                                              <span className="shrink-0 text-[10px] text-muted-foreground">
-                                                {String(members)} members
+                                          <div className="flex items-start justify-between gap-3">
+                                            <div className="min-w-0">
+                                              <p className="text-sm font-semibold leading-5">
+                                                {subject}
+                                              </p>
+                                              {recordId && (
+                                                <p className="mt-1 text-[11px] text-muted-foreground">
+                                                  Ticket ID: {recordId}
+                                                </p>
+                                              )}
+                                            </div>
+                                            {priority && (
+                                              <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] font-medium capitalize">
+                                                {priority.replace(/_/g, " ")}
                                               </span>
                                             )}
                                           </div>
-                                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                                            {slackChannelSummary(row)}
-                                          </p>
+                                          {description && (
+                                            <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
+                                              {createEmailSummary(
+                                                description,
+                                                220,
+                                              )}
+                                            </p>
+                                          )}
+                                          <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {status && (
+                                              <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
+                                                Status:{" "}
+                                                {status.replace(/_/g, " ")}
+                                              </span>
+                                            )}
+                                            {category && (
+                                              <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
+                                                Category:{" "}
+                                                {category.replace(/_/g, " ")}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {(created || updated) && (
+                                            <p className="mt-2 text-[10px] text-muted-foreground">
+                                              {updated
+                                                ? `Updated ${updated}`
+                                                : `Created ${created}`}
+                                            </p>
+                                          )}
                                         </article>
                                       );
-                                    })}
-                                  </div>
-                                ) : (
-                                  <p className="text-xs text-muted-foreground">
-                                    No Slack channels were returned.
-                                  </p>
-                                )}
-                              </div>
-                            );
-                          }
-                          const isHubSpotTicketSearch =
-                            actionName === "HUBSPOT_SEARCH_TICKETS";
-                          const isHubSpotContactSearch =
-                            actionName ===
-                            "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA";
-                          if (isHubSpotTicketSearch || isHubSpotContactSearch) {
-                            return rows.length ? (
-                              <div className="space-y-2.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="text-xs font-semibold">
-                                    {isHubSpotTicketSearch
-                                      ? "Matching tickets"
-                                      : "Matching contacts"}
-                                  </p>
-                                  <span className="text-[11px] text-muted-foreground">
-                                    {rows.length} found
-                                  </span>
-                                </div>
-                                {rows.slice(0, 10).map((row, index) => {
-                                  const properties =
-                                    hubSpotRecordProperties(row);
-                                  const recordId =
-                                    hubSpotText(row, [
-                                      "id",
-                                      "objectId",
-                                      "hs_object_id",
-                                    ]) ||
-                                    hubSpotText(properties, [
-                                      "hs_object_id",
-                                      "id",
+                                    }
+                                    const firstName = hubSpotText(properties, [
+                                      "firstname",
+                                      "first_name",
                                     ]);
-                                  if (isHubSpotTicketSearch) {
-                                    const subject =
+                                    const lastName = hubSpotText(properties, [
+                                      "lastname",
+                                      "last_name",
+                                    ]);
+                                    const fullName =
                                       hubSpotText(properties, [
-                                        "subject",
-                                        "hs_ticket_subject",
-                                      ]) || `Ticket ${recordId || index + 1}`;
-                                    const description = hubSpotText(
-                                      properties,
-                                      [
-                                        "content",
-                                        "description",
-                                        "hs_ticket_description",
-                                      ],
-                                    );
-                                    const status = hubSpotText(properties, [
-                                      "hs_pipeline_stage",
-                                      "status",
-                                      "hs_ticket_status",
+                                        "name",
+                                        "full_name",
+                                      ]) ||
+                                      [firstName, lastName]
+                                        .filter(Boolean)
+                                        .join(" ") ||
+                                      hubSpotText(row, ["name", "label"]) ||
+                                      `Contact ${recordId || index + 1}`;
+                                    const email = hubSpotText(properties, [
+                                      "email",
+                                      "hs_email",
                                     ]);
-                                    const priority = hubSpotText(properties, [
-                                      "hs_ticket_priority",
-                                      "priority",
+                                    const phone = hubSpotText(properties, [
+                                      "phone",
+                                      "mobilephone",
+                                      "mobile_phone",
                                     ]);
-                                    const category = hubSpotText(properties, [
-                                      "hs_ticket_category",
-                                      "category",
+                                    const company = hubSpotText(properties, [
+                                      "company",
+                                      "associatedcompany",
+                                    ]);
+                                    const jobTitle = hubSpotText(properties, [
+                                      "jobtitle",
+                                      "job_title",
+                                    ]);
+                                    const lifecycle = hubSpotText(properties, [
+                                      "lifecyclestage",
+                                      "lifecyclestage_label",
                                     ]);
                                     const created = hubSpotDisplayDate(
                                       hubSpotText(row, [
@@ -2156,356 +2139,246 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                                           "created_at",
                                         ]),
                                     );
-                                    const updated = hubSpotDisplayDate(
-                                      hubSpotText(row, [
-                                        "updatedAt",
-                                        "updated_at",
-                                      ]) ||
-                                        hubSpotText(properties, [
-                                          "hs_lastmodifieddate",
-                                          "updated_at",
-                                        ]),
-                                    );
                                     return (
                                       <article
-                                        key={recordId || index}
+                                        key={recordId || email || index}
                                         className="rounded-xl border border-border bg-card p-3"
                                       >
                                         <div className="flex items-start justify-between gap-3">
                                           <div className="min-w-0">
                                             <p className="text-sm font-semibold leading-5">
-                                              {subject}
+                                              {fullName}
                                             </p>
-                                            {recordId && (
-                                              <p className="mt-1 text-[11px] text-muted-foreground">
-                                                Ticket ID: {recordId}
+                                            {email && (
+                                              <p className="mt-1 break-all text-xs text-primary">
+                                                {email}
                                               </p>
                                             )}
                                           </div>
-                                          {priority && (
-                                            <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] font-medium capitalize">
-                                              {priority.replace(/_/g, " ")}
+                                          {lifecycle && (
+                                            <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] capitalize">
+                                              {lifecycle.replace(/_/g, " ")}
                                             </span>
                                           )}
                                         </div>
-                                        {description && (
-                                          <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
-                                            {createEmailSummary(
-                                              description,
-                                              220,
-                                            )}
-                                          </p>
-                                        )}
-                                        <div className="mt-2 flex flex-wrap gap-1.5">
-                                          {status && (
-                                            <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
-                                              Status:{" "}
-                                              {status.replace(/_/g, " ")}
-                                            </span>
-                                          )}
-                                          {category && (
-                                            <span className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground">
-                                              Category:{" "}
-                                              {category.replace(/_/g, " ")}
-                                            </span>
+                                        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                                          {company && <p>Company: {company}</p>}
+                                          {jobTitle && <p>Role: {jobTitle}</p>}
+                                          {phone && <p>Phone: {phone}</p>}
+                                          {recordId && (
+                                            <p>Contact ID: {recordId}</p>
                                           )}
                                         </div>
-                                        {(created || updated) && (
+                                        {created && (
                                           <p className="mt-2 text-[10px] text-muted-foreground">
-                                            {updated
-                                              ? `Updated ${updated}`
-                                              : `Created ${created}`}
+                                            Created {created}
                                           </p>
                                         )}
                                       </article>
                                     );
-                                  }
-                                  const firstName = hubSpotText(properties, [
-                                    "firstname",
-                                    "first_name",
-                                  ]);
-                                  const lastName = hubSpotText(properties, [
-                                    "lastname",
-                                    "last_name",
-                                  ]);
-                                  const fullName =
-                                    hubSpotText(properties, [
-                                      "name",
-                                      "full_name",
-                                    ]) ||
-                                    [firstName, lastName]
-                                      .filter(Boolean)
-                                      .join(" ") ||
-                                    hubSpotText(row, ["name", "label"]) ||
-                                    `Contact ${recordId || index + 1}`;
-                                  const email = hubSpotText(properties, [
-                                    "email",
-                                    "hs_email",
-                                  ]);
-                                  const phone = hubSpotText(properties, [
-                                    "phone",
-                                    "mobilephone",
-                                    "mobile_phone",
-                                  ]);
-                                  const company = hubSpotText(properties, [
-                                    "company",
-                                    "associatedcompany",
-                                  ]);
-                                  const jobTitle = hubSpotText(properties, [
-                                    "jobtitle",
-                                    "job_title",
-                                  ]);
-                                  const lifecycle = hubSpotText(properties, [
-                                    "lifecyclestage",
-                                    "lifecyclestage_label",
-                                  ]);
-                                  const created = hubSpotDisplayDate(
-                                    hubSpotText(row, [
-                                      "createdAt",
-                                      "created_at",
-                                    ]) ||
-                                      hubSpotText(properties, [
-                                        "createdate",
-                                        "created_at",
-                                      ]),
+                                  })}
+                                  {rows.length > 10 && (
+                                    <p className="text-[11px] text-muted-foreground">
+                                      Showing 10 of {rows.length} results.
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center">
+                                  <p className="text-sm font-medium">
+                                    No{" "}
+                                    {isHubSpotTicketSearch
+                                      ? "tickets"
+                                      : "contacts"}{" "}
+                                    found
+                                  </p>
+                                  <p className="mt-1 text-xs text-muted-foreground">
+                                    Try a different search value or search
+                                    criterion.
+                                  </p>
+                                </div>
+                              );
+                            }
+                            return rows.length ? (
+                              <div className="space-y-2">
+                                {rows.slice(0, 10).map((row, index) => {
+                                  const isGmailFetch =
+                                    message.tool_selection?.action_name ===
+                                    "GMAIL_FETCH_EMAILS";
+                                  const isSlackFetch =
+                                    String(
+                                      message.tool_selection?.action_name || "",
+                                    ).toUpperCase() ===
+                                    "SLACK_FETCH_CONVERSATION_HISTORY";
+                                  const slackText = isSlackFetch
+                                    ? slackMessageText(row)
+                                    : "";
+                                  const title = String(
+                                    row.subject ||
+                                      row.name ||
+                                      row.channel_name ||
+                                      row.email ||
+                                      row.text ||
+                                      row.title ||
+                                      (isSlackFetch
+                                        ? `Message ${index + 1}`
+                                        : `Result ${index + 1}`),
+                                  );
+                                  const sender = String(
+                                    row.from ||
+                                      row.sender ||
+                                      row.user_name ||
+                                      row.username ||
+                                      row.email ||
+                                      row.sender_email ||
+                                      "",
+                                  );
+                                  const detail = isGmailFetch
+                                    ? emailSummary(row)
+                                    : isSlackFetch
+                                      ? slackMessageSummary(row)
+                                      : emailBodyText(
+                                          row.summary ||
+                                            row.ai_summary ||
+                                            row.snippet ||
+                                            row.preview ||
+                                            row.body_preview ||
+                                            row.purpose ||
+                                            row.topic ||
+                                            row.content ||
+                                            row.text ||
+                                            "",
+                                        );
+                                  const emailId = String(
+                                    row.message_id ||
+                                      row.id ||
+                                      row.thread_id ||
+                                      row.messageId ||
+                                      row.threadId ||
+                                      "",
+                                  );
+                                  const subjectQuery = [
+                                    title ? `subject:(${title})` : "",
+                                    sender ? `from:(${sender})` : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ");
+                                  const emailUrl = String(
+                                    row.web_url ||
+                                      row.html_url ||
+                                      row.message_url ||
+                                      row.gmail_url ||
+                                      row.permalink ||
+                                      (isGmailFetch && emailId
+                                        ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(emailId)}`
+                                        : isGmailFetch && subjectQuery
+                                          ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(subjectQuery)}`
+                                          : ""),
+                                  );
+                                  const date = String(
+                                    row.date ||
+                                      row.timestamp ||
+                                      row.created_at ||
+                                      row.ts ||
+                                      "",
                                   );
                                   return (
                                     <article
-                                      key={recordId || email || index}
-                                      className="rounded-xl border border-border bg-card p-3"
+                                      key={String(
+                                        row.id || row.message_id || index,
+                                      )}
+                                      className={
+                                        isGmailFetch || isSlackFetch
+                                          ? "rounded-xl border border-border/80 bg-card px-3.5 py-3 transition-colors hover:border-primary/30"
+                                          : "rounded-lg border border-border bg-muted/30 p-2.5"
+                                      }
                                     >
-                                      <div className="flex items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                          <p className="text-sm font-semibold leading-5">
-                                            {fullName}
+                                      <div className="flex items-start gap-3">
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-sm font-semibold leading-5">
+                                            {title}
                                           </p>
-                                          {email && (
-                                            <p className="mt-1 break-all text-xs text-primary">
-                                              {email}
+                                          {sender && (
+                                            <p className="mt-1 truncate text-[11px] text-muted-foreground">
+                                              {sender}
+                                            </p>
+                                          )}
+                                          {date && (
+                                            <p className="mt-1 text-[10px] text-muted-foreground/80">
+                                              {date}
                                             </p>
                                           )}
                                         </div>
-                                        {lifecycle && (
-                                          <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] capitalize">
-                                            {lifecycle.replace(/_/g, " ")}
-                                          </span>
+                                        {(isGmailFetch || isSlackFetch) && (
+                                          <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
+                                            aria-label={`View ${isSlackFetch ? "message" : "email"} details: ${title}`}
+                                            title={
+                                              isSlackFetch
+                                                ? "View message details"
+                                                : "View email summary"
+                                            }
+                                            onClick={() =>
+                                              setSelectedEmail({
+                                                subject: title,
+                                                sender,
+                                                date,
+                                                summary: isSlackFetch
+                                                  ? slackText ||
+                                                    "No readable message content was returned."
+                                                  : detail ||
+                                                    "No readable email content was returned.",
+                                                url: isSlackFetch
+                                                  ? ""
+                                                  : emailUrl,
+                                                kind: isSlackFetch
+                                                  ? "slack"
+                                                  : "email",
+                                              })
+                                            }
+                                          >
+                                            <Eye className="h-4 w-4" />
+                                          </Button>
                                         )}
                                       </div>
-                                      <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                                        {company && <p>Company: {company}</p>}
-                                        {jobTitle && <p>Role: {jobTitle}</p>}
-                                        {phone && <p>Phone: {phone}</p>}
-                                        {recordId && (
-                                          <p>Contact ID: {recordId}</p>
-                                        )}
-                                      </div>
-                                      {created && (
-                                        <p className="mt-2 text-[10px] text-muted-foreground">
-                                          Created {created}
-                                        </p>
-                                      )}
-                                    </article>
-                                  );
-                                })}
-                                {rows.length > 10 && (
-                                  <p className="text-[11px] text-muted-foreground">
-                                    Showing 10 of {rows.length} results.
-                                  </p>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center">
-                                <p className="text-sm font-medium">
-                                  No{" "}
-                                  {isHubSpotTicketSearch
-                                    ? "tickets"
-                                    : "contacts"}{" "}
-                                  found
-                                </p>
-                                <p className="mt-1 text-xs text-muted-foreground">
-                                  Try a different search value or search
-                                  criterion.
-                                </p>
-                              </div>
-                            );
-                          }
-                          return rows.length ? (
-                            <div className="space-y-2">
-                              {rows.slice(0, 10).map((row, index) => {
-                                const isGmailFetch =
-                                  message.tool_selection?.action_name ===
-                                  "GMAIL_FETCH_EMAILS";
-                                const isSlackFetch =
-                                  String(
-                                    message.tool_selection?.action_name || "",
-                                  ).toUpperCase() ===
-                                  "SLACK_FETCH_CONVERSATION_HISTORY";
-                                const slackText = isSlackFetch
-                                  ? slackMessageText(row)
-                                  : "";
-                                const title = String(
-                                  row.subject ||
-                                    row.name ||
-                                    row.channel_name ||
-                                    row.email ||
-                                    row.text ||
-                                    row.title ||
-                                    (isSlackFetch
-                                      ? `Message ${index + 1}`
-                                      : `Result ${index + 1}`),
-                                );
-                                const sender = String(
-                                  row.from ||
-                                    row.sender ||
-                                    row.user_name ||
-                                    row.username ||
-                                    row.email ||
-                                    row.sender_email ||
-                                    "",
-                                );
-                                const detail = isGmailFetch
-                                  ? emailSummary(row)
-                                  : isSlackFetch
-                                    ? slackMessageSummary(row)
-                                    : emailBodyText(
-                                        row.summary ||
-                                          row.ai_summary ||
-                                          row.snippet ||
-                                          row.preview ||
-                                          row.body_preview ||
-                                          row.purpose ||
-                                          row.topic ||
-                                          row.content ||
-                                          row.text ||
-                                          "",
-                                      );
-                                const emailId = String(
-                                  row.message_id ||
-                                    row.id ||
-                                    row.thread_id ||
-                                    row.messageId ||
-                                    row.threadId ||
-                                    "",
-                                );
-                                const subjectQuery = [
-                                  title ? `subject:(${title})` : "",
-                                  sender ? `from:(${sender})` : "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" ");
-                                const emailUrl = String(
-                                  row.web_url ||
-                                    row.html_url ||
-                                    row.message_url ||
-                                    row.gmail_url ||
-                                    row.permalink ||
-                                    (isGmailFetch && emailId
-                                      ? `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(emailId)}`
-                                      : isGmailFetch && subjectQuery
-                                        ? `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(subjectQuery)}`
-                                        : ""),
-                                );
-                                const date = String(
-                                  row.date ||
-                                    row.timestamp ||
-                                    row.created_at ||
-                                    row.ts ||
-                                    "",
-                                );
-                                return (
-                                  <article
-                                    key={String(
-                                      row.id || row.message_id || index,
-                                    )}
-                                    className={
-                                      isGmailFetch || isSlackFetch
-                                        ? "rounded-xl border border-border/80 bg-card px-3.5 py-3 transition-colors hover:border-primary/30"
-                                        : "rounded-lg border border-border bg-muted/30 p-2.5"
-                                    }
-                                  >
-                                    <div className="flex items-start gap-3">
-                                      <div className="min-w-0 flex-1">
-                                        <p className="truncate text-sm font-semibold leading-5">
-                                          {title}
-                                        </p>
-                                        {sender && (
-                                          <p className="mt-1 truncate text-[11px] text-muted-foreground">
-                                            {sender}
-                                          </p>
-                                        )}
-                                        {date && (
-                                          <p className="mt-1 text-[10px] text-muted-foreground/80">
-                                            {date}
-                                          </p>
-                                        )}
-                                      </div>
-                                      {(isGmailFetch || isSlackFetch) && (
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-primary"
-                                          aria-label={`View ${isSlackFetch ? "message" : "email"} details: ${title}`}
-                                          title={
-                                            isSlackFetch
-                                              ? "View message details"
-                                              : "View email summary"
-                                          }
-                                          onClick={() =>
-                                            setSelectedEmail({
-                                              subject: title,
-                                              sender,
-                                              date,
-                                              summary: isSlackFetch
-                                                ? slackText ||
-                                                  "No readable message content was returned."
-                                                : detail ||
-                                                  "No readable email content was returned.",
-                                              url: isSlackFetch ? "" : emailUrl,
-                                              kind: isSlackFetch
-                                                ? "slack"
-                                                : "email",
-                                            })
-                                          }
-                                        >
-                                          <Eye className="h-4 w-4" />
-                                        </Button>
-                                      )}
-                                    </div>
-                                    {isSlackFetch && (
-                                      <p className="mt-2 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                                        {detail}
-                                      </p>
-                                    )}
-                                    {!isGmailFetch &&
-                                      !isSlackFetch &&
-                                      detail && (
-                                        <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
+                                      {isSlackFetch && (
+                                        <p className="mt-2 line-clamp-2 text-xs leading-5 text-muted-foreground">
                                           {detail}
                                         </p>
                                       )}
-                                    {!isGmailFetch &&
-                                      emailUrl.startsWith("https://") && (
-                                        <a
-                                          href={emailUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
-                                        >
-                                          <ExternalLink className="h-3.5 w-3.5" />{" "}
-                                          Open
-                                        </a>
-                                      )}
-                                  </article>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <p className="text-xs text-muted-foreground">
-                              The provider operation completed successfully.
-                            </p>
-                          );
-                        })()}
+                                      {!isGmailFetch &&
+                                        !isSlackFetch &&
+                                        detail && (
+                                          <p className="mt-2 line-clamp-3 text-xs leading-5 text-muted-foreground">
+                                            {detail}
+                                          </p>
+                                        )}
+                                      {!isGmailFetch &&
+                                        emailUrl.startsWith("https://") && (
+                                          <a
+                                            href={emailUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                                          >
+                                            <ExternalLink className="h-3.5 w-3.5" />{" "}
+                                            Open
+                                          </a>
+                                        )}
+                                    </article>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-muted-foreground">
+                                The provider operation completed successfully.
+                              </p>
+                            );
+                          })()}
+                        </TicketToolCard>
                       </div>
                     )}
                     {message.tool_selection?.structured_action_error && (
@@ -2558,7 +2431,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                           return (
                             <div
                               key={attachment.id}
-                              className="flex min-w-[220px] max-w-[360px] items-center gap-3 rounded-xl border border-current/15 bg-background/70 px-3 py-2 text-foreground"
+                              className="flex min-w-0 max-w-[min(100%,380px)] items-center gap-3 rounded-xl border border-border/80 bg-background/80 px-3 py-2.5 text-foreground shadow-sm"
                             >
                               <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted">
                                 {busy && (
@@ -3062,20 +2935,32 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
         <form
           onSubmit={sendMessage}
-          className="shrink-0 border-t bg-card p-3 sm:p-4"
+          className="shrink-0 border-t border-border/80 bg-background/95 p-3 backdrop-blur sm:p-4"
         >
           {selectedFiles.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-2">
+            <div className="mb-3 flex flex-wrap gap-2 rounded-xl border border-border/80 bg-card/70 p-2.5">
               {selectedFiles.map((file, index) => (
                 <span
                   key={`${file.name}-${index}`}
-                  className="rounded-md border bg-muted px-2 py-1 text-xs"
+                  className="inline-flex max-w-full items-center gap-2 rounded-xl border border-border/80 bg-background px-3 py-2 text-xs shadow-sm"
                 >
-                  {file.name}
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <Paperclip className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block max-w-[220px] truncate font-medium">
+                      {file.name}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">
+                      {file.size < 1024 * 1024
+                        ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                        : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}
+                    </span>
+                  </span>
 
                   <button
                     type="button"
-                    className="ml-2 text-muted-foreground hover:text-foreground"
+                    className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                     aria-label={`Remove ${file.name}`}
                     onClick={() =>
                       setSelectedFiles((current) =>
@@ -3091,7 +2976,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
           )}
 
           {toolPickerOpen ? (
-            <div className="mb-2 flex w-full items-center gap-2">
+            <div className="mb-3 flex w-full items-center gap-2 rounded-xl border border-border/80 bg-card/80 p-2">
               <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
                 <Select
                   value={selectedToolId}
@@ -3107,7 +2992,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                 >
                   <SelectTrigger
                     aria-label="Select connected tool"
-                    className="h-10 w-full rounded-lg bg-background text-sm shadow-sm sm:w-[230px]"
+                    className="h-10 w-full rounded-xl border-border/80 bg-background text-sm shadow-none sm:w-[210px]"
                   >
                     <SelectValue
                       placeholder={
@@ -3141,7 +3026,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                 >
                   <SelectTrigger
                     aria-label="Select tool action"
-                    className="h-10 min-w-0 w-full flex-1 rounded-lg bg-background text-sm shadow-sm"
+                    className="h-10 min-w-0 w-full flex-1 rounded-xl border-border/80 bg-background text-sm shadow-none"
                   >
                     <SelectValue
                       placeholder={
@@ -3263,23 +3148,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               "HUBSPOT_UPDATE_TICKET",
               "HUBSPOT_CREATE_NOTE",
             ].includes(selectedActionName.toUpperCase())) && (
-            <Textarea
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder={
-                selectedActionName.toUpperCase() === "GMAIL_SEND_EMAIL"
-                  ? 'Describe the email to draft, e.g. "Write a polite update about the refund investigation" or "Use your previous response as the email body"…'
-                  : "Ask about this ticket…"
-              }
-              rows={3}
-              maxLength={10000}
-              disabled={sending}
-              className="max-h-56 min-h-[76px] resize-y"
-            />
-          )}
-
-          <div className="mt-2 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-end gap-2 rounded-2xl border border-border/80 bg-card px-3 py-2 shadow-sm transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -3288,66 +3157,89 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                 className="hidden"
                 onChange={handleFileSelection}
               />
-
               <Button
                 type="button"
-                size="sm"
-                variant="outline"
+                size="icon"
+                variant="ghost"
+                className="mb-0.5 h-8 w-8 shrink-0 rounded-lg text-muted-foreground"
                 disabled={sending}
                 onClick={handleAttachClick}
+                aria-label="Attach files"
               >
-                <Paperclip className="mr-2 h-4 w-4" /> Attach
+                <Paperclip className="h-4 w-4" />
               </Button>
-
+              <Textarea
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="Ask about this ticket…"
+                rows={1}
+                maxLength={10000}
+                disabled={sending}
+                className="max-h-36 min-h-9 flex-1 resize-none border-0 bg-transparent px-1 py-2 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+              />
               {!toolPickerOpen && (
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant="secondary"
+                  className="mb-0.5 h-8 shrink-0 rounded-lg px-2.5 text-xs"
                   disabled={sending || connectedTools.length === 0}
                   onClick={() => setToolPickerOpen(true)}
                 >
-                  <Sparkles className="mr-2 h-4 w-4" /> Use a tool
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" /> Use a tool
                 </Button>
               )}
-
-              <p className="text-[11px] text-muted-foreground">
-                Ticket-scoped conversation · Recommendations require agent
-                review.
-              </p>
-            </div>
-
-            {(!selectedAction ||
-              !selectedToolId ||
-              ![
-                "GMAIL_SEND_EMAIL",
-                "GMAIL_FETCH_EMAILS",
-                "GMAIL_SEND_DRAFT",
-                "SLACK_LIST_CONVERSATIONS",
-                "SLACK_CHAT_POST_MESSAGE",
-                "SLACK_FETCH_CONVERSATION_HISTORY",
-                "HUBSPOT_SEARCH_TICKETS",
-                "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
-                "HUBSPOT_CREATE_TICKET",
-                "HUBSPOT_UPDATE_TICKET",
-                "HUBSPOT_CREATE_NOTE",
-              ].includes(selectedActionName.toUpperCase())) && (
               <Button
                 type="submit"
-                size="sm"
+                size="icon"
+                className="mb-0.5 h-8 w-8 shrink-0 rounded-lg"
                 disabled={
                   (!draft.trim() && selectedFiles.length === 0) || sending
                 }
+                aria-label="Send message"
               >
                 {sending ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Send className="mr-2 h-4 w-4" />
+                  <Send className="h-4 w-4" />
                 )}
-                Send
               </Button>
-            )}
-          </div>
+            </div>
+          )}
+
+          {(!selectedAction ||
+            !selectedToolId ||
+            ![
+              "GMAIL_SEND_EMAIL",
+              "GMAIL_FETCH_EMAILS",
+              "GMAIL_SEND_DRAFT",
+              "SLACK_LIST_CONVERSATIONS",
+              "SLACK_CHAT_POST_MESSAGE",
+              "SLACK_FETCH_CONVERSATION_HISTORY",
+              "HUBSPOT_SEARCH_TICKETS",
+              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+              "HUBSPOT_CREATE_TICKET",
+              "HUBSPOT_UPDATE_TICKET",
+              "HUBSPOT_CREATE_NOTE",
+            ].includes(selectedActionName.toUpperCase())) && (
+            <p className="mt-1.5 px-2 text-[10px] text-muted-foreground">
+              Ticket-scoped conversation · recommendations require agent review
+            </p>
+          )}
+
+          {/* {toolPickerOpen && (
+            <div className="mt-2 flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={resetToolMode}
+                disabled={sending || Boolean(actionBusy)}
+              >
+                <X className="mr-1.5 h-3.5 w-3.5" /> Close tool mode
+              </Button>
+            </div>
+          )} */}
         </form>
 
         {messageContextMenu && (

@@ -596,7 +596,9 @@ def poll_support_mailboxes_task() -> dict[str, int]:
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
+def process_ticket_chat_execution(
+    self, execution_id: str, draft_request: dict | None = None
+) -> dict[str, object]:
     """Generate and persist a ticket-scoped assistant answer in the worker."""
     from app.core.config import settings
     from app.core.execution_logging import execution_log_context
@@ -642,10 +644,16 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
             try:
                 ticket = db.get(SupportTicket, execution.ticket_id)
                 conversation = db.get(TicketConversation, execution.conversation_id)
-                user_message = db.get(
-                    TicketConversationMessage, execution.user_message_id
+                user_message = (
+                    db.get(TicketConversationMessage, execution.user_message_id)
+                    if execution.user_message_id
+                    else None
                 )
-                if not ticket or not conversation or not user_message:
+                if (
+                    not ticket
+                    or not conversation
+                    or (user_message is None and not isinstance(draft_request, dict))
+                ):
                     raise RuntimeError(
                         "Ticket conversation context is no longer available."
                     )
@@ -653,21 +661,24 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     ticket.user_id != execution.user_id
                     or conversation.user_id != execution.user_id
                     or conversation.ticket_id != ticket.id
-                    or user_message.conversation_id != conversation.id
+                    or (
+                        user_message is not None
+                        and user_message.conversation_id != conversation.id
+                    )
                 ):
                     raise PermissionError(
                         "Ticket chat execution ownership validation failed."
                     )
 
-                question = user_message.content.strip()
+                question = user_message.content.strip() if user_message else ""
                 draft_system_instructions = None
-                if execution.draft_request:
+                if draft_request is not None:
                     from app.services.ticket_action_drafting_service import (
                         build_ticket_action_draft,
                     )
 
                     question, draft_system_instructions = build_ticket_action_draft(
-                        execution.draft_request
+                        draft_request
                     )
                 from app.services.nemo_guardrails_service import check_ticket_chat_input
 
@@ -908,7 +919,11 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     select(TicketConversationMessage)
                     .where(
                         TicketConversationMessage.conversation_id == conversation.id,
-                        TicketConversationMessage.id != user_message.id,
+                        *(
+                            [TicketConversationMessage.id != user_message.id]
+                            if user_message is not None
+                            else []
+                        ),
                         TicketConversationMessage.role.in_(["user", "assistant"]),
                     )
                     .order_by(
@@ -1114,7 +1129,9 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                         selected_connection_id=execution.selected_connection_id,
                         selected_action_name=execution.selected_action_name,
                         ticket_conversation_id=conversation.id,
-                        ticket_origin_message_id=user_message.id,
+                        ticket_origin_message_id=(
+                            user_message.id if user_message is not None else None
+                        ),
                         structured_arguments=execution.email_composition,
                         revision_pending_action_id=execution.revision_pending_action_id,
                     )
@@ -1358,6 +1375,30 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     and source.get("source_type") == "web"
                     and source.get("url")
                 ]
+
+                if draft_request is not None:
+                    from app.services.ticket_action_drafting_service import (
+                        structure_ticket_action_draft,
+                    )
+
+                    draft_result = structure_ticket_action_draft(
+                        str(draft_request.get("action") or ""), answer
+                    )
+                    execution.status = "completed"
+                    execution.error_message = None
+                    execution.completed_at = datetime.now(timezone.utc)
+                    db.commit()
+                    logger.info(
+                        "Ticket action draft generated transiently: action=%s",
+                        draft_request.get("action"),
+                    )
+                    # Celery's Redis result backend delivers this to the polling
+                    # API. Neither prompt nor generated content is written to SQL.
+                    return {
+                        "status": "completed",
+                        "execution_id": execution_id,
+                        "draft": draft_result,
+                    }
 
                 db.add(
                     TicketConversationMessage(

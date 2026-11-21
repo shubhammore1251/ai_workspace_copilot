@@ -36,6 +36,46 @@ type Channel = {
   topic?: string | { value?: string };
 };
 
+/**
+ * Composio metadata can wrap Gmail drafts in several response envelopes.
+ * Normalize to an array at the boundary so render code never calls array
+ * methods on an API response object.
+ */
+function normalizeDraftList(
+  value: unknown,
+  depth = 0,
+): Array<Record<string, unknown>> {
+  if (depth > 6 || value == null) return [];
+  if (Array.isArray(value)) {
+    return value.filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === "object" && !Array.isArray(item),
+    );
+  }
+  if (typeof value !== "object") return [];
+
+  const record = value as Record<string, unknown>;
+  for (const key of [
+    "drafts",
+    "items",
+    "results",
+    "data",
+    "response",
+    "result",
+    "output",
+  ]) {
+    if (record[key] != null) {
+      const normalized = normalizeDraftList(record[key], depth + 1);
+      if (normalized.length > 0 || Array.isArray(record[key]))
+        return normalized;
+    }
+  }
+
+  // A single draft object is also a valid provider response.
+  if (record.id || record.draft_id || record.message) return [record];
+  return [];
+}
+
 function normalizeSlackChannels(value: unknown): Channel[] {
   if (Array.isArray(value)) {
     return value.filter(
@@ -63,41 +103,6 @@ type HubSpotPipeline = {
   label: string;
   stages: Array<{ value: string; label: string }>;
 };
-
-function parseEmailDraft(content: string): { subject: string; body: string } {
-  const normalized = content
-    .replace(/^```(?:text|markdown)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim();
-
-  const subjectMatch = normalized.match(/^\s*Subject\s*:\s*(.*)$/im);
-  const bodyMatch = normalized.match(/^\s*Body\s*:\s*([\s\S]*)$/im);
-
-  if (subjectMatch || bodyMatch) {
-    const subject = subjectMatch?.[1]?.trim() || "";
-    let body = bodyMatch?.[1]?.trim() || "";
-
-    if (!body && subjectMatch) {
-      const subjectLineEnd =
-        normalized.indexOf(subjectMatch[0]) + subjectMatch[0].length;
-      body = normalized.slice(subjectLineEnd).replace(/^\s+/, "").trim();
-    }
-
-    return { subject, body };
-  }
-
-  // Fallback for a model response that returns a subject line followed by the body
-  // without explicit section labels.
-  const lines = normalized.split(/\r?\n/);
-  if (lines.length > 1 && lines[0].trim().length <= 180) {
-    return {
-      subject: lines[0].replace(/^Subject\s*:\s*/i, "").trim(),
-      body: lines.slice(1).join("\n").trim(),
-    };
-  }
-
-  return { subject: "", body: normalized };
-}
 
 type ActionSelectOption = { value: string; label: string };
 
@@ -152,9 +157,9 @@ function readStoredSlackChannels(connectionId: string): Channel[] {
 }
 
 const inputClass =
-  "h-10 w-full rounded-lg border border-input bg-background/70 px-3 text-sm text-foreground shadow-sm placeholder:text-muted-foreground/80 outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20";
+  "h-11 w-full min-w-0 rounded-xl border border-border/80 bg-background px-3.5 text-sm text-foreground shadow-none placeholder:text-muted-foreground/70 outline-none transition-all focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20";
 const textareaClass =
-  "min-h-28 w-full rounded-lg border border-input bg-background/70 p-3 text-sm text-foreground shadow-sm placeholder:text-muted-foreground/80 outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20";
+  "min-h-28 w-full min-w-0 resize-y rounded-xl border border-border/80 bg-background p-3.5 text-sm leading-6 text-foreground shadow-none placeholder:text-muted-foreground/70 outline-none transition-all focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20";
 
 export function TicketChatActionForm({
   ticketId,
@@ -166,14 +171,7 @@ export function TicketChatActionForm({
 }: Props) {
   const action = actionName.toUpperCase();
   const provider = action.split("_")[0].toLowerCase();
-  const providerAccent =
-    provider === "gmail"
-      ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
-      : provider === "slack"
-        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-        : provider === "hubspot"
-          ? "bg-orange-500/10 text-orange-700 dark:text-orange-300"
-          : "bg-muted text-muted-foreground";
+  const providerAccent = "bg-primary";
   const [busy, setBusy] = useState(false);
   const [to, setTo] = useState(contactEmail || "");
   const [cc, setCc] = useState("");
@@ -203,7 +201,7 @@ export function TicketChatActionForm({
   const [note, setNote] = useState("");
   const [drafts, setDrafts] = useState<Array<Record<string, unknown>>>([]);
   const [selectedDraft, setSelectedDraft] = useState("");
-  const selectedDraftRecord = drafts.find(
+  const selectedDraftRecord = (Array.isArray(drafts) ? drafts : []).find(
     (draft) => String(draft.id || draft.draft_id || "") === selectedDraft,
   );
   const [hubspotFields, setHubspotFields] = useState<
@@ -246,16 +244,7 @@ export function TicketChatActionForm({
             JSON.stringify(items),
           );
         } else if (action === "GMAIL_SEND_DRAFT") {
-          const raw = metadata.drafts as
-            | {
-                drafts?: Array<Record<string, unknown>>;
-                data?: Array<Record<string, unknown>>;
-              }
-            | Array<Record<string, unknown>>;
-          const items = Array.isArray(raw)
-            ? raw
-            : raw?.drafts || raw?.data || [];
-          setDrafts(items);
+          setDrafts(normalizeDraftList(metadata.drafts));
         } else {
           const fields = metadata.fields || {};
           const pipelines = metadata.pipelines || [];
@@ -519,38 +508,40 @@ export function TicketChatActionForm({
       if (status.status !== "completed") {
         throw new Error(status.error || "AI drafting did not complete.");
       }
-      const conversation = await ticketsApi.conversation(
-        ticketId,
-        started.conversation_id,
-      );
-      const generated = [...conversation.messages]
-        .reverse()
-        .find((message) => message.role === "assistant")
-        ?.content?.trim();
-      if (!generated) throw new Error("The AI did not return draft content.");
+      // Drafts are deliberately not conversation messages. The backend returns
+      // structured fields transiently through the Celery execution result.
+      const generated = status.draft_result;
+      if (!generated || typeof generated !== "object") {
+        throw new Error(
+          "Draft generation completed, but its form fields were not returned. Please retry.",
+        );
+      }
 
       if (action === "GMAIL_SEND_EMAIL") {
-        const emailDraft = parseEmailDraft(generated);
-        if (!emailDraft.subject && !emailDraft.body) {
+        const draftSubject = String(generated.subject || "").trim();
+        const draftBody = String(generated.body || "").trim();
+        if (!draftSubject && !draftBody) {
           throw new Error("The AI returned an empty email draft.");
         }
-        if (emailDraft.subject) setSubject(emailDraft.subject);
-        setBody(emailDraft.body);
+        if (draftSubject) setSubject(draftSubject);
+        setBody(draftBody);
       } else if (action === "SLACK_CHAT_POST_MESSAGE") {
-        setBody(generated);
+        const message = String(generated.message || "").trim();
+        if (!message)
+          throw new Error("The AI returned an empty Slack message.");
+        setBody(message);
       } else if (action === "HUBSPOT_CREATE_TICKET") {
-        const lines = generated.split(/\\r?\\n/);
-        const titleLine = lines.find((line) => /^Subject:/i.test(line));
-        if (titleLine)
-          setSubject(titleLine.replace(/^Subject:\\s*/i, "").trim());
-        setBody(
-          generated
-            .replace(/^Subject:.*\\r?\\n?/im, "")
-            .replace(/^Description:\\s*/im, "")
-            .trim(),
-        );
+        const draftSubject = String(generated.subject || "").trim();
+        const description = String(generated.description || "").trim();
+        if (!draftSubject && !description) {
+          throw new Error("The AI returned an empty HubSpot ticket draft.");
+        }
+        setSubject(draftSubject);
+        setBody(description);
       } else {
-        setNote(generated);
+        const note = String(generated.body || "").trim();
+        if (!note) throw new Error("The AI returned an empty internal note.");
+        setNote(note);
       }
       toast.success(
         "Draft added to the form. Review and edit it before submitting.",
@@ -566,19 +557,27 @@ export function TicketChatActionForm({
 
   return (
     <section
-      className="my-3 rounded-xl border border-border bg-card p-3 text-card-foreground shadow-sm sm:p-4"
+      className="my-2.5 rounded-2xl border border-border/80 bg-card p-3.5 text-card-foreground shadow-sm sm:p-4"
       data-provider={provider}
     >
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm font-semibold">
-          <span className={`h-2 w-2 rounded-full ${providerAccent}`} />
+          <span className={`h-2 w-2 shrink-0 rounded-full ${providerAccent}`} />
           {title}
         </div>
-        <span className="rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
-          Ticket-scoped form
+        <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+          {[
+            "GMAIL_FETCH_EMAILS",
+            "SLACK_LIST_CONVERSATIONS",
+            "SLACK_FETCH_CONVERSATION_HISTORY",
+            "HUBSPOT_SEARCH_TICKETS",
+            "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+          ].includes(action)
+            ? "No prompt needed"
+            : "Ticket-scoped"}
         </span>
       </div>
-      <div className="grid gap-3">
+      <div className="grid min-w-0 gap-3.5">
         {[
           "GMAIL_SEND_EMAIL",
           "SLACK_CHAT_POST_MESSAGE",
@@ -651,7 +650,7 @@ export function TicketChatActionForm({
                 type="button"
                 onClick={() => void execute()}
                 disabled={busy}
-                className="rounded-lg"
+                className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
                 {busy ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -671,30 +670,33 @@ export function TicketChatActionForm({
                 value={selectedDraft}
                 onValueChange={setSelectedDraft}
                 placeholder="Select a saved Gmail draft"
-                options={drafts.flatMap((draft, index) => {
-                  const id = String(draft.id || draft.draft_id || "");
-                  if (!id) return [];
-                  const message = (draft.message || draft) as Record<
-                    string,
-                    unknown
-                  >;
-                  const headers = ((
-                    message.payload as Record<string, unknown> | undefined
-                  )?.headers || []) as Array<Record<string, unknown>>;
-                  const subjectHeader = headers.find(
-                    (header) => String(header.name).toLowerCase() === "subject",
-                  );
-                  return [
-                    {
-                      value: id,
-                      label: String(
-                        draft.subject ||
-                          subjectHeader?.value ||
-                          `Draft ${index + 1}`,
-                      ),
-                    },
-                  ];
-                })}
+                options={(Array.isArray(drafts) ? drafts : []).flatMap(
+                  (draft, index) => {
+                    const id = String(draft.id || draft.draft_id || "");
+                    if (!id) return [];
+                    const message = (draft.message || draft) as Record<
+                      string,
+                      unknown
+                    >;
+                    const headers = ((
+                      message.payload as Record<string, unknown> | undefined
+                    )?.headers || []) as Array<Record<string, unknown>>;
+                    const subjectHeader = headers.find(
+                      (header) =>
+                        String(header.name).toLowerCase() === "subject",
+                    );
+                    return [
+                      {
+                        value: id,
+                        label: String(
+                          draft.subject ||
+                            subjectHeader?.value ||
+                            `Draft ${index + 1}`,
+                        ),
+                      },
+                    ];
+                  },
+                )}
                 disabled={metadataLoading || drafts.length === 0}
               />
             </label>
@@ -723,7 +725,7 @@ export function TicketChatActionForm({
               type="button"
               onClick={() => void execute()}
               disabled={busy || !selectedDraft}
-              className="justify-self-end rounded-lg"
+              className="h-10 rounded-xl px-5 font-semibold shadow-sm"
             >
               {busy ? "Sending…" : "Send draft"}
             </Button>
@@ -740,7 +742,7 @@ export function TicketChatActionForm({
                   key={v}
                   type="button"
                   onClick={() => setCount(v)}
-                  className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${count === v ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
+                  className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${count === v ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
                 >
                   {v}
                 </button>
@@ -756,7 +758,7 @@ export function TicketChatActionForm({
               type="button"
               onClick={() => void execute()}
               disabled={busy}
-              className="justify-self-end"
+              className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
               {busy ? "Fetching…" : "Fetch"}
             </Button>
@@ -775,7 +777,7 @@ export function TicketChatActionForm({
                   onClick={() => setCount(value)}
                   disabled={busy}
                   aria-pressed={count === value}
-                  className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${count === value ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
+                  className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${count === value ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-foreground hover:bg-accent"}`}
                 >
                   {value}
                 </button>
@@ -789,7 +791,7 @@ export function TicketChatActionForm({
               type="button"
               onClick={() => void execute()}
               disabled={busy}
-              className="justify-self-end"
+              className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
               <Play className="mr-2 h-4 w-4" />
               {busy ? "Fetching…" : "Fetch channels"}
@@ -848,7 +850,7 @@ export function TicketChatActionForm({
                 type="button"
                 onClick={() => void execute()}
                 disabled={busy}
-                className="rounded-lg"
+                className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
                 Post
               </Button>
@@ -883,7 +885,7 @@ export function TicketChatActionForm({
               type="button"
               onClick={() => void execute()}
               disabled={busy}
-              className="justify-self-end"
+              className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
               Fetch messages
             </Button>
@@ -909,7 +911,7 @@ export function TicketChatActionForm({
                   key={v}
                   type="button"
                   onClick={() => setSearchBy(v)}
-                  className={`rounded-md px-3 py-2 text-xs ${searchBy === v ? "bg-primary text-primary-foreground" : "bg-muted"}`}
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${searchBy === v ? "border-primary bg-primary text-primary-foreground shadow-sm" : "border-border/70 bg-muted/50 text-muted-foreground hover:bg-muted"}`}
                 >
                   {label}
                 </button>
@@ -929,7 +931,7 @@ export function TicketChatActionForm({
               type="button"
               onClick={() => void execute()}
               disabled={busy}
-              className="justify-self-end"
+              className="h-10 justify-self-end rounded-xl px-5 font-semibold shadow-sm"
             >
               <Search className="mr-2 h-4 w-4" />
               Search
@@ -1040,7 +1042,7 @@ export function TicketChatActionForm({
                 type="button"
                 onClick={() => void execute()}
                 disabled={busy}
-                className="rounded-lg"
+                className="h-10 rounded-xl px-5 font-semibold shadow-sm"
               >
                 Create
               </Button>
