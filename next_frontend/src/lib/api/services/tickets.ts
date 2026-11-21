@@ -273,6 +273,14 @@ export const ticketsApi = {
       body: string;
     } | null,
     revisionPendingActionId?: string | null,
+    draftRequest?: {
+      action:
+        | "gmail_send_email"
+        | "slack_post_message"
+        | "hubspot_create_ticket"
+        | "hubspot_internal_note";
+      additional_instructions?: string;
+    } | null,
   ) => {
     const normalizedConnectionId = selectedConnectionId?.trim() || null;
     const normalizedActionName = selectedActionName?.trim() || null;
@@ -287,6 +295,7 @@ export const ticketsApi = {
         selected_action_name: normalizedActionName,
         email_composition: emailComposition ?? null,
         revision_pending_action_id: revisionPendingActionId ?? null,
+        draft_request: draftRequest ?? null,
       },
       { timeout: 30000 },
     );

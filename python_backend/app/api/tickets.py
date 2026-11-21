@@ -638,6 +638,7 @@ class TicketChatRequest(BaseModel):
     selected_action_name: str | None = Field(default=None, max_length=160)
     revision_pending_action_id: uuid.UUID | None = None
     email_composition: dict | None = None
+    draft_request: dict | None = None
 
 
 @router.get("/{ticket_id}/chat/action-metadata")
@@ -1244,6 +1245,42 @@ def chat_with_ticket(
             detail="A connected tool and action must be selected together.",
         )
 
+    draft_request = None
+    if payload.draft_request is not None:
+        raw_draft = payload.draft_request
+        allowed_draft_actions = {
+            "gmail_send_email",
+            "slack_post_message",
+            "hubspot_create_ticket",
+            "hubspot_internal_note",
+        }
+        draft_action = str(raw_draft.get("action") or "").strip().lower()
+        additional_instructions = raw_draft.get("additional_instructions") or ""
+        if draft_action not in allowed_draft_actions:
+            raise HTTPException(status_code=422, detail="Unsupported AI draft action.")
+        if (
+            not isinstance(additional_instructions, str)
+            or len(additional_instructions) > 2000
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Additional drafting instructions must be 2,000 characters or fewer.",
+            )
+        if selected_connection_id or selected_action_name or payload.email_composition:
+            raise HTTPException(
+                status_code=422,
+                detail="AI drafting cannot be combined with a provider execution.",
+            )
+        draft_request = {
+            "action": draft_action,
+            "additional_instructions": additional_instructions.strip(),
+        }
+        expected_message = f"Draft with AI: {draft_action.replace('_', ' ')}"
+        if payload.message.strip() != expected_message:
+            raise HTTPException(
+                status_code=422, detail="Invalid AI draft request message."
+            )
+
     email_composition = None
     if payload.email_composition is not None:
         if (selected_action_name or "").upper() != "GMAIL_SEND_EMAIL":
@@ -1343,6 +1380,7 @@ def chat_with_ticket(
         selected_connection_id=selected_connection_id,
         selected_action_name=selected_action_name,
         email_composition=email_composition,
+        draft_request=draft_request,
         revision_pending_action_id=payload.revision_pending_action_id,
         status="queued",
     )

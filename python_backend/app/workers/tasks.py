@@ -660,6 +660,15 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     )
 
                 question = user_message.content.strip()
+                draft_system_instructions = None
+                if execution.draft_request:
+                    from app.services.ticket_action_drafting_service import (
+                        build_ticket_action_draft,
+                    )
+
+                    question, draft_system_instructions = build_ticket_action_draft(
+                        execution.draft_request
+                    )
                 from app.services.nemo_guardrails_service import check_ticket_chat_input
 
                 allowed, guardrail_message = check_ticket_chat_input(
@@ -1205,6 +1214,11 @@ def process_ticket_chat_execution(self, execution_id: str) -> dict[str, str]:
                     question,
                     attachment_analysis=attachment_analysis_mode,
                 )
+                if draft_system_instructions:
+                    system_prompt += (
+                        "\\n\\nACTION-SPECIFIC DRAFTING INSTRUCTIONS (trusted server policy):\\n"
+                        + draft_system_instructions
+                    )
                 messages = [SystemMessage(content=system_prompt)]
                 messages.extend(
                     HumanMessage(content=item.content[:2500])

@@ -49,6 +49,7 @@ class TicketChatExecution(Base):
         nullable=True,
     )
     email_composition: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    draft_request: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     action_arguments: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     action_result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(

@@ -468,36 +468,41 @@ export function TicketChatActionForm({
   const [drafting, setDrafting] = useState(false);
   const draftWithAI = async () => {
     if (drafting) return;
-    const target =
+    const draftAction:
+      | "gmail_send_email"
+      | "slack_post_message"
+      | "hubspot_create_ticket"
+      | "hubspot_internal_note"
+      | null =
       action === "GMAIL_SEND_EMAIL"
-        ? "email subject and body"
+        ? "gmail_send_email"
         : action === "SLACK_CHAT_POST_MESSAGE"
-          ? "Slack message"
+          ? "slack_post_message"
           : action === "HUBSPOT_CREATE_TICKET"
-            ? "ticket subject and description"
-            : "internal note";
+            ? "hubspot_create_ticket"
+            : action === "HUBSPOT_CREATE_NOTE"
+              ? "hubspot_internal_note"
+              : null;
+    if (!draftAction) {
+      toast.error("AI drafting is not available for this action.");
+      return;
+    }
+
     setDrafting(true);
     try {
-      const instruction = [
-        `Draft ${target} for the currently open support ticket.`,
-        "Use only facts from the ticket context. Do not invent facts.",
-        action === "HUBSPOT_CREATE_NOTE"
-          ? "Write a concise, professional CRM internal note for the support team. Include only relevant ticket facts: the customer's issue, impact, troubleshooting already attempted, current ticket status, and actionable next steps. Do not include a subject, title, or Body: label. Exclude AI prompts, previous generated drafts, provider/tool execution details, integration or API errors, debugging logs, source lists, unrelated ticket history, and speculative claims. Do not repeat sensitive customer information unless essential to resolving the issue. Prefer a short, scannable note with clear paragraphs or bullets."
-          : action === "GMAIL_SEND_EMAIL"
-            ? "Return exactly two sections: Subject: ... and Body: ..."
-            : action === "HUBSPOT_CREATE_TICKET"
-              ? "Return exactly two sections: Subject: ... and Description: ..."
-              : "Return only the draft content as plain text.",
-        aiInstructions.trim()
-          ? `Additional instructions: ${aiInstructions.trim()}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
       const started = await ticketsApi.chat(
         ticketId,
-        instruction,
+        `Draft with AI: ${draftAction.replaceAll("_", " ")}`,
         conversationId,
+        [],
+        null,
+        null,
+        null,
+        null,
+        {
+          action: draftAction,
+          additional_instructions: aiInstructions.trim(),
+        },
       );
       let status = await ticketsApi.chatExecution(
         ticketId,
@@ -511,8 +516,9 @@ export function TicketChatActionForm({
         await new Promise((resolve) => setTimeout(resolve, 1000));
         status = await ticketsApi.chatExecution(ticketId, started.execution_id);
       }
-      if (status.status !== "completed")
+      if (status.status !== "completed") {
         throw new Error(status.error || "AI drafting did not complete.");
+      }
       const conversation = await ticketsApi.conversation(
         ticketId,
         started.conversation_id,
@@ -522,6 +528,7 @@ export function TicketChatActionForm({
         .find((message) => message.role === "assistant")
         ?.content?.trim();
       if (!generated) throw new Error("The AI did not return draft content.");
+
       if (action === "GMAIL_SEND_EMAIL") {
         const emailDraft = parseEmailDraft(generated);
         if (!emailDraft.subject && !emailDraft.body) {
@@ -529,8 +536,9 @@ export function TicketChatActionForm({
         }
         if (emailDraft.subject) setSubject(emailDraft.subject);
         setBody(emailDraft.body);
-      } else if (action === "SLACK_CHAT_POST_MESSAGE") setBody(generated);
-      else if (action === "HUBSPOT_CREATE_TICKET") {
+      } else if (action === "SLACK_CHAT_POST_MESSAGE") {
+        setBody(generated);
+      } else if (action === "HUBSPOT_CREATE_TICKET") {
         const lines = generated.split(/\\r?\\n/);
         const titleLine = lines.find((line) => /^Subject:/i.test(line));
         if (titleLine)
@@ -541,7 +549,9 @@ export function TicketChatActionForm({
             .replace(/^Description:\\s*/im, "")
             .trim(),
         );
-      } else setNote(generated);
+      } else {
+        setNote(generated);
+      }
       toast.success(
         "Draft added to the form. Review and edit it before submitting.",
       );
