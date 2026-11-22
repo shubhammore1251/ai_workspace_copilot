@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -9,10 +18,8 @@ import {
   Globe,
   Loader2,
   Link2,
-  RefreshCw,
   Scissors,
   Search,
-  Trash2,
   UploadCloud,
   Boxes,
   Layers,
@@ -22,49 +29,19 @@ import { toast } from "sonner";
 import { PageHeader, Panel } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import { filesApi, type KnowledgeFile } from "@/lib/api/services/files";
+import { KnowledgeSourceRow } from "@/components/knowledge/knowledge-source-row";
+import {
+  ACCEPTED_KNOWLEDGE_EXTENSIONS,
+  ACTIVE_KNOWLEDGE_STATUSES,
+  getKnowledgeSourceUrl,
+  MAX_KNOWLEDGE_FILE_SIZE,
+} from "@/lib/knowledge/knowledge-source-utils";
 import {
   canAddWorkspaceSources,
   getWorkspaceSourceLimitMessage,
   MAX_WORKSPACE_SOURCES,
 } from "@/lib/knowledge/workspace-source-limit";
-
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
-const ACCEPTED_EXTENSIONS = new Set([
-  "pdf",
-  "csv",
-  "txt",
-  "xlsx",
-  "xls",
-  "docx",
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-]);
-const ACTIVE_STATUSES = new Set(["pending", "processing"]);
-
-const stageLabels: Record<string, string> = {
-  queued: "Waiting to start",
-  extracting: "Extracting content",
-  chunking: "Splitting into searchable sections",
-  generating_embeddings: "Generating embeddings",
-  indexing: "Indexing for search",
-  completed: "Ready for your AI assistant",
-  failed: "Processing failed",
-};
-
-function formatSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function sourceUrl(file: KnowledgeFile): string | null {
-  const value = file.metadata?.source_url;
-  return typeof value === "string" ? value : null;
-}
 
 export function KnowledgeSources({
   mode,
@@ -95,12 +72,42 @@ export function KnowledgeSources({
     }
   }, []);
 
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(true);
+  };
+
+  const handleDragLeave = () => setDragging(false);
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    void uploadFiles(event.dataTransfer.files);
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files) void uploadFiles(event.target.files);
+  };
+
+  const handleUrlChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setUrl(event.target.value);
+  const handleUrlKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") void addUrl();
+  };
+  const handleQueryChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setQuery(event.target.value);
+  const handleBrowseFiles = () => fileInput.current?.click();
+  const handleAddUrlClick = () => void addUrl();
+  const handleRetry = (file: KnowledgeFile) => () => void retry(file);
+  const handleRemove = (file: KnowledgeFile) => () => void remove(file);
+  const handleReturnToDashboard = () => router.replace("/dashboard");
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const hasActiveJobs = files.some((file) =>
-    ACTIVE_STATUSES.has(file.ingestion_status),
+    ACTIVE_KNOWLEDGE_STATUSES.has(file.ingestion_status),
   );
   const sourceLimitReached = !canAddWorkspaceSources(files.length);
   const sourceUsageMessage = loading
@@ -122,7 +129,9 @@ export function KnowledgeSources({
       files.filter(
         (file) =>
           file.original_filename.toLowerCase().includes(query.toLowerCase()) ||
-          (sourceUrl(file) ?? "").toLowerCase().includes(query.toLowerCase()),
+          (getKnowledgeSourceUrl(file) ?? "")
+            .toLowerCase()
+            .includes(query.toLowerCase()),
       ),
     [files, query],
   );
@@ -134,7 +143,7 @@ export function KnowledgeSources({
     (file) => file.ingestion_status === "failed",
   ).length;
   const activeCount = files.filter((file) =>
-    ACTIVE_STATUSES.has(file.ingestion_status),
+    ACTIVE_KNOWLEDGE_STATUSES.has(file.ingestion_status),
   ).length;
 
   const uploadFiles = async (selected: FileList | File[]) => {
@@ -149,11 +158,11 @@ export function KnowledgeSources({
         break;
       }
       const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-      if (!ACCEPTED_EXTENSIONS.has(extension)) {
+      if (!ACCEPTED_KNOWLEDGE_EXTENSIONS.has(extension)) {
         toast.error(`${file.name}: This file type is not supported.`);
         continue;
       }
-      if (file.size <= 0 || file.size > MAX_FILE_SIZE) {
+      if (file.size <= 0 || file.size > MAX_KNOWLEDGE_FILE_SIZE) {
         toast.error(`${file.name}: Files must be between 1 byte and 20 MB.`);
         continue;
       }
@@ -281,16 +290,9 @@ export function KnowledgeSources({
             description={`Upload a document or provide a public webpage URL. ${files.length}/${MAX_WORKSPACE_SOURCES} sources used.`}
           >
             <div
-              onDragOver={(event) => {
-                event.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(event) => {
-                event.preventDefault();
-                setDragging(false);
-                void uploadFiles(event.dataTransfer.files);
-              }}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
               className={`flex min-h-48 flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-colors ${dragging ? "border-primary bg-primary/5" : "border-border bg-muted/20"}`}
             >
               <UploadCloud className="size-9 text-primary" />
@@ -306,7 +308,7 @@ export function KnowledgeSources({
                 disabled={
                   loading || !!loadError || submitting || sourceLimitReached
                 }
-                onClick={() => fileInput.current?.click()}
+                onClick={handleBrowseFiles}
               >
                 {submitting ? (
                   <Loader2 className="mr-2 size-4 animate-spin" />
@@ -319,9 +321,7 @@ export function KnowledgeSources({
                 multiple
                 accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
                 className="hidden"
-                onChange={(event) => {
-                  if (event.target.files) void uploadFiles(event.target.files);
-                }}
+                onChange={handleFileInputChange}
               />
             </div>
 
@@ -330,10 +330,8 @@ export function KnowledgeSources({
                 <Globe className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void addUrl();
-                  }}
+                  onChange={handleUrlChange}
+                  onKeyDown={handleUrlKeyDown}
                   placeholder="https://help.example.com/article"
                   className="pl-9"
                   aria-label="Public webpage URL"
@@ -348,7 +346,7 @@ export function KnowledgeSources({
                   sourceLimitReached ||
                   !url.trim()
                 }
-                onClick={() => void addUrl()}
+                onClick={handleAddUrlClick}
               >
                 <Link2 className="mr-2 size-4" /> Add webpage
               </Button>
@@ -387,7 +385,7 @@ export function KnowledgeSources({
                 <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={query}
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={handleQueryChange}
                   placeholder="Search sources..."
                   className="h-9 pl-9"
                 />
@@ -420,92 +418,14 @@ export function KnowledgeSources({
               </div>
             ) : (
               <ul className="divide-y">
-                {visibleFiles.map((file) => {
-                  const failed = file.ingestion_status === "failed";
-                  const done = file.ingestion_status === "completed";
-                  const progress = done
-                    ? 100
-                    : Math.max(0, Math.min(99, file.ingestion_progress ?? 0));
-                  const stage = file.ingestion_stage || "queued";
-                  return (
-                    <li
-                      key={file.id}
-                      className="flex gap-3 py-4 first:pt-1 last:pb-1"
-                    >
-                      <div className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                        {sourceUrl(file) ? (
-                          <Globe className="size-4" />
-                        ) : (
-                          <FileText className="size-4" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="truncate text-sm font-medium">
-                            {file.original_filename}
-                          </p>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${done ? "bg-emerald-500/10 text-emerald-600" : failed ? "bg-destructive/10 text-destructive" : "bg-amber-500/10 text-amber-600"}`}
-                          >
-                            {done
-                              ? "Ready"
-                              : failed
-                                ? "Failed"
-                                : file.ingestion_status === "pending"
-                                  ? "Queued"
-                                  : "Processing"}
-                          </span>
-                        </div>
-                        <p className="mt-1 truncate text-xs text-muted-foreground">
-                          {sourceUrl(file) ??
-                            `${file.extension.replace(/^\./, "").toUpperCase()} · ${formatSize(file.size_bytes)}`}
-                        </p>
-                        {!done && !failed && (
-                          <>
-                            <div className="mt-2 flex items-center gap-2">
-                              <Progress
-                                value={progress}
-                                className="h-1.5 flex-1"
-                              />
-                              <span className="text-[10px] tabular-nums text-muted-foreground">
-                                {progress}%
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[11px] text-muted-foreground">
-                              {stageLabels[stage] ?? "Preparing source"}
-                            </p>
-                          </>
-                        )}
-                        {failed && (
-                          <p className="mt-1 text-xs text-destructive">
-                            {file.ingestion_error ||
-                              "We couldn't process this source."}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {failed && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`Retry ${file.original_filename}`}
-                            onClick={() => void retry(file)}
-                          >
-                            <RefreshCw className="size-4" />
-                          </Button>
-                        )}
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={`Remove ${file.original_filename}`}
-                          onClick={() => void remove(file)}
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
+                {visibleFiles.map((file) => (
+                  <KnowledgeSourceRow
+                    key={file.id}
+                    file={file}
+                    onRetry={retry}
+                    onRemove={remove}
+                  />
+                ))}
               </ul>
             )}
           </Panel>
@@ -567,7 +487,7 @@ export function KnowledgeSources({
 
       {mode === "onboarding" && (
         <footer className="flex flex-col-reverse gap-3 border-t pt-5 sm:flex-row sm:items-center sm:justify-between">
-          <Button variant="ghost" onClick={() => router.replace("/dashboard")}>
+          <Button variant="ghost" onClick={handleReturnToDashboard}>
             Skip for now
           </Button>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
@@ -576,7 +496,7 @@ export function KnowledgeSources({
                 {activeCount} source(s) still processing
               </span>
             )}
-            <Button onClick={() => router.replace("/dashboard")}>
+            <Button onClick={handleReturnToDashboard}>
               <span>Continue to workspace</span>
               <ArrowRight className="ml-2 size-4" />
             </Button>

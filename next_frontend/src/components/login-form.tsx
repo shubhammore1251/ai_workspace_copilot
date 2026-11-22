@@ -28,6 +28,8 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 export function LoginForm() {
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
+  const handleTogglePasswordVisibility = () =>
+    setShowPassword((visible) => !visible);
   const {
     register,
     handleSubmit,
@@ -115,7 +117,7 @@ export function LoginForm() {
           />
           <button
             type="button"
-            onClick={() => setShowPassword((v) => !v)}
+            onClick={handleTogglePasswordVisibility}
             aria-label={showPassword ? "Hide password" : "Show password"}
             aria-pressed={showPassword}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"

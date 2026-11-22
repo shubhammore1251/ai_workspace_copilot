@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useRouter } from "next/navigation";
+import type { KeyboardEvent } from "react";
 import type { Ticket } from "@/lib/mock-data";
 import { PriorityBadge, StatusBadge } from "./primitives";
 
@@ -16,6 +16,12 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
   const navigateToTicket = (ticketId: string) => {
     router.push(`/inbox/${encodeURIComponent(ticketId)}`);
   };
+  const handleTicketClick = (ticketId: string) => () =>
+    navigateToTicket(ticketId);
+  const handleTicketKeyDown =
+    (ticketId: string) => (event: KeyboardEvent<HTMLTableRowElement>) => {
+      if (event.key === "Enter") navigateToTicket(ticketId);
+    };
 
   return (
     <div className="overflow-x-auto">
@@ -32,9 +38,7 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
             <th className="px-3 py-2.5 font-medium">Priority</th>
             <th className="px-3 py-2.5 font-medium">Status</th>
             <th className="px-3 py-2.5 font-medium">Source</th>
-            <th className="rounded-r-lg px-3 py-2.5 font-medium">
-              Received
-            </th>
+            <th className="rounded-r-lg px-3 py-2.5 font-medium">Received</th>
           </tr>
         </thead>
 
@@ -44,9 +48,7 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
               <div className="min-w-0">
                 <p className="truncate font-medium">{ticket.subject}</p>
                 {!compact && (
-                  <p className="text-xs text-muted-foreground">
-                    {ticket.id}
-                  </p>
+                  <p className="text-xs text-muted-foreground">{ticket.id}</p>
                 )}
               </div>
             );
@@ -68,12 +70,8 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
               <tr
                 key={ticket.id}
                 tabIndex={0}
-                onClick={() => navigateToTicket(ticket.id)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    navigateToTicket(ticket.id);
-                  }
-                }}
+                onClick={handleTicketClick(ticket.id)}
+                onKeyDown={handleTicketKeyDown(ticket.id)}
                 className="cursor-pointer transition-colors hover:bg-muted/60 focus-visible:bg-muted/60"
               >
                 <td className="max-w-[280px] px-3 py-3">

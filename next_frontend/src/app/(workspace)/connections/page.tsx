@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+} from "react";
 import {
   CheckCircle2,
   Copy,
@@ -8,7 +14,6 @@ import {
   KeyRound,
   Loader2,
   Mail,
-  Plug,
   RefreshCw,
   ShieldAlert,
   Unplug,
@@ -40,7 +45,8 @@ import {
   type IntegrationCredentialCreated,
 } from "@/lib/api/services/integrations";
 
-import { Icon } from "@iconify/react";
+import { ConnectionStatusPill } from "@/components/connections/connection-status-pill";
+import { IntegrationProviderCard } from "@/components/connections/integration-provider-card";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1"
@@ -57,18 +63,6 @@ function formatDate(value?: string | null) {
   if (!value) return "Never";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
-}
-
-function StatusPill({ status }: { status: string }) {
-  const tone: "success" | "warning" | "danger" | "neutral" =
-    status === "connected" || status === "active"
-      ? "success"
-      : status === "pending"
-        ? "warning"
-        : status === "failed"
-          ? "danger"
-          : "neutral";
-  return <Pill tone={tone}>{status.replaceAll("_", " ")}</Pill>;
 }
 
 async function copyText(value: string, label: string) {
@@ -362,9 +356,100 @@ export default function ConnectionsPage() {
     }
   };
 
-  const toolConnections = connections.filter(
-    (item) => item.purpose === "general",
-  );
+  const handleAuthDialogOpenChange = (open: boolean) => {
+    if (!open) setAuthFlow(null);
+  };
+
+  const handleSecretDialogOpenChange = (open: boolean) => {
+    if (!open) setSecret(null);
+  };
+
+  const handleCheckConnectionClick = async () => {
+    if (!authFlow || checkingAuth) return;
+    setCheckingAuth(true);
+    try {
+      await checkConnection(authFlow.connectionId);
+    } finally {
+      setCheckingAuth(false);
+    }
+  };
+
+  const handleRefreshClick = () => void refresh();
+  const handleCopy = (value: string, label: string) => () =>
+    void copyText(value, label);
+  const handleRotateCredential = (credentialId: string) => () =>
+    void createOrRotateCredential(credentialId);
+  const handleCreateCredential = () => void createOrRotateCredential();
+  const handleRevokeCredential = (credentialId: string) => () =>
+    void revokeCredential(credentialId);
+  const handleOpenMailboxDialog = (mailbox?: SupportMailbox | null) => () =>
+    openMailboxDialog(mailbox);
+  const handleReconnect =
+    (connection: ConnectorConnection, providerName: string) => () =>
+      void reconnect(connection, providerName);
+  const handleDisconnect = (connection: ConnectorConnection) => () =>
+    void disconnect(connection);
+  const handleCheckConnection = (connectionId: string) => () =>
+    void checkConnection(connectionId);
+  const handleStartOAuth =
+    (
+      provider: string,
+      providerName: string,
+      purpose: "support_inbound" | "general",
+      supportMailboxId?: string,
+    ) =>
+    () =>
+      void startOAuth(provider, providerName, purpose, supportMailboxId);
+  const handleSaveMailbox = () => void saveMailbox();
+  const handleMailboxEmailChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setMailboxEmail(event.target.value);
+  const handleMailboxKeywordsChange = (
+    event: ChangeEvent<HTMLTextAreaElement>,
+  ) => setMailboxKeywords(event.target.value);
+  const handleMailboxBatchSizeChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setMailboxBatchSize(event.target.value);
+  const handleCloseMailboxDialog = () => setMailboxDialog(false);
+  const handleCloseAuthDialog = () => setAuthFlow(null);
+  const handleCloseSecretDialog = () => setSecret(null);
+  const handleOpenAuthorizationWindow = () => {
+    if (!authFlow) return;
+    window.open(
+      authFlow.redirectUrl,
+      "composio-oauth",
+      "popup,width=620,height=760,noopener,noreferrer",
+    );
+  };
+  const handleConnectProvider = (provider: ConnectorInfo) => {
+    void startOAuth(provider.provider, provider.name, "general");
+  };
+  const handleCheckProviderStatus = (connectionId: string) => {
+    void checkConnection(connectionId);
+  };
+
+  const availableProviderCards = useMemo(() => {
+    const toolConnections = connections.filter(
+      (item) => item.purpose === "general",
+    );
+
+    return providers
+      .filter(
+        (provider) =>
+          provider.configured &&
+          provider.available_to_use &&
+          provider.is_implemented,
+      )
+      .map((provider) => ({
+        provider,
+        connection:
+          toolConnections.find(
+            (item) =>
+              item.provider === provider.provider &&
+              item.status !== "disconnected",
+          ) ??
+          toolConnections.find((item) => item.provider === provider.provider) ??
+          null,
+      }));
+  }, [providers, connections]);
 
   return (
     <div className="space-y-8">
@@ -378,7 +463,7 @@ export default function ConnectionsPage() {
           className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"
         >
           {error}{" "}
-          <button className="ml-2 underline" onClick={() => void refresh()}>
+          <button className="ml-2 underline" onClick={handleRefreshClick}>
             Retry
           </button>
         </div>
@@ -403,7 +488,7 @@ export default function ConnectionsPage() {
             description="Create tickets from your helpdesk, website, or backend."
             action={
               activeCredential ? (
-                <StatusPill status="active" />
+                <ConnectionStatusPill status="active" />
               ) : (
                 <Pill tone="neutral">Not configured</Pill>
               )
@@ -423,12 +508,10 @@ export default function ConnectionsPage() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        onClick={() =>
-                          void copyText(
-                            `${API_BASE}/integrations/webhooks/tickets`,
-                            "Endpoint URL",
-                          )
-                        }
+                        onClick={handleCopy(
+                          `${API_BASE}/integrations/webhooks/tickets`,
+                          "Endpoint URL",
+                        )}
                       >
                         <Copy className="h-4 w-4" />
                       </Button>
@@ -445,9 +528,10 @@ export default function ConnectionsPage() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        onClick={() =>
-                          void copyText(activeCredential.client_id, "Client ID")
-                        }
+                        onClick={handleCopy(
+                          activeCredential.client_id,
+                          "Client ID",
+                        )}
                       >
                         <Copy className="h-4 w-4" />
                       </Button>
@@ -472,9 +556,7 @@ export default function ConnectionsPage() {
                       size="sm"
                       variant="outline"
                       disabled={busy === "credential"}
-                      onClick={() =>
-                        void createOrRotateCredential(activeCredential.id)
-                      }
+                      onClick={handleRotateCredential(activeCredential.id)}
                     >
                       <RefreshCw className="h-3.5 w-3.5" /> Rotate secret
                     </Button>
@@ -483,7 +565,7 @@ export default function ConnectionsPage() {
                       variant="outline"
                       className="text-destructive"
                       disabled={busy === "credential"}
-                      onClick={() => void revokeCredential(activeCredential.id)}
+                      onClick={handleRevokeCredential(activeCredential.id)}
                     >
                       <ShieldAlert className="h-3.5 w-3.5" /> Revoke
                     </Button>
@@ -498,7 +580,7 @@ export default function ConnectionsPage() {
                     className="mt-3"
                     size="sm"
                     disabled={busy === "credential"}
-                    onClick={() => void createOrRotateCredential()}
+                    onClick={handleCreateCredential}
                   >
                     {busy === "credential" && (
                       <Loader2 className="animate-spin" />
@@ -537,7 +619,7 @@ export default function ConnectionsPage() {
             description="Fetch incoming support emails and create tickets automatically."
             action={
               supportConnection ? (
-                <StatusPill status={supportConnection.status} />
+                <ConnectionStatusPill status={supportConnection.status} />
               ) : (
                 <Pill tone="neutral">Not connected</Pill>
               )
@@ -581,7 +663,7 @@ export default function ConnectionsPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => openMailboxDialog(supportMailbox)}
+                    onClick={handleOpenMailboxDialog(supportMailbox)}
                   >
                     Manage
                   </Button>
@@ -591,12 +673,10 @@ export default function ConnectionsPage() {
                         size="sm"
                         variant="outline"
                         disabled={!!busy}
-                        onClick={() =>
-                          void reconnect(
-                            supportConnection,
-                            "Gmail support inbox",
-                          )
-                        }
+                        onClick={handleReconnect(
+                          supportConnection,
+                          "Gmail support inbox",
+                        )}
                       >
                         Reconnect
                       </Button>
@@ -605,7 +685,7 @@ export default function ConnectionsPage() {
                         variant="outline"
                         className="text-destructive"
                         disabled={!!busy}
-                        onClick={() => void disconnect(supportConnection)}
+                        onClick={handleDisconnect(supportConnection)}
                       >
                         <Unplug className="h-3.5 w-3.5" /> Disconnect
                       </Button>
@@ -615,7 +695,7 @@ export default function ConnectionsPage() {
                       size="sm"
                       variant="outline"
                       disabled={!!busy}
-                      onClick={() => void checkConnection(supportConnection.id)}
+                      onClick={handleCheckConnection(supportConnection.id)}
                     >
                       Check authorization status
                     </Button>
@@ -623,14 +703,12 @@ export default function ConnectionsPage() {
                     <Button
                       size="sm"
                       disabled={!!busy}
-                      onClick={() =>
-                        void startOAuth(
-                          "gmail",
-                          "Gmail support inbox",
-                          "support_inbound",
-                          supportMailbox.id,
-                        )
-                      }
+                      onClick={handleStartOAuth(
+                        "gmail",
+                        "Gmail support inbox",
+                        "support_inbound",
+                        supportMailbox.id,
+                      )}
                     >
                       Connect Gmail account
                     </Button>
@@ -646,7 +724,7 @@ export default function ConnectionsPage() {
                 <Button
                   className="mt-3"
                   size="sm"
-                  onClick={() => openMailboxDialog()}
+                  onClick={handleOpenMailboxDialog()}
                 >
                   Add support inbox
                 </Button>
@@ -671,111 +749,24 @@ export default function ConnectionsPage() {
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {providers
-              .filter(
-                (provider) =>
-                  provider.configured &&
-                  provider.available_to_use &&
-                  provider.is_implemented,
-              )
-              .map((provider) => {
-                const connection =
-                  toolConnections.find(
-                    (item) =>
-                      item.provider === provider.provider &&
-                      item.status !== "disconnected",
-                  ) ??
-                  toolConnections.find(
-                    (item) => item.provider === provider.provider,
-                  ) ??
-                  null;
-                const isBusy =
-                  busy === provider.provider + "general" ||
-                  busy === connection?.id;
-                return (
-                  <div
-                    key={provider.provider}
-                    className="flex flex-col rounded-2xl border bg-card p-5 shadow-card"
-                  >
-                    <div className="flex items-start justify-between">
-                      <span className="grid h-10 w-10 place-items-center rounded-xl border bg-muted/30 overflow-hidden">
-                        {provider.logo_url ? (
-                          <Icon
-                            icon={provider.logo_url}
-                            width={24}
-                            height={24}
-                            aria-label={`${provider.name} logo`}
-                          />
-                        ) : (
-                          <Plug className="h-5 w-5 text-primary" />
-                        )}
-                      </span>
-
-                      <StatusPill
-                        status={connection?.status ?? "not connected"}
-                      />
-                    </div>
-                    <h3 className="mt-3 font-semibold">{provider.name}</h3>
-                    <p className="mt-1 flex-1 text-sm text-muted-foreground">
-                      Authorize {provider.name} for permitted agent workflows.
-                    </p>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      {connection?.status === "connected" ? (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={!!busy}
-                            onClick={() =>
-                              void reconnect(connection, provider.name)
-                            }
-                          >
-                            Reconnect
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive"
-                            disabled={!!busy}
-                            onClick={() => void disconnect(connection)}
-                          >
-                            Disconnect
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          size="sm"
-                          disabled={!!busy || connection?.status === "pending"}
-                          onClick={() =>
-                            void startOAuth(
-                              provider.provider,
-                              provider.name,
-                              "general",
-                            )
-                          }
-                        >
-                          {isBusy && <Loader2 className="animate-spin" />}
-                          {connection?.status === "pending"
-                            ? "Authorization pending"
-                            : connection?.status === "failed"
-                              ? "Try again"
-                              : "Connect"}
-                        </Button>
-                      )}
-                      {connection?.status === "pending" && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={!!busy}
-                          onClick={() => void checkConnection(connection.id)}
-                        >
-                          Check status
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+            {availableProviderCards.map(({ provider, connection }) => {
+              const isBusy =
+                busy === provider.provider + "general" ||
+                busy === connection?.id;
+              return (
+                <IntegrationProviderCard
+                  key={provider.provider}
+                  provider={provider}
+                  connection={connection}
+                  busy={!!busy}
+                  isBusy={isBusy}
+                  onReconnect={reconnect}
+                  onDisconnect={disconnect}
+                  onConnect={handleConnectProvider}
+                  onCheckStatus={handleCheckProviderStatus}
+                />
+              );
+            })}
           </div>
         )}
         {!loading &&
@@ -812,7 +803,7 @@ export default function ConnectionsPage() {
                 type="email"
                 maxLength={320}
                 value={mailboxEmail}
-                onChange={(event) => setMailboxEmail(event.target.value)}
+                onChange={handleMailboxEmailChange}
                 placeholder="support@yourcompany.com"
               />
             </div>
@@ -823,7 +814,7 @@ export default function ConnectionsPage() {
               <Textarea
                 id="support-keywords"
                 value={mailboxKeywords}
-                onChange={(event) => setMailboxKeywords(event.target.value)}
+                onChange={handleMailboxKeywordsChange}
                 placeholder="support, help, issue (comma separated)"
               />
             </div>
@@ -835,18 +826,15 @@ export default function ConnectionsPage() {
                 min={10}
                 max={20}
                 value={mailboxBatchSize}
-                onChange={(event) => setMailboxBatchSize(event.target.value)}
+                onChange={handleMailboxBatchSizeChange}
               />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setMailboxDialog(false)}>
+            <Button variant="outline" onClick={handleCloseMailboxDialog}>
               Cancel
             </Button>
-            <Button
-              disabled={busy === "mailbox"}
-              onClick={() => void saveMailbox()}
-            >
+            <Button disabled={busy === "mailbox"} onClick={handleSaveMailbox}>
               {busy === "mailbox" && <Loader2 className="animate-spin" />}
               {editingMailbox ? "Save changes" : "Save and connect"}
             </Button>
@@ -854,12 +842,7 @@ export default function ConnectionsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={!!authFlow}
-        onOpenChange={(open) => {
-          if (!open) setAuthFlow(null);
-        }}
-      >
+      <Dialog open={!!authFlow} onOpenChange={handleAuthDialogOpenChange}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Connect {authFlow?.providerName}</DialogTitle>
@@ -881,22 +864,17 @@ export default function ConnectionsPage() {
                 <Button
                   className="mt-2 w-full"
                   variant="outline"
-                  onClick={() =>
-                    void copyText(authFlow.redirectUrl, "Authorization link")
-                  }
+                  onClick={handleCopy(
+                    authFlow.redirectUrl,
+                    "Authorization link",
+                  )}
                 >
                   <Copy className="h-4 w-4" /> Copy authorization link
                 </Button>
               </div>
               <Button
                 className="w-full"
-                onClick={() =>
-                  window.open(
-                    authFlow.redirectUrl,
-                    "composio-oauth",
-                    "popup,width=620,height=760,noopener,noreferrer",
-                  )
-                }
+                onClick={handleOpenAuthorizationWindow}
               >
                 <ExternalLink className="h-4 w-4" /> Open authorization in new
                 window
@@ -910,11 +888,7 @@ export default function ConnectionsPage() {
                 variant="secondary"
                 className="w-full"
                 disabled={checkingAuth}
-                onClick={async () => {
-                  setCheckingAuth(true);
-                  await checkConnection(authFlow.connectionId);
-                  setCheckingAuth(false);
-                }}
+                onClick={handleCheckConnectionClick}
               >
                 {checkingAuth && <Loader2 className="animate-spin" />}
                 <CheckCircle2 className="h-4 w-4" /> Check connection now
@@ -922,19 +896,14 @@ export default function ConnectionsPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setAuthFlow(null)}>
+            <Button variant="ghost" onClick={handleCloseAuthDialog}>
               Close
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={!!secret}
-        onOpenChange={(open) => {
-          if (!open) setSecret(null);
-        }}
-      >
+      <Dialog open={!!secret} onOpenChange={handleSecretDialogOpenChange}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Save your client secret</DialogTitle>
@@ -952,7 +921,7 @@ export default function ConnectionsPage() {
                   <Button
                     variant="outline"
                     size="icon"
-                    onClick={() => void copyText(secret.client_id, "Client ID")}
+                    onClick={handleCopy(secret.client_id, "Client ID")}
                   >
                     <Copy className="h-4 w-4" />
                   </Button>
@@ -965,9 +934,7 @@ export default function ConnectionsPage() {
                   <Button
                     variant="outline"
                     size="icon"
-                    onClick={() =>
-                      void copyText(secret.client_secret, "Client secret")
-                    }
+                    onClick={handleCopy(secret.client_secret, "Client secret")}
                   >
                     <Copy className="h-4 w-4" />
                   </Button>
@@ -979,7 +946,7 @@ export default function ConnectionsPage() {
             </div>
           )}
           <DialogFooter>
-            <Button onClick={() => setSecret(null)}>I have saved it</Button>
+            <Button onClick={handleCloseSecretDialog}>I have saved it</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

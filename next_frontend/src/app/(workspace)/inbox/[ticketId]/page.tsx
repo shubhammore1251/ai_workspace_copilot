@@ -15,9 +15,7 @@ import {
   CheckCheck,
   Info,
   PenLine,
-  ShieldCheck,
   ThumbsDown,
-  TriangleAlert,
   RefreshCw,
   Send,
   Loader2,
@@ -332,6 +330,15 @@ export default function TicketDetailPage() {
     e.currentTarget.releasePointerCapture(e.pointerId);
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
+  };
+
+  const handleOpenTicketAssistant = () => setActiveTab("assistant");
+  const handleResetSheetWidth = () => setSheetWidth(null);
+
+  const handleDialogInteractOutside: NonNullable<
+    React.ComponentProps<typeof SheetContent>["onInteractOutside"]
+  > = (event) => {
+    event.preventDefault();
   };
 
   if (loading)
@@ -827,7 +834,7 @@ export default function TicketDetailPage() {
                         size="sm"
                         variant="outline"
                         className="w-full"
-                        onClick={() => setActiveTab("assistant")}
+                        onClick={handleOpenTicketAssistant}
                       >
                         <PenLine className="mr-2 h-4 w-4" />
                         Open Ticket Assistant to add a note
@@ -913,9 +920,7 @@ export default function TicketDetailPage() {
         {/* <SheetContent
           side="right"
           className="!flex !h-full !w-[min(1400px,98vw)] !max-w-none flex-col gap-0 overflow-hidden p-0"
-          onInteractOutside={(e) => {
-            e.preventDefault();
-          }}
+          onInteractOutside={handleDialogInteractOutside}
         >
           <SheetHeader className="shrink-0 border-b px-5 py-4 pr-12 text-left">
             <SheetTitle className="flex items-center gap-2">
@@ -949,9 +954,7 @@ export default function TicketDetailPage() {
             sheetWidth === null && "!w-[min(1400px,98vw)]",
             isDragging && "!transition-none",
           )}
-          onInteractOutside={(e) => {
-            e.preventDefault();
-          }}
+          onInteractOutside={handleDialogInteractOutside}
         >
           {/* Left-edge drag handle */}
           <div
@@ -962,7 +965,7 @@ export default function TicketDetailPage() {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            onDoubleClick={() => setSheetWidth(null)}
+            onDoubleClick={handleResetSheetWidth}
             className="group absolute inset-y-0 left-0 z-50 flex w-3 touch-none cursor-ew-resize items-center justify-center hover:bg-primary/15 active:bg-primary/25"
           >
             <div className="h-10 w-1 rounded-full bg-muted-foreground/30 transition-colors group-hover:bg-primary" />

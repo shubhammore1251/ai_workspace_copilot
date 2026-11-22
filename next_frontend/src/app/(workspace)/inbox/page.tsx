@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   ChevronLeft,
@@ -224,7 +230,11 @@ export default function InboxPage() {
     if (hubSpotSyncing) return;
     setHubSpotSyncing(true);
     try {
-      const result = await ticketsApi.syncHubSpot(100, undefined, hubSpotCursor);
+      const result = await ticketsApi.syncHubSpot(
+        100,
+        undefined,
+        hubSpotCursor,
+      );
       setHubSpotCursor(result.next_cursor);
       const summary = `Fetched ${result.fetched}; imported ${result.imported}; skipped ${result.skipped}; failed ${result.failed}.`;
       if (result.failed > 0) {
@@ -233,7 +243,9 @@ export default function InboxPage() {
         toast.success(`HubSpot sync completed. ${summary}`);
       }
       if (result.has_more) {
-        toast.info("More HubSpot tickets are available. Run sync again to import the next batch.");
+        toast.info(
+          "More HubSpot tickets are available. Run sync again to import the next batch.",
+        );
       } else {
         setHubSpotCursor(null);
       }
@@ -243,7 +255,9 @@ export default function InboxPage() {
         setPage(0);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Unable to sync HubSpot tickets.");
+      toast.error(
+        err instanceof Error ? err.message : "Unable to sync HubSpot tickets.",
+      );
     } finally {
       setHubSpotSyncing(false);
     }
@@ -254,6 +268,29 @@ export default function InboxPage() {
     setFilter(initialFilters);
     setPage(0);
   };
+
+  const handleSyncHubSpot = () => void syncHubSpotTickets();
+  const handleLookupReferenceChange = (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    setLookupReference(event.target.value);
+    setLookupError(null);
+  };
+  const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setQuery(event.target.value);
+    setPage(0);
+  };
+  const handleFilterChange = (key: FilterKey) => (value: string) => {
+    setFilter((current) => ({ ...current, [key]: value }));
+    setPage(0);
+  };
+  const handleLoadTickets = () => void loadTickets();
+  const handlePageSizeChange = (value: string) => {
+    setPageSize(Number(value));
+    setPage(0);
+  };
+  const handlePreviousPage = () => setPage((current) => current - 1);
+  const handleNextPage = () => setPage((current) => current + 1);
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-6">
@@ -266,7 +303,7 @@ export default function InboxPage() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => void syncHubSpotTickets()}
+          onClick={handleSyncHubSpot}
           disabled={hubSpotSyncing}
           className="shrink-0"
         >
@@ -295,10 +332,7 @@ export default function InboxPage() {
         </div>
         <input
           value={lookupReference}
-          onChange={(event) => {
-            setLookupReference(event.target.value);
-            setLookupError(null);
-          }}
+          onChange={handleLookupReferenceChange}
           placeholder="Enter ticket reference"
           maxLength={500}
           className="h-9 min-w-0 rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-72"
@@ -361,10 +395,7 @@ export default function InboxPage() {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setPage(0);
-                }}
+                onChange={handleSearchChange}
                 placeholder="Search subject, customer, or ID"
                 aria-label="Search tickets"
                 className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/10"
@@ -374,10 +405,7 @@ export default function InboxPage() {
               <Select
                 key={key}
                 value={filter[key]}
-                onValueChange={(value) => {
-                  setFilter((current) => ({ ...current, [key]: value }));
-                  setPage(0);
-                }}
+                onValueChange={handleFilterChange(key)}
               >
                 <SelectTrigger
                   aria-label={`Filter by ${key}`}
@@ -413,7 +441,7 @@ export default function InboxPage() {
             </div>
           ) : error ? (
             <div className="p-4">
-              <ErrorState message={error} onRetry={() => void loadTickets()} />
+              <ErrorState message={error} onRetry={handleLoadTickets} />
             </div>
           ) : tickets.length === 0 ? (
             <div className="p-8">
@@ -447,10 +475,7 @@ export default function InboxPage() {
                 <span className="text-xs text-muted-foreground">Rows</span>
                 <Select
                   value={String(pageSize)}
-                  onValueChange={(value) => {
-                    setPageSize(Number(value));
-                    setPage(0);
-                  }}
+                  onValueChange={handlePageSizeChange}
                 >
                   <SelectTrigger
                     aria-label="Rows per page"
@@ -477,7 +502,7 @@ export default function InboxPage() {
                   className="h-8 w-8"
                   aria-label="Previous page"
                   disabled={page === 0}
-                  onClick={() => setPage((v) => v - 1)}
+                  onClick={handlePreviousPage}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
@@ -487,7 +512,7 @@ export default function InboxPage() {
                   className="h-8 w-8"
                   aria-label="Next page"
                   disabled={page >= totalPages - 1}
-                  onClick={() => setPage((v) => v + 1)}
+                  onClick={handleNextPage}
                 >
                   <ChevronRight className="h-4 w-4" />
                 </Button>

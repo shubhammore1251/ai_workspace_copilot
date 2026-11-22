@@ -55,8 +55,8 @@ export function TicketPendingApprovalCard({
   previewIssue,
 }: Props) {
   const hasArguments = Object.keys(action.arguments || {}).length > 0;
-  const handleArgumentChange = (key: string) =>
-    (event: ChangeEvent<HTMLTextAreaElement>) =>
+  const handleArgumentChange =
+    (key: string) => (event: ChangeEvent<HTMLTextAreaElement>) =>
       onEditedArgumentChange(key, event.target.value);
 
   const handleAiRevisionInstructionChange = (
@@ -91,7 +91,17 @@ export function TicketPendingApprovalCard({
                 <Textarea
                   value={editedArguments[key] ?? ""}
                   onChange={handleArgumentChange(key)}
-                  rows={["body", "text", "message", "content", "hs_note_body"].includes(key) ? 6 : 2}
+                  rows={
+                    [
+                      "body",
+                      "text",
+                      "message",
+                      "content",
+                      "hs_note_body",
+                    ].includes(key)
+                      ? 6
+                      : 2
+                  }
                   className="mt-1 min-h-0 resize-y bg-background text-sm"
                 />
               </div>
@@ -209,9 +219,7 @@ export function TicketPendingApprovalCard({
           }
           onClick={onApprove}
         >
-          {actionBusy && (
-            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-          )}
+          {actionBusy && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
           Approve
         </Button>
         <Button

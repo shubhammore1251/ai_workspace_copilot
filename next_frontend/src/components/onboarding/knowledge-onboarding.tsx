@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   BookOpen,
@@ -30,25 +39,20 @@ import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { filesApi, type KnowledgeFile } from "@/lib/api/services/files";
 import {
+  ACCEPTED_KNOWLEDGE_EXTENSIONS,
+  ACTIVE_KNOWLEDGE_STATUSES,
+  formatKnowledgeFileSize,
+  getKnowledgeSourceName,
+  getKnowledgeSourceUrl,
+  KNOWLEDGE_STAGE_LABELS,
+  MAX_KNOWLEDGE_FILE_SIZE,
+} from "@/lib/knowledge/knowledge-source-utils";
+
+import {
   canAddWorkspaceSources,
   getWorkspaceSourceLimitMessage,
   MAX_WORKSPACE_SOURCES,
 } from "@/lib/knowledge/workspace-source-limit";
-
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
-const ACCEPTED_EXTENSIONS = new Set([
-  "pdf",
-  "docx",
-  "txt",
-  "csv",
-  "xlsx",
-  "xls",
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-]);
-const ACTIVE_STATUSES = new Set(["pending", "processing"]);
 
 const categories = [
   {
@@ -77,31 +81,6 @@ const categories = [
     description: "Processes and team reference material",
   },
 ];
-
-const stageLabels: Record<string, string> = {
-  queued: "Waiting to start",
-  extracting: "Extracting content",
-  chunking: "Splitting into searchable sections",
-  generating_embeddings: "Generating embeddings",
-  indexing: "Indexing for retrieval",
-  completed: "Ready for your AI assistant",
-  failed: "Processing failed",
-};
-
-function formatFileSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function sourceUrl(file: KnowledgeFile): string | null {
-  const value = file.metadata?.source_url;
-  return typeof value === "string" ? value : null;
-}
-
-function sourceName(file: KnowledgeFile) {
-  return sourceUrl(file) ?? file.original_filename;
-}
 
 export function KnowledgeOnboarding() {
   const router = useRouter();
@@ -133,7 +112,7 @@ export function KnowledgeOnboarding() {
   }, [refresh]);
 
   const hasActiveJobs = files.some((file) =>
-    ACTIVE_STATUSES.has(file.ingestion_status),
+    ACTIVE_KNOWLEDGE_STATUSES.has(file.ingestion_status),
   );
 
   useEffect(() => {
@@ -149,7 +128,7 @@ export function KnowledgeOnboarding() {
     (file) => file.ingestion_status === "failed",
   ).length;
   const activeCount = files.filter((file) =>
-    ACTIVE_STATUSES.has(file.ingestion_status),
+    ACTIVE_KNOWLEDGE_STATUSES.has(file.ingestion_status),
   ).length;
   const busy = submitting || activeCount > 0;
   const sourceLimitReached = !canAddWorkspaceSources(files.length);
@@ -173,11 +152,11 @@ export function KnowledgeOnboarding() {
         break;
       }
       const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-      if (!ACCEPTED_EXTENSIONS.has(extension)) {
+      if (!ACCEPTED_KNOWLEDGE_EXTENSIONS.has(extension)) {
         validationErrors.push(`${file.name}: Unsupported file format.`);
         continue;
       }
-      if (file.size <= 0 || file.size > MAX_FILE_SIZE) {
+      if (file.size <= 0 || file.size > MAX_KNOWLEDGE_FILE_SIZE) {
         validationErrors.push(
           `${file.name}: File must be between 1 byte and 20 MB.`,
         );
@@ -246,7 +225,7 @@ export function KnowledgeOnboarding() {
       setErrors([
         error instanceof Error
           ? error.message
-          : `Unable to retry ${sourceName(file)}.`,
+          : `Unable to retry ${getKnowledgeSourceName(file)}.`,
       ]);
     } finally {
       setSubmitting(false);
@@ -261,10 +240,37 @@ export function KnowledgeOnboarding() {
       setErrors([
         error instanceof Error
           ? error.message
-          : `Unable to remove ${sourceName(file)}.`,
+          : `Unable to remove ${getKnowledgeSourceName(file)}.`,
       ]);
     }
   };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(true);
+  };
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    void uploadFiles(event.dataTransfer.files);
+  };
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files) void uploadFiles(event.target.files);
+  };
+  const handleUrlChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setUrl(event.target.value);
+  const handleUrlKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") void addUrl();
+  };
+  const handleBrowseFiles = () => inputRef.current?.click();
+  const handleAddUrlClick = () => void addUrl();
+  const handleRetry = (file: KnowledgeFile) => () => void retry(file);
+  const handleRemove = (file: KnowledgeFile) => () => void remove(file);
+  const handleReturnToDashboard = () => router.replace("/dashboard");
 
   const orderedFiles = useMemo(
     () => [...files].sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -318,19 +324,9 @@ export function KnowledgeOnboarding() {
         <div className="mt-8 grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="min-w-0 space-y-5">
             <section
-              onDragOver={(event) => {
-                event.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={(event) => {
-                event.preventDefault();
-                setIsDragging(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                setIsDragging(false);
-                void uploadFiles(event.dataTransfer.files);
-              }}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
               className={cn(
                 "relative flex min-h-[230px] flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed px-6 py-8 text-center transition-colors",
                 isDragging
@@ -354,7 +350,7 @@ export function KnowledgeOnboarding() {
                 type="button"
                 className="relative mt-4 gap-2"
                 disabled={loading || submitting || sourceLimitReached}
-                onClick={() => inputRef.current?.click()}
+                onClick={handleBrowseFiles}
               >
                 {submitting ? (
                   <Loader2 className="size-4 animate-spin" />
@@ -370,9 +366,7 @@ export function KnowledgeOnboarding() {
                 accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
                 className="sr-only"
                 aria-label="Choose documents to upload"
-                onChange={(event) => {
-                  if (event.target.files) void uploadFiles(event.target.files);
-                }}
+                onChange={handleFileInputChange}
               />
               <p className="relative mt-3 text-xs text-muted-foreground">
                 PDF, DOCX, TXT, CSV, XLSX, images · Maximum 20 MB per file
@@ -399,10 +393,8 @@ export function KnowledgeOnboarding() {
                   <Globe className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={url}
-                    onChange={(event) => setUrl(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void addUrl();
-                    }}
+                    onChange={handleUrlChange}
+                    onKeyDown={handleUrlKeyDown}
                     placeholder="https://help.example.com/article"
                     className="pl-9"
                     aria-label="Public webpage URL"
@@ -413,7 +405,7 @@ export function KnowledgeOnboarding() {
                   disabled={
                     loading || submitting || sourceLimitReached || !url.trim()
                   }
-                  onClick={() => void addUrl()}
+                  onClick={handleAddUrlClick}
                 >
                   {submitting ? (
                     <Loader2 className="mr-2 size-4 animate-spin" />
@@ -499,11 +491,13 @@ export function KnowledgeOnboarding() {
                   {orderedFiles.map((file) => {
                     const done = file.ingestion_status === "completed";
                     const failed = file.ingestion_status === "failed";
-                    const active = ACTIVE_STATUSES.has(file.ingestion_status);
+                    const active = ACTIVE_KNOWLEDGE_STATUSES.has(
+                      file.ingestion_status,
+                    );
                     const progress = done
                       ? 100
                       : Math.max(0, Math.min(99, file.ingestion_progress ?? 0));
-                    const isUrl = Boolean(sourceUrl(file));
+                    const isUrl = Boolean(getKnowledgeSourceUrl(file));
                     return (
                       <li
                         key={file.id}
@@ -519,7 +513,7 @@ export function KnowledgeOnboarding() {
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="max-w-full truncate text-sm font-medium">
-                              {sourceName(file)}
+                              {getKnowledgeSourceName(file)}
                             </p>
                             <span
                               className={cn(
@@ -549,8 +543,8 @@ export function KnowledgeOnboarding() {
                           </div>
                           <p className="mt-1 truncate text-xs text-muted-foreground">
                             {isUrl
-                              ? sourceUrl(file)
-                              : `${file.extension.replace(/^\./, "").toUpperCase()} · ${formatFileSize(file.size_bytes)}`}
+                              ? getKnowledgeSourceUrl(file)
+                              : `${file.extension.replace(/^\./, "").toUpperCase()} · ${formatKnowledgeFileSize(file.size_bytes)}`}
                           </p>
                           {active && (
                             <>
@@ -564,7 +558,7 @@ export function KnowledgeOnboarding() {
                                 </span>
                               </div>
                               <p className="mt-1 text-[11px] text-muted-foreground">
-                                {stageLabels[file.ingestion_stage] ??
+                                {KNOWLEDGE_STAGE_LABELS[file.ingestion_stage] ??
                                   "Preparing source"}
                               </p>
                             </>
@@ -582,8 +576,8 @@ export function KnowledgeOnboarding() {
                               variant="ghost"
                               size="icon"
                               className="size-8"
-                              aria-label={`Retry ${sourceName(file)}`}
-                              onClick={() => void retry(file)}
+                              aria-label={`Retry ${getKnowledgeSourceName(file)}`}
+                              onClick={handleRetry(file)}
                             >
                               <RotateCw className="size-4" />
                             </Button>
@@ -592,8 +586,8 @@ export function KnowledgeOnboarding() {
                             variant="ghost"
                             size="icon"
                             className="size-8 text-muted-foreground hover:text-destructive"
-                            aria-label={`Remove ${sourceName(file)}`}
-                            onClick={() => void remove(file)}
+                            aria-label={`Remove ${getKnowledgeSourceName(file)}`}
+                            onClick={handleRemove(file)}
                           >
                             <X className="size-4" />
                           </Button>
@@ -693,7 +687,7 @@ export function KnowledgeOnboarding() {
         </div>
 
         <footer className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
-          <Button variant="ghost" onClick={() => router.replace("/dashboard")}>
+          <Button variant="ghost" onClick={handleReturnToDashboard}>
             Skip for now
           </Button>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
@@ -704,10 +698,7 @@ export function KnowledgeOnboarding() {
                   : `${activeCount} source(s) still processing`}
               </p>
             )}
-            <Button
-              onClick={() => router.replace("/dashboard")}
-              className="gap-2"
-            >
+            <Button onClick={handleReturnToDashboard} className="gap-2">
               Continue to workspace <ChevronRight className="size-4" />
             </Button>
           </div>

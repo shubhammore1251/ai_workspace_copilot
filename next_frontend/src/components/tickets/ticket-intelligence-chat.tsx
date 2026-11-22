@@ -1197,7 +1197,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
           Array.isArray(original) ||
           (original !== null && typeof original === "object")
         ) {
-          nextArguments[key] = JSON.parse(rawValue);
+          nextArguments[key] = JSON.parse(String(rawValue));
         } else if (typeof original === "number") {
           const parsed = Number(rawValue);
           if (!Number.isFinite(parsed)) {
@@ -1318,6 +1318,61 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
     pendingActions,
     activeConversationId,
   );
+
+  const handleSavePendingActionClick = (action: PendingAction) => () => {
+    void handleSavePendingAction(action);
+  };
+  const handleGenerateAiRevisionClick = (action: PendingAction) => () => {
+    void retryPendingActionWithAI(action);
+  };
+  const handleEditPendingActionClick = (action: PendingAction) => () => {
+    handleStartEditingPendingAction(action);
+  };
+  const handleRetryPendingActionClick = (action: PendingAction) => () => {
+    handleStartAiRevision(action);
+  };
+  const handleApprovePendingActionClick = (action: PendingAction) => () => {
+    void handleApprovePendingAction(action);
+  };
+  const handleDenyPendingActionClick = (action: PendingAction) => () => {
+    void handleDenyPendingAction(action);
+  };
+  const handleToolSelection = (value: string) => {
+    setRevisionPendingActionId(null);
+    setSelectedToolId(value);
+  };
+  const handleActionSelection = (value: string) => {
+    setRevisionPendingActionId(null);
+    setSelectedActionName(value);
+  };
+  const handleSelectedEmailOpenChange = (open: boolean) => {
+    if (!open) setSelectedEmail(null);
+  };
+  const handleActionCompleted = async (
+    _result: unknown,
+    conversationId: string,
+    executionId: string,
+  ) => {
+    // Refresh the exact conversation returned by enqueue; the active conversation
+    // may have changed while the action was running.
+    setActiveConversationId(conversationId);
+    let latest = await ticketsApi.conversation(ticketId, conversationId);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const hasLatestAction = (latest.messages || []).some(
+        (message) =>
+          message.tool_selection?.execution_id === executionId &&
+          (message.tool_selection?.structured_action_result ||
+            message.tool_selection?.structured_action_error),
+      );
+      if (hasLatestAction) break;
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+      latest = await ticketsApi.conversation(ticketId, conversationId);
+    }
+    setMessages(latest.messages || []);
+    const history = await ticketsApi.conversations(ticketId);
+    setConversations(normalizeConversations(history));
+    resetToolMode();
+  };
 
   return (
     <section className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden md:grid-cols-[216px_minmax(0,1fr)] md:grid-rows-1">
@@ -1768,19 +1823,19 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                       editedArguments={editedPendingArguments}
                       onEditedArgumentChange={handleEditedPendingArgumentChange}
                       onCancelEdit={handleCancelPendingActionEdit}
-                      onSaveEdit={() => void handleSavePendingAction(action)}
+                      onSaveEdit={handleSavePendingActionClick(action)}
                       aiRevisionOpen={aiRevisionActionId === action.id}
                       aiRevisionInstruction={aiRevisionInstruction}
                       onAiRevisionInstructionChange={setAiRevisionInstruction}
                       revisionAiBusy={revisionAiBusyId === action.id}
                       onCancelAiRevision={handleCancelAiRevision}
-                      onGenerateAiRevision={() =>
-                        void retryPendingActionWithAI(action)
-                      }
-                      onEdit={() => handleStartEditingPendingAction(action)}
-                      onRetryWithAI={() => handleStartAiRevision(action)}
-                      onApprove={() => void handleApprovePendingAction(action)}
-                      onDeny={() => void handleDenyPendingAction(action)}
+                      onGenerateAiRevision={handleGenerateAiRevisionClick(
+                        action,
+                      )}
+                      onEdit={handleEditPendingActionClick(action)}
+                      onRetryWithAI={handleRetryPendingActionClick(action)}
+                      onApprove={handleApprovePendingActionClick(action)}
+                      onDeny={handleDenyPendingActionClick(action)}
                       previewIssue={approvalPreviewIssue(action)}
                     />
                   ))}
@@ -1863,10 +1918,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
               <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
                 <Select
                   value={selectedToolId}
-                  onValueChange={(value) => {
-                    setRevisionPendingActionId(null);
-                    setSelectedToolId(value);
-                  }}
+                  onValueChange={handleToolSelection}
                   disabled={
                     sending ||
                     selectedFiles.length > 0 ||
@@ -1896,10 +1948,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
                 <Select
                   value={selectedActionName}
-                  onValueChange={(value) => {
-                    setRevisionPendingActionId(null);
-                    setSelectedActionName(value);
-                  }}
+                  onValueChange={handleActionSelection}
                   disabled={
                     !selectedToolId ||
                     sending ||
@@ -1980,38 +2029,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                   actionName={selectedActionName}
                   contactEmail={contactEmail}
                   conversationId={activeConversationId}
-                  onCompleted={async (_result, conversationId, executionId) => {
-                    // The worker commits the assistant result before the execution
-                    // status becomes completed. Fetch the exact conversation
-                    // returned by the enqueue endpoint, not a possibly stale
-                    // activeConversationId captured when the form mounted.
-                    setActiveConversationId(conversationId);
-                    let latest = await ticketsApi.conversation(
-                      ticketId,
-                      conversationId,
-                    );
-                    for (let attempt = 0; attempt < 4; attempt++) {
-                      const hasLatestAction = (latest.messages || []).some(
-                        (message) =>
-                          message.tool_selection?.execution_id ===
-                            executionId &&
-                          (message.tool_selection?.structured_action_result ||
-                            message.tool_selection?.structured_action_error),
-                      );
-                      if (hasLatestAction) break;
-                      await new Promise((resolve) =>
-                        window.setTimeout(resolve, 300),
-                      );
-                      latest = await ticketsApi.conversation(
-                        ticketId,
-                        conversationId,
-                      );
-                    }
-                    setMessages(latest.messages || []);
-                    const history = await ticketsApi.conversations(ticketId);
-                    setConversations(normalizeConversations(history));
-                    resetToolMode();
-                  }}
+                  onCompleted={handleActionCompleted}
                 />
               </div>
             )}
@@ -2204,9 +2222,7 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
       )}
       <Dialog
         open={selectedEmail !== null}
-        onOpenChange={(open) => {
-          if (!open) setSelectedEmail(null);
-        }}
+        onOpenChange={handleSelectedEmailOpenChange}
       >
         <DialogContent className="max-h-[85vh] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto [overflow-wrap:anywhere] sm:max-w-xl">
           <DialogHeader>

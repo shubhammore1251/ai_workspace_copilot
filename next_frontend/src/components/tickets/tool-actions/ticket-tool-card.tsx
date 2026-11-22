@@ -53,6 +53,7 @@ export function TicketToolCard({
   preview,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const handleToggleExpanded = () => setExpanded((value) => !value);
   const Icon = providerIcon[provider];
   const successful = ["sent", "posted", "created", "updated", "added"].includes(
     status || "",
@@ -103,7 +104,7 @@ export function TicketToolCard({
           )}
           <button
             type="button"
-            onClick={() => setExpanded((value) => !value)}
+            onClick={handleToggleExpanded}
             aria-expanded={expanded}
             className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >

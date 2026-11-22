@@ -34,6 +34,10 @@ export function ResetPasswordForm() {
   const code = params.get("code") ?? "";
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
+  const handleTogglePasswordVisibility = () =>
+    setShowPassword((visible) => !visible);
+  const handleToggleConfirmationVisibility = () =>
+    setShowConfirmation((visible) => !visible);
   const {
     register,
     handleSubmit,
@@ -94,7 +98,7 @@ export function ResetPasswordForm() {
           />
           <button
             type="button"
-            onClick={() => setShowPassword((v) => !v)}
+            onClick={handleTogglePasswordVisibility}
             aria-label={showPassword ? "Hide password" : "Show password"}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >
@@ -125,7 +129,7 @@ export function ResetPasswordForm() {
           />
           <button
             type="button"
-            onClick={() => setShowConfirmation((v) => !v)}
+            onClick={handleToggleConfirmationVisibility}
             aria-label={showConfirmation ? "Hide password" : "Show password"}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >

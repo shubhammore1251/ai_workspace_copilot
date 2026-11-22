@@ -52,7 +52,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, object]] = {
         "name": "HubSpot",
         "aliases": ("hubspot", "hub spot"),
         "category": "crm",
-        "logo_url": "logos:hubspot",
+        "logo_url": "thesvg-color:hubspot",
         "setting": "composio_hubspot_auth_config_id",
         "implemented": True,
     },

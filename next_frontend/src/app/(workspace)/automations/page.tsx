@@ -1,17 +1,20 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import Link from "next/link";
 import {
   ArrowRight,
   CheckCircle2,
   ChevronDown,
   CircleDashed,
-  CircleSlash,
-  Clock3,
   Plus,
   RefreshCw,
   Settings2,
-  Trash2,
   XCircle,
 } from "lucide-react";
 import {
@@ -49,307 +52,19 @@ import {
   type WorkflowStage,
 } from "@/lib/api/services/automations";
 
-const stageOrder = [
-  ["ticket_received", "Ticket received"],
-  ["triage", "Triage"],
-  ["knowledge_retrieval", "Knowledge retrieval"],
-  ["draft_generation", "Draft generation"],
-  ["human_review", "Human review"],
-  ["outcome_recorded", "Outcome recorded"],
-] as const;
-
-const statusMeta: Record<
-  string,
-  {
-    label: string;
-    icon: typeof CheckCircle2;
-    iconClass: string;
-    badgeClass: string;
-  }
-> = {
-  completed: {
-    label: "Completed",
-    icon: CheckCircle2,
-    iconClass: "text-emerald-600",
-    badgeClass:
-      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  },
-  executed: {
-    label: "Executed",
-    icon: CheckCircle2,
-    iconClass: "text-emerald-600",
-    badgeClass:
-      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  },
-  succeeded: {
-    label: "Succeeded",
-    icon: CheckCircle2,
-    iconClass: "text-emerald-600",
-    badgeClass:
-      "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  },
-  failed: {
-    label: "Failed",
-    icon: XCircle,
-    iconClass: "text-red-600",
-    badgeClass:
-      "border-red-500/20 bg-red-500/10 text-red-700 dark:text-red-400",
-  },
-  skipped: {
-    label: "Skipped",
-    icon: CircleSlash,
-    iconClass: "text-slate-500",
-    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
-  },
-  denied: {
-    label: "Denied",
-    icon: CircleSlash,
-    iconClass: "text-slate-500",
-    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
-  },
-  pending_approval: {
-    label: "Awaiting approval",
-    icon: Clock3,
-    iconClass: "text-amber-600",
-    badgeClass:
-      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  },
-  awaiting_review: {
-    label: "Awaiting approval",
-    icon: Clock3,
-    iconClass: "text-amber-600",
-    badgeClass:
-      "border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  },
-  pending: {
-    label: "Pending",
-    icon: CircleDashed,
-    iconClass: "text-slate-500",
-    badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
-  },
-  approved: {
-    label: "Retry queued",
-    icon: Clock3,
-    iconClass: "text-blue-600",
-    badgeClass:
-      "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  },
-  queued: {
-    label: "Queued",
-    icon: Clock3,
-    iconClass: "text-blue-600",
-    badgeClass:
-      "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  },
-  running: {
-    label: "Running",
-    icon: Clock3,
-    iconClass: "text-blue-600",
-    badgeClass:
-      "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  },
-};
-
-function getStatus(status: string) {
-  return (
-    statusMeta[status] ?? {
-      label: status.replaceAll("_", " "),
-      icon: CircleDashed,
-      iconClass: "text-slate-500",
-      badgeClass: "border-border/70 bg-muted/60 text-muted-foreground",
-    }
-  );
-}
-
-function dateTime(value: string | null | undefined) {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
-}
-
-function Badge({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className: string;
-}) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] leading-4 font-medium capitalize",
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-function getRunStatus(run: WorkflowRun) {
-  if (
-    run.status === "failed" ||
-    run.stages.some((stage) => stage.status === "failed")
-  )
-    return "failed";
-  if (
-    run.status === "awaiting_review" ||
-    run.stages.some((stage) => stage.status === "awaiting_review")
-  )
-    return "awaiting_review";
-  return run.status;
-}
-
-type JsonSchemaProperty = {
-  type?: string;
-  title?: string;
-  description?: string;
-  enum?: unknown[];
-  default?: unknown;
-  format?: string;
-};
-
-function humanizeFieldName(value: string) {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-function getRequiredActionFields(schema: Record<string, unknown> | null) {
-  if (!schema) return [];
-  const fields: Array<{
-    name: string;
-    label: string;
-    description: string;
-    schema: JsonSchemaProperty & {
-      items?: JsonSchemaProperty;
-      properties?: Record<string, JsonSchemaProperty>;
-      required?: string[];
-    };
-  }> = [];
-
-  const visit = (
-    currentSchema: Record<string, unknown>,
-    parentPath = "",
-    parentLabel = "",
-  ) => {
-    const properties =
-      currentSchema.properties && typeof currentSchema.properties === "object"
-        ? (currentSchema.properties as Record<
-            string,
-            JsonSchemaProperty & {
-              items?: JsonSchemaProperty;
-              properties?: Record<string, JsonSchemaProperty>;
-              required?: string[];
-            }
-          >)
-        : {};
-    const required = Array.isArray(currentSchema.required)
-      ? currentSchema.required.filter(
-          (item): item is string => typeof item === "string",
-        )
-      : [];
-
-    for (const name of required) {
-      const property = properties[name] ?? {};
-      const path = parentPath ? `${parentPath}.${name}` : name;
-      const label = [parentLabel, property.title || humanizeFieldName(name)]
-        .filter(Boolean)
-        .join(" · ");
-
-      // Flatten required nested object properties into ordinary form fields.
-      if (
-        property.type === "object" &&
-        property.properties &&
-        Array.isArray(property.required) &&
-        property.required.length > 0
-      ) {
-        visit(property as Record<string, unknown>, path, label);
-        continue;
-      }
-
-      fields.push({
-        name: path,
-        label,
-        description:
-          typeof property.description === "string" ? property.description : "",
-        schema: property,
-      });
-    }
-  };
-
-  visit(schema);
-  return fields;
-}
-
-function getNestedValue(
-  source: Record<string, unknown>,
-  path: string,
-): unknown {
-  return path.split(".").reduce<unknown>((value, key) => {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      return undefined;
-    return (value as Record<string, unknown>)[key];
-  }, source);
-}
-
-function setNestedValue(
-  source: Record<string, unknown>,
-  path: string,
-  nextValue: unknown,
-): Record<string, unknown> {
-  const keys = path.split(".");
-  const result = { ...source };
-  let target = result;
-  for (const key of keys.slice(0, -1)) {
-    const current = target[key];
-    const nested =
-      current && typeof current === "object" && !Array.isArray(current)
-        ? { ...(current as Record<string, unknown>) }
-        : {};
-    target[key] = nested;
-    target = nested;
-  }
-  target[keys[keys.length - 1]] = nextValue;
-  return result;
-}
-
-function getAutomationActionLabel(provider: string, toolName: string) {
-  const normalizedProvider = provider.trim().toLowerCase();
-  const normalizedTool = toolName.trim().toUpperCase();
-
-  const knownActions: Record<string, string> = {
-    SLACK_CHAT_POST_MESSAGE: "Send message",
-    SLACK_CHAT_UPDATE: "Update message",
-    SLACK_CHAT_DELETE: "Delete message",
-    GMAIL_SEND_EMAIL: "Send email",
-    GMAIL_CREATE_DRAFT: "Create email draft",
-    HUBSPOT_CREATE_NOTE: "Create note",
-    HUBSPOT_UPDATE_TICKET: "Update ticket",
-    HUBSPOT_CREATE_TICKET: "Create ticket",
-  };
-
-  const knownLabel = knownActions[normalizedTool];
-  if (knownLabel) return knownLabel;
-
-  const withoutProvider = normalizedTool.startsWith(
-    `${normalizedProvider.toUpperCase()}_`,
-  )
-    ? normalizedTool.slice(normalizedProvider.length + 1)
-    : normalizedTool;
-
-  return humanizeFieldName(withoutProvider);
-}
-
-function getActionDescription(action: AutomationAction | undefined) {
-  return (
-    action?.description?.trim() ||
-    "Configure the required details for this action."
-  );
-}
+import {
+  dateTime,
+  getActionDescription,
+  getNestedValue,
+  getRequiredActionFields,
+  getRunStatus,
+  getStatus,
+  humanizeFieldName,
+  type JsonSchemaProperty,
+  setNestedValue,
+  stageOrder,
+} from "@/lib/automations/automation-presentation-utils";
+import { AutomationBadge as Badge } from "@/components/automations/automation-badge";
 
 export default function AutomationsPage() {
   const [activeTab, setActiveTab] = useState<"rules" | "workflows">("rules");
@@ -613,7 +328,7 @@ export default function AutomationsPage() {
       ),
     }));
 
-  const createRule = async (event: React.FormEvent<HTMLFormElement>) => {
+  const createRule = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setRuleError(null);
     const normalizedRuleName = ruleName.trim();
@@ -812,6 +527,220 @@ export default function AutomationsPage() {
     }
   };
 
+  const handleRefreshAll = () => {
+    void loadManagementData();
+    void loadRuns();
+  };
+
+  const handleOpenRuleForm = () => {
+    setShowRuleForm(true);
+    setRuleError(null);
+  };
+
+  const handleConnectionChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    setConnectionId(event.target.value);
+    setToolName("");
+    setArgumentValues({});
+    setHubspotTickets([]);
+  };
+
+  const handleToolChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const nextTool = event.target.value;
+    setToolName(nextTool);
+    if (nextTool === "HUBSPOT_CREATE_TICKET") {
+      setArgumentValues({ subject: "", description: "", stage: "pending" });
+    } else if (nextTool === "HUBSPOT_UPDATE_TICKET") {
+      setArgumentValues({
+        hubspot_ticket_id: "",
+        subject: "",
+        description: "",
+        stage: "",
+      });
+    } else if (nextTool === "HUBSPOT_CREATE_NOTE") {
+      setArgumentValues({ hubspot_ticket_id: "", note_body: "" });
+    } else {
+      setArgumentValues({});
+    }
+  };
+
+  const handleJsonFieldChange =
+    (fieldName: string) => (event: ChangeEvent<HTMLTextAreaElement>) => {
+      const raw = event.target.value;
+      let nextValue: unknown = raw;
+      try {
+        nextValue = JSON.parse(raw);
+      } catch {
+        // Keep partially typed JSON editable until it becomes valid.
+      }
+      setArgumentValues((current) =>
+        setNestedValue(current, fieldName, nextValue),
+      );
+    };
+
+  const handleScalarFieldChange =
+    (field: {
+      name: string;
+      schema: JsonSchemaProperty & { items?: JsonSchemaProperty };
+    }) =>
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const raw = event.target.value;
+      const fieldType = field.schema.type;
+      let nextValue: unknown = raw;
+
+      if (fieldType === "integer") {
+        nextValue = raw === "" ? "" : Number.parseInt(raw, 10);
+      } else if (fieldType === "number") {
+        nextValue = raw === "" ? "" : Number(raw);
+      } else if (
+        fieldType === "array" &&
+        field.schema.items?.type !== "object"
+      ) {
+        nextValue = raw
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((item) => {
+            if (field.schema.items?.type === "integer") {
+              return Number.parseInt(item, 10);
+            }
+            if (field.schema.items?.type === "number") {
+              return Number(item);
+            }
+            return item;
+          });
+      }
+
+      setArgumentValues((current) =>
+        setNestedValue(current, field.name, nextValue),
+      );
+    };
+
+  const handleChannelChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const selectedChannel = channels.find(
+      (item) => item.id === event.target.value,
+    );
+    if (!selectedChannel) return;
+
+    setArgumentValues((current) => ({
+      ...current,
+      channel: selectedChannel.id,
+    }));
+  };
+
+  const handleRuleUpdate = async (
+    rule: AutomationRule,
+    payload: Parameters<typeof automationRulesApi.update>[1],
+  ) => {
+    setRuleBusyId(rule.id);
+    setRuleError(null);
+
+    try {
+      await automationRulesApi.update(rule.id, payload);
+      await loadManagementData();
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unable to update automation rule.";
+      setRuleError(message);
+      throw new Error(message);
+    } finally {
+      setRuleBusyId(null);
+    }
+  };
+
+  const selectedAction = availableActions.find(
+    (action) => action.name === toolName,
+  );
+  const requiredActionFields = getRequiredActionFields(
+    selectedAction?.input_schema ?? null,
+  );
+
+  const handleTabSelect = (tab: "rules" | "workflows") => () =>
+    setActiveTab(tab);
+  const handleCreateRuleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    void createRule(event);
+  };
+  const handleRuleNameChange = (event: ChangeEvent<HTMLInputElement>) =>
+    setRuleName(event.target.value);
+  const handleTriggerEventChange = (event: ChangeEvent<HTMLSelectElement>) =>
+    setTriggerEvent(event.target.value as AutomationEvent);
+  const handleExecutionModeChange = (event: ChangeEvent<HTMLSelectElement>) =>
+    setExecutionMode(event.target.value as AutomationExecutionMode);
+  const handleArgumentValueChange =
+    (key: string) =>
+    (
+      event: ChangeEvent<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+      >,
+    ) => {
+      setArgumentValues((current) => ({
+        ...current,
+        [key]: event.target.value,
+      }));
+    };
+  const handleNestedStringChange =
+    (path: string) =>
+    (
+      event: ChangeEvent<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+      >,
+    ) => {
+      setArgumentValues((current) =>
+        setNestedValue(current, path, event.target.value),
+      );
+    };
+  const handleNestedBooleanChange =
+    (path: string) => (event: ChangeEvent<HTMLSelectElement>) => {
+      setArgumentValues((current) =>
+        setNestedValue(current, path, event.target.value === "true"),
+      );
+    };
+  const handleConditionsLogicChange = (
+    event: ChangeEvent<HTMLSelectElement>,
+  ) => {
+    setConditions((current) => ({
+      ...current,
+      logic: event.target.value as "all" | "any",
+    }));
+  };
+  const handleConditionFieldChange =
+    (index: number) => (event: ChangeEvent<HTMLSelectElement>) => {
+      updateCondition(index, {
+        field: event.target.value as AutomationConditionRule["field"],
+      });
+    };
+  const handleConditionOperatorChange =
+    (index: number) => (event: ChangeEvent<HTMLSelectElement>) => {
+      updateCondition(index, {
+        operator: event.target.value as AutomationConditionRule["operator"],
+      });
+    };
+  const handleConditionValueChange =
+    (index: number) => (event: ChangeEvent<HTMLInputElement>) => {
+      updateCondition(index, { value: event.target.value });
+    };
+  const handleRemoveCondition = (index: number) => () => {
+    setConditions((current) => ({
+      ...current,
+      rules: current.rules.filter((_, position) => position !== index),
+    }));
+  };
+  const handleCloseRuleForm = () => setShowRuleForm(false);
+  const handleRefreshManagement = () => void loadManagementData();
+  const handleRefreshRuns = () => void loadRuns();
+  const handleToggleRule = (rule: AutomationRule, enabled: boolean) =>
+    void updateRule(rule, enabled);
+  const handleDeleteRule = (rule: AutomationRule) => void deleteRule(rule);
+  const handleApproveExecution = (execution: AutomationExecution) => () =>
+    void decideExecution(execution, "approve");
+  const handleDenyExecution = (execution: AutomationExecution) => () =>
+    void decideExecution(execution, "deny");
+  const handleRetryExecution = (execution: AutomationExecution) => () =>
+    void retryExecution(execution);
+  const handleToggleRun = (runId: string, expanded: boolean) => () =>
+    setExpandedRun(expanded ? null : runId);
+
   const enabledRules = rules.filter((rule) => rule.is_enabled).length;
   const pendingApprovals = executions.filter(
     (item) =>
@@ -824,13 +753,7 @@ export default function AutomationsPage() {
         title="Automations"
         description="Create event-driven actions and monitor how support workflows run. External write actions require approval."
         actions={
-          <Button
-            variant="outline"
-            onClick={() => {
-              void loadManagementData();
-              void loadRuns();
-            }}
-          >
+          <Button variant="outline" onClick={handleRefreshAll}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Refresh all
           </Button>
@@ -872,7 +795,7 @@ export default function AutomationsPage() {
           id="automation-rules-tab"
           aria-selected={activeTab === "rules"}
           aria-controls="automation-rules-panel"
-          onClick={() => setActiveTab("rules")}
+          onClick={handleTabSelect("rules")}
           className={cn(
             "inline-flex items-center justify-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
             activeTab === "rules"
@@ -891,7 +814,7 @@ export default function AutomationsPage() {
           id="automation-workflows-tab"
           aria-selected={activeTab === "workflows"}
           aria-controls="automation-workflows-panel"
-          onClick={() => setActiveTab("workflows")}
+          onClick={handleTabSelect("workflows")}
           className={cn(
             "inline-flex items-center justify-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors",
             activeTab === "workflows"
@@ -917,12 +840,7 @@ export default function AutomationsPage() {
             title="Automation rules"
             description="Define what should happen when a support ticket changes."
             action={
-              <Button
-                onClick={() => {
-                  setShowRuleForm(true);
-                  setRuleError(null);
-                }}
-              >
+              <Button onClick={handleOpenRuleForm}>
                 <Plus className="mr-2 h-4 w-4" />
                 Create rule
               </Button>
@@ -931,10 +849,7 @@ export default function AutomationsPage() {
             <Dialog open={showRuleForm} onOpenChange={setShowRuleForm}>
               <DialogContent className="max-h-[90vh] overflow-hidden rounded-xl bg-popover p-0 sm:max-w-4xl">
                 <div className="max-h-[90vh] overflow-y-auto overscroll-contain p-5">
-                  <form
-                    onSubmit={(event) => void createRule(event)}
-                    className="space-y-4"
-                  >
+                  <form onSubmit={handleCreateRuleSubmit} className="space-y-4">
                     <div className="mb-4 flex items-center gap-2">
                       <Settings2 className="h-4 w-4 text-muted-foreground" />
                       <div className="space-y-1">
@@ -957,7 +872,7 @@ export default function AutomationsPage() {
                           maxLength={120}
                           autoComplete="off"
                           value={ruleName}
-                          onChange={(event) => setRuleName(event.target.value)}
+                          onChange={handleRuleNameChange}
                           placeholder="Notify team about new tickets"
                           className="h-10 w-full rounded-md border bg-background px-3 font-normal"
                         />
@@ -966,11 +881,7 @@ export default function AutomationsPage() {
                         When this happens
                         <select
                           value={triggerEvent}
-                          onChange={(event) =>
-                            setTriggerEvent(
-                              event.target.value as AutomationEvent,
-                            )
-                          }
+                          onChange={handleTriggerEventChange}
                           className="h-10 w-full rounded-md border bg-background px-3 font-normal"
                         >
                           <option value="ticket_created">
@@ -991,11 +902,7 @@ export default function AutomationsPage() {
                         Execution mode
                         <select
                           value={executionMode}
-                          onChange={(event) =>
-                            setExecutionMode(
-                              event.target.value as AutomationExecutionMode,
-                            )
-                          }
+                          onChange={handleExecutionModeChange}
                           className="h-10 w-full rounded-md border bg-background px-3 font-normal"
                         >
                           <option value="approval">
@@ -1014,12 +921,7 @@ export default function AutomationsPage() {
                         <select
                           required
                           value={connectionId}
-                          onChange={(event) => {
-                            setConnectionId(event.target.value);
-                            setToolName("");
-                            setArgumentValues({});
-                            setHubspotTickets([]);
-                          }}
+                          onChange={handleConnectionChange}
                           className="h-10 w-full rounded-md border bg-background px-3 font-normal"
                         >
                           <option value="">Select an integration</option>
@@ -1035,31 +937,7 @@ export default function AutomationsPage() {
                         <select
                           required
                           value={toolName}
-                          onChange={(event) => {
-                            const nextTool = event.target.value;
-                            setToolName(nextTool);
-                            if (nextTool === "HUBSPOT_CREATE_TICKET") {
-                              setArgumentValues({
-                                subject: "",
-                                description: "",
-                                stage: "pending",
-                              });
-                            } else if (nextTool === "HUBSPOT_UPDATE_TICKET") {
-                              setArgumentValues({
-                                hubspot_ticket_id: "",
-                                subject: "",
-                                description: "",
-                                stage: "",
-                              });
-                            } else if (nextTool === "HUBSPOT_CREATE_NOTE") {
-                              setArgumentValues({
-                                hubspot_ticket_id: "",
-                                note_body: "",
-                              });
-                            } else {
-                              setArgumentValues({});
-                            }
-                          }}
+                          onChange={handleToolChange}
                           disabled={
                             !connectionId ||
                             loadingActions ||
@@ -1081,66 +959,174 @@ export default function AutomationsPage() {
                           ))}
                         </select>
                       </label>
-                      {toolName &&
-                        (() => {
-                          const selectedAction = availableActions.find(
-                            (action) => action.name === toolName,
-                          );
-                          const requiredFields = getRequiredActionFields(
-                            selectedAction?.input_schema ?? null,
-                          );
-                          return (
-                            <section className="md:col-span-2 space-y-3 rounded-lg border bg-muted/20 p-3">
-                              <div>
-                                <p className="text-sm font-semibold">
-                                  {selectedAction?.label ||
-                                    humanizeFieldName(toolName)}
-                                </p>
-                                <p className="mt-1 text-sm text-muted-foreground">
-                                  {getActionDescription(selectedAction)}
-                                </p>
-                              </div>
-                              {isHubSpotAction ? (
-                                <div className="space-y-4">
-                                  {toolName === "HUBSPOT_CREATE_TICKET" ? (
+                      {toolName && (
+                        <section className="md:col-span-2 space-y-3 rounded-lg border bg-muted/20 p-3">
+                          <div>
+                            <p className="text-sm font-semibold">
+                              {selectedAction?.label ||
+                                humanizeFieldName(toolName)}
+                            </p>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                              {getActionDescription(selectedAction)}
+                            </p>
+                          </div>
+                          {isHubSpotAction ? (
+                            <div className="space-y-4">
+                              {toolName === "HUBSPOT_CREATE_TICKET" ? (
+                                <>
+                                  <div className="grid gap-3 md:grid-cols-2">
+                                    <label className="space-y-1.5 text-sm font-medium">
+                                      Ticket subject
+                                      <input
+                                        id="automation-hubspot-subject"
+                                        value={String(
+                                          argumentValues.subject ?? "",
+                                        )}
+                                        onChange={handleArgumentValueChange(
+                                          "subject",
+                                        )}
+                                        className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
+                                        placeholder="Leave blank to use the incoming ticket subject"
+                                      />
+                                      <span className="block text-xs font-normal text-muted-foreground">
+                                        If left blank, the incoming support
+                                        ticket subject is used.
+                                      </span>
+                                    </label>
+                                    <label className="space-y-1.5 text-sm font-medium">
+                                      Ticket stage
+                                      <select
+                                        id="automation-hubspot-stage"
+                                        value={String(
+                                          argumentValues.stage || "pending",
+                                        )}
+                                        onChange={handleArgumentValueChange(
+                                          "stage",
+                                        )}
+                                        className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
+                                      >
+                                        <option value="new">New</option>
+                                        <option value="in progress">
+                                          In progress
+                                        </option>
+                                        <option value="pending">Pending</option>
+                                        <option value="resolved">
+                                          Resolved
+                                        </option>
+                                        <option value="closed">Closed</option>
+                                      </select>
+                                    </label>
+                                  </div>
+                                  <label className="block space-y-1.5 text-sm font-medium">
+                                    Ticket description
+                                    <textarea
+                                      id="automation-hubspot-description"
+                                      rows={4}
+                                      value={String(
+                                        argumentValues.description ?? "",
+                                      )}
+                                      onChange={handleArgumentValueChange(
+                                        "description",
+                                      )}
+                                      className="w-full rounded-md border bg-background px-3 py-2 text-sm font-normal"
+                                      placeholder="Leave blank to use the incoming ticket description"
+                                    />
+                                    <span className="block text-xs font-normal text-muted-foreground">
+                                      If left blank, the incoming support ticket
+                                      description is used.
+                                    </span>
+                                  </label>
+                                  <label className="block space-y-1.5 text-sm font-medium">
+                                    Pipeline
+                                    <select
+                                      aria-label="HubSpot pipeline"
+                                      disabled
+                                      value="0"
+                                      className="h-10 w-full rounded-md border bg-muted px-3 text-sm font-normal text-muted-foreground"
+                                    >
+                                      <option value="0">
+                                        Customer Support
+                                      </option>
+                                    </select>
+                                    <span className="block text-xs font-normal text-muted-foreground">
+                                      This workspace currently has the Customer
+                                      Support pipeline configured.
+                                    </span>
+                                  </label>
+                                </>
+                              ) : (
+                                <>
+                                  <label className="block space-y-1.5 text-sm font-medium">
+                                    HubSpot ticket
+                                    <select
+                                      id="automation-hubspot-ticket"
+                                      required
+                                      value={String(
+                                        argumentValues.hubspot_ticket_id ?? "",
+                                      )}
+                                      onChange={handleArgumentValueChange(
+                                        "hubspot_ticket_id",
+                                      )}
+                                      disabled={
+                                        hubspotTicketsLoading ||
+                                        hubspotTickets.length === 0
+                                      }
+                                      className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
+                                    >
+                                      <option value="">
+                                        {hubspotTicketsLoading
+                                          ? "Loading HubSpot tickets…"
+                                          : hubspotTickets.length
+                                            ? "Select a HubSpot ticket"
+                                            : "No HubSpot tickets found"}
+                                      </option>
+                                      {hubspotTickets.map((ticket) => (
+                                        <option
+                                          key={ticket.id}
+                                          value={ticket.id}
+                                        >
+                                          {ticket.subject} · {ticket.id}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <span className="block text-xs font-normal text-muted-foreground">
+                                      Tickets are loaded directly from your
+                                      connected HubSpot account. This does not
+                                      import or modify them.
+                                    </span>
+                                  </label>
+                                  {toolName === "HUBSPOT_UPDATE_TICKET" ? (
                                     <>
                                       <div className="grid gap-3 md:grid-cols-2">
                                         <label className="space-y-1.5 text-sm font-medium">
-                                          Ticket subject
+                                          New subject
                                           <input
-                                            id="automation-hubspot-subject"
+                                            id="automation-hubspot-update-subject"
                                             value={String(
                                               argumentValues.subject ?? "",
                                             )}
-                                            onChange={(event) =>
-                                              setArgumentValues((current) => ({
-                                                ...current,
-                                                subject: event.target.value,
-                                              }))
-                                            }
+                                            onChange={handleArgumentValueChange(
+                                              "subject",
+                                            )}
                                             className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
-                                            placeholder="Leave blank to use the incoming ticket subject"
+                                            placeholder="Leave blank to keep unchanged"
                                           />
-                                          <span className="block text-xs font-normal text-muted-foreground">
-                                            If left blank, the incoming support
-                                            ticket subject is used.
-                                          </span>
                                         </label>
                                         <label className="space-y-1.5 text-sm font-medium">
-                                          Ticket stage
+                                          New stage
                                           <select
-                                            id="automation-hubspot-stage"
+                                            id="automation-hubspot-update-stage"
                                             value={String(
-                                              argumentValues.stage || "pending",
+                                              argumentValues.stage ?? "",
                                             )}
-                                            onChange={(event) =>
-                                              setArgumentValues((current) => ({
-                                                ...current,
-                                                stage: event.target.value,
-                                              }))
-                                            }
+                                            onChange={handleArgumentValueChange(
+                                              "stage",
+                                            )}
                                             className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
                                           >
+                                            <option value="">
+                                              Keep current stage
+                                            </option>
                                             <option value="new">New</option>
                                             <option value="in progress">
                                               In progress
@@ -1158,421 +1144,188 @@ export default function AutomationsPage() {
                                         </label>
                                       </div>
                                       <label className="block space-y-1.5 text-sm font-medium">
-                                        Ticket description
+                                        New description
                                         <textarea
-                                          id="automation-hubspot-description"
+                                          id="automation-hubspot-update-description"
                                           rows={4}
                                           value={String(
                                             argumentValues.description ?? "",
                                           )}
-                                          onChange={(event) =>
-                                            setArgumentValues((current) => ({
-                                              ...current,
-                                              description: event.target.value,
-                                            }))
-                                          }
+                                          onChange={handleArgumentValueChange(
+                                            "description",
+                                          )}
                                           className="w-full rounded-md border bg-background px-3 py-2 text-sm font-normal"
-                                          placeholder="Leave blank to use the incoming ticket description"
+                                          placeholder="Leave blank to keep unchanged"
                                         />
-                                        <span className="block text-xs font-normal text-muted-foreground">
-                                          If left blank, the incoming support
-                                          ticket description is used.
-                                        </span>
-                                      </label>
-                                      <label className="block space-y-1.5 text-sm font-medium">
-                                        Pipeline
-                                        <select
-                                          aria-label="HubSpot pipeline"
-                                          disabled
-                                          value="0"
-                                          className="h-10 w-full rounded-md border bg-muted px-3 text-sm font-normal text-muted-foreground"
-                                        >
-                                          <option value="0">
-                                            Customer Support
-                                          </option>
-                                        </select>
-                                        <span className="block text-xs font-normal text-muted-foreground">
-                                          This workspace currently has the
-                                          Customer Support pipeline configured.
-                                        </span>
                                       </label>
                                     </>
                                   ) : (
-                                    <>
-                                      <label className="block space-y-1.5 text-sm font-medium">
-                                        HubSpot ticket
-                                        <select
-                                          id="automation-hubspot-ticket"
-                                          required
-                                          value={String(
-                                            argumentValues.hubspot_ticket_id ??
-                                              "",
-                                          )}
-                                          onChange={(event) =>
-                                            setArgumentValues((current) => ({
-                                              ...current,
-                                              hubspot_ticket_id:
-                                                event.target.value,
-                                            }))
-                                          }
-                                          disabled={
-                                            hubspotTicketsLoading ||
-                                            hubspotTickets.length === 0
-                                          }
-                                          className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
-                                        >
-                                          <option value="">
-                                            {hubspotTicketsLoading
-                                              ? "Loading HubSpot tickets…"
-                                              : hubspotTickets.length
-                                                ? "Select a HubSpot ticket"
-                                                : "No HubSpot tickets found"}
-                                          </option>
-                                          {hubspotTickets.map((ticket) => (
-                                            <option
-                                              key={ticket.id}
-                                              value={ticket.id}
-                                            >
-                                              {ticket.subject} · {ticket.id}
-                                            </option>
-                                          ))}
-                                        </select>
-                                        <span className="block text-xs font-normal text-muted-foreground">
-                                          Tickets are loaded directly from your
-                                          connected HubSpot account. This does
-                                          not import or modify them.
-                                        </span>
-                                      </label>
-                                      {toolName === "HUBSPOT_UPDATE_TICKET" ? (
-                                        <>
-                                          <div className="grid gap-3 md:grid-cols-2">
-                                            <label className="space-y-1.5 text-sm font-medium">
-                                              New subject
-                                              <input
-                                                id="automation-hubspot-update-subject"
-                                                value={String(
-                                                  argumentValues.subject ?? "",
-                                                )}
-                                                onChange={(event) =>
-                                                  setArgumentValues(
-                                                    (current) => ({
-                                                      ...current,
-                                                      subject:
-                                                        event.target.value,
-                                                    }),
-                                                  )
-                                                }
-                                                className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
-                                                placeholder="Leave blank to keep unchanged"
-                                              />
-                                            </label>
-                                            <label className="space-y-1.5 text-sm font-medium">
-                                              New stage
-                                              <select
-                                                id="automation-hubspot-update-stage"
-                                                value={String(
-                                                  argumentValues.stage ?? "",
-                                                )}
-                                                onChange={(event) =>
-                                                  setArgumentValues(
-                                                    (current) => ({
-                                                      ...current,
-                                                      stage: event.target.value,
-                                                    }),
-                                                  )
-                                                }
-                                                className="h-10 w-full rounded-md border bg-background px-3 text-sm font-normal"
-                                              >
-                                                <option value="">
-                                                  Keep current stage
-                                                </option>
-                                                <option value="new">New</option>
-                                                <option value="in progress">
-                                                  In progress
-                                                </option>
-                                                <option value="pending">
-                                                  Pending
-                                                </option>
-                                                <option value="resolved">
-                                                  Resolved
-                                                </option>
-                                                <option value="closed">
-                                                  Closed
-                                                </option>
-                                              </select>
-                                            </label>
-                                          </div>
-                                          <label className="block space-y-1.5 text-sm font-medium">
-                                            New description
-                                            <textarea
-                                              id="automation-hubspot-update-description"
-                                              rows={4}
-                                              value={String(
-                                                argumentValues.description ??
-                                                  "",
-                                              )}
-                                              onChange={(event) =>
-                                                setArgumentValues(
-                                                  (current) => ({
-                                                    ...current,
-                                                    description:
-                                                      event.target.value,
-                                                  }),
-                                                )
-                                              }
-                                              className="w-full rounded-md border bg-background px-3 py-2 text-sm font-normal"
-                                              placeholder="Leave blank to keep unchanged"
-                                            />
-                                          </label>
-                                        </>
-                                      ) : (
-                                        <label className="block space-y-1.5 text-sm font-medium">
-                                          Internal note
-                                          <textarea
-                                            id="automation-hubspot-note-body"
-                                            required
-                                            rows={5}
-                                            value={String(
-                                              argumentValues.note_body ?? "",
-                                            )}
-                                            onChange={(event) =>
-                                              setArgumentValues((current) => ({
-                                                ...current,
-                                                note_body: event.target.value,
-                                              }))
-                                            }
-                                            className="w-full rounded-md border bg-background px-3 py-2 text-sm font-normal"
-                                            placeholder="Write the internal note to add to the selected HubSpot ticket"
-                                          />
-                                          <span className="block text-xs font-normal text-muted-foreground">
-                                            This creates an internal CRM note,
-                                            not a customer-facing reply. The
-                                            timestamp and ticket association are
-                                            generated automatically.
-                                          </span>
-                                        </label>
-                                      )}
-                                    </>
+                                    <label className="block space-y-1.5 text-sm font-medium">
+                                      Internal note
+                                      <textarea
+                                        id="automation-hubspot-note-body"
+                                        required
+                                        rows={5}
+                                        value={String(
+                                          argumentValues.note_body ?? "",
+                                        )}
+                                        onChange={handleArgumentValueChange(
+                                          "note_body",
+                                        )}
+                                        className="w-full rounded-md border bg-background px-3 py-2 text-sm font-normal"
+                                        placeholder="Write the internal note to add to the selected HubSpot ticket"
+                                      />
+                                      <span className="block text-xs font-normal text-muted-foreground">
+                                        This creates an internal CRM note, not a
+                                        customer-facing reply. The timestamp and
+                                        ticket association are generated
+                                        automatically.
+                                      </span>
+                                    </label>
                                   )}
-                                </div>
-                              ) : requiredFields.length === 0 ? (
-                                <p className="text-sm text-muted-foreground">
-                                  This action does not require any additional
-                                  input.
-                                </p>
-                              ) : (
-                                <div className="grid gap-3 md:grid-cols-2">
-                                  {requiredFields.map((field) => {
-                                    const fieldType = field.schema.type;
-                                    const value = getNestedValue(
-                                      argumentValues,
-                                      field.name,
-                                    );
-                                    const commonClass =
-                                      "h-10 w-full rounded-md border bg-background px-3 text-sm font-normal";
-                                    return (
-                                      <label
-                                        key={field.name}
-                                        className="space-y-1.5 text-sm font-medium"
+                                </>
+                              )}
+                            </div>
+                          ) : requiredActionFields.length === 0 ? (
+                            <p className="text-sm text-muted-foreground">
+                              This action does not require any additional input.
+                            </p>
+                          ) : (
+                            <div className="grid gap-3 md:grid-cols-2">
+                              {requiredActionFields.map((field) => {
+                                const fieldType = field.schema.type;
+                                const value = getNestedValue(
+                                  argumentValues,
+                                  field.name,
+                                );
+                                const commonClass =
+                                  "h-10 w-full rounded-md border bg-background px-3 text-sm font-normal";
+                                return (
+                                  <label
+                                    key={field.name}
+                                    className="space-y-1.5 text-sm font-medium"
+                                  >
+                                    {field.label}
+                                    {Array.isArray(field.schema.enum) ? (
+                                      <select
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={handleNestedStringChange(
+                                          field.name,
+                                        )}
+                                        className={commonClass}
                                       >
-                                        {field.label}
-                                        {Array.isArray(field.schema.enum) ? (
-                                          <select
-                                            id={`automation-action-${field.name}`}
-                                            required
-                                            value={
-                                              value === undefined
-                                                ? ""
-                                                : String(value)
-                                            }
-                                            onChange={(event) =>
-                                              setArgumentValues((current) =>
-                                                setNestedValue(
-                                                  current,
-                                                  field.name,
-                                                  event.target.value,
-                                                ),
-                                              )
-                                            }
-                                            className={commonClass}
+                                        <option value="">
+                                          Choose {field.label.toLowerCase()}
+                                        </option>
+                                        {field.schema.enum.map((option) => (
+                                          <option
+                                            key={String(option)}
+                                            value={String(option)}
                                           >
-                                            <option value="">
-                                              Choose {field.label.toLowerCase()}
-                                            </option>
-                                            {field.schema.enum.map((option) => (
-                                              <option
-                                                key={String(option)}
-                                                value={String(option)}
-                                              >
-                                                {String(option)}
-                                              </option>
-                                            ))}
-                                          </select>
-                                        ) : fieldType === "boolean" ? (
-                                          <select
-                                            id={`automation-action-${field.name}`}
-                                            required
-                                            value={
-                                              value === undefined
-                                                ? ""
-                                                : String(value)
-                                            }
-                                            onChange={(event) =>
-                                              setArgumentValues((current) =>
-                                                setNestedValue(
-                                                  current,
-                                                  field.name,
-                                                  event.target.value === "true",
-                                                ),
-                                              )
-                                            }
-                                            className={commonClass}
-                                          >
-                                            <option value="">
-                                              Choose an option
-                                            </option>
-                                            <option value="true">Yes</option>
-                                            <option value="false">No</option>
-                                          </select>
-                                        ) : fieldType === "object" ||
-                                          (fieldType === "array" &&
-                                            field.schema.items?.type ===
-                                              "object") ? (
-                                          <textarea
-                                            id={`automation-action-${field.name}`}
-                                            required
-                                            rows={3}
-                                            value={
-                                              typeof value === "string"
-                                                ? value
-                                                : value === undefined
-                                                  ? ""
-                                                  : JSON.stringify(
-                                                      value,
-                                                      null,
-                                                      2,
-                                                    )
-                                            }
-                                            onChange={(event) => {
-                                              const raw = event.target.value;
-                                              try {
-                                                const parsed = JSON.parse(raw);
-                                                setArgumentValues((current) =>
-                                                  setNestedValue(
-                                                    current,
-                                                    field.name,
-                                                    parsed,
-                                                  ),
-                                                );
-                                              } catch {
-                                                setArgumentValues((current) =>
-                                                  setNestedValue(
-                                                    current,
-                                                    field.name,
-                                                    raw,
-                                                  ),
-                                                );
-                                              }
-                                            }}
-                                            className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs font-normal"
-                                            placeholder="Enter a JSON object"
-                                          />
-                                        ) : (
-                                          <input
-                                            id={`automation-action-${field.name}`}
-                                            required
-                                            type={
-                                              fieldType === "integer" ||
-                                              fieldType === "number"
-                                                ? "number"
-                                                : field.schema.format ===
-                                                    "email"
-                                                  ? "email"
-                                                  : "text"
-                                            }
-                                            value={
-                                              value === undefined
-                                                ? ""
-                                                : String(value)
-                                            }
-                                            onChange={(event) => {
-                                              const raw = event.target.value;
-                                              const nextValue =
-                                                fieldType === "integer"
-                                                  ? raw === ""
-                                                    ? ""
-                                                    : Number.parseInt(raw, 10)
-                                                  : fieldType === "number"
-                                                    ? raw === ""
-                                                      ? ""
-                                                      : Number(raw)
-                                                    : fieldType === "array" &&
-                                                        field.schema.items
-                                                          ?.type !== "object"
-                                                      ? raw
-                                                          .split(",")
-                                                          .map((item) =>
-                                                            item.trim(),
-                                                          )
-                                                          .filter(Boolean)
-                                                          .map((item) =>
-                                                            field.schema.items
-                                                              ?.type ===
-                                                            "integer"
-                                                              ? Number.parseInt(
-                                                                  item,
-                                                                  10,
-                                                                )
-                                                              : field.schema
-                                                                    .items
-                                                                    ?.type ===
-                                                                  "number"
-                                                                ? Number(item)
-                                                                : item,
-                                                          )
-                                                      : raw;
-                                              setArgumentValues((current) =>
-                                                setNestedValue(
-                                                  current,
-                                                  field.name,
-                                                  nextValue,
-                                                ),
-                                              );
-                                            }}
-                                            className={commonClass}
-                                            placeholder={
-                                              fieldType === "array"
-                                                ? "Enter values separated by commas"
-                                                : field.schema.description ||
-                                                  `Enter ${field.label.toLowerCase()}`
-                                            }
-                                          />
+                                            {String(option)}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : fieldType === "boolean" ? (
+                                      <select
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={handleNestedBooleanChange(
+                                          field.name,
                                         )}
-                                        {field.description && (
-                                          <span className="block text-xs font-normal text-muted-foreground">
-                                            {field.description}
-                                          </span>
+                                        className={commonClass}
+                                      >
+                                        <option value="">
+                                          Choose an option
+                                        </option>
+                                        <option value="true">Yes</option>
+                                        <option value="false">No</option>
+                                      </select>
+                                    ) : fieldType === "object" ||
+                                      (fieldType === "array" &&
+                                        field.schema.items?.type ===
+                                          "object") ? (
+                                      <textarea
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        rows={3}
+                                        value={
+                                          typeof value === "string"
+                                            ? value
+                                            : value === undefined
+                                              ? ""
+                                              : JSON.stringify(value, null, 2)
+                                        }
+                                        onChange={handleJsonFieldChange(
+                                          field.name,
                                         )}
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                              {isHubSpotAction ? (
-                                <p className="text-xs text-muted-foreground">
-                                  HubSpot-specific fields are prepared securely
-                                  by the backend. No technical placeholders or
-                                  raw JSON are required.
-                                </p>
-                              ) : (
-                                <p className="text-xs text-muted-foreground">
-                                  Only required fields are shown. Ticket
-                                  placeholders are supported for text inputs.
-                                </p>
-                              )}
-                            </section>
-                          );
-                        })()}
+                                        className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs font-normal"
+                                        placeholder="Enter a JSON object"
+                                      />
+                                    ) : (
+                                      <input
+                                        id={`automation-action-${field.name}`}
+                                        required
+                                        type={
+                                          fieldType === "integer" ||
+                                          fieldType === "number"
+                                            ? "number"
+                                            : field.schema.format === "email"
+                                              ? "email"
+                                              : "text"
+                                        }
+                                        value={
+                                          value === undefined
+                                            ? ""
+                                            : String(value)
+                                        }
+                                        onChange={handleScalarFieldChange(
+                                          field,
+                                        )}
+                                        className={commonClass}
+                                        placeholder={
+                                          fieldType === "array"
+                                            ? "Enter values separated by commas"
+                                            : field.schema.description ||
+                                              `Enter ${field.label.toLowerCase()}`
+                                        }
+                                      />
+                                    )}
+                                    {field.description && (
+                                      <span className="block text-xs font-normal text-muted-foreground">
+                                        {field.description}
+                                      </span>
+                                    )}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {isHubSpotAction ? (
+                            <p className="text-xs text-muted-foreground">
+                              HubSpot-specific fields are prepared securely by
+                              the backend. No technical placeholders or raw JSON
+                              are required.
+                            </p>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Only required fields are shown. Ticket
+                              placeholders are supported for text inputs.
+                            </p>
+                          )}
+                        </section>
+                      )}
                       <div className="md:col-span-2 space-y-3 rounded-lg border p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
@@ -1587,12 +1340,7 @@ export default function AutomationsPage() {
                             <select
                               aria-label="Condition logic"
                               value={conditions.logic}
-                              onChange={(event) =>
-                                setConditions((current) => ({
-                                  ...current,
-                                  logic: event.target.value as "all" | "any",
-                                }))
-                              }
+                              onChange={handleConditionsLogicChange}
                               className="h-9 rounded-md border bg-background px-2 text-sm"
                             >
                               <option value="all">Match all</option>
@@ -1616,12 +1364,7 @@ export default function AutomationsPage() {
                             <select
                               aria-label="Condition field"
                               value={condition.field}
-                              onChange={(event) =>
-                                updateCondition(index, {
-                                  field: event.target
-                                    .value as AutomationConditionRule["field"],
-                                })
-                              }
+                              onChange={handleConditionFieldChange(index)}
                               className="h-9 rounded-md border bg-background px-2 text-sm"
                             >
                               <option value="category">Category</option>
@@ -1632,12 +1375,7 @@ export default function AutomationsPage() {
                             <select
                               aria-label="Condition operator"
                               value={condition.operator}
-                              onChange={(event) =>
-                                updateCondition(index, {
-                                  operator: event.target
-                                    .value as AutomationConditionRule["operator"],
-                                })
-                              }
+                              onChange={handleConditionOperatorChange(index)}
                               className="h-9 rounded-md border bg-background px-2 text-sm"
                             >
                               <option value="equals">Equals</option>
@@ -1654,11 +1392,7 @@ export default function AutomationsPage() {
                               <input
                                 aria-label="Condition value"
                                 value={condition.value ?? ""}
-                                onChange={(event) =>
-                                  updateCondition(index, {
-                                    value: event.target.value,
-                                  })
-                                }
+                                onChange={handleConditionValueChange(index)}
                                 placeholder="Value (e.g. urgent)"
                                 className="h-9 rounded-md border bg-background px-3 text-sm"
                               />
@@ -1671,14 +1405,7 @@ export default function AutomationsPage() {
                               type="button"
                               size="sm"
                               variant="ghost"
-                              onClick={() =>
-                                setConditions((current) => ({
-                                  ...current,
-                                  rules: current.rules.filter(
-                                    (_, i) => i !== index,
-                                  ),
-                                }))
-                              }
+                              onClick={handleRemoveCondition(index)}
                             >
                               Remove
                             </Button>
@@ -1689,19 +1416,7 @@ export default function AutomationsPage() {
                         <label className="space-y-1.5 text-sm font-medium md:col-span-2">
                           Destination channel
                           <select
-                            onChange={(event) => {
-                              if (event.target.value) {
-                                const channel = channels.find(
-                                  (item) => item.id === event.target.value,
-                                );
-                                if (channel) {
-                                  setArgumentValues((current) => ({
-                                    ...current,
-                                    channel: channel.id,
-                                  }));
-                                }
-                              }
-                            }}
+                            onChange={handleChannelChange}
                             className="h-10 w-full rounded-md border bg-background px-3 font-normal"
                           >
                             <option value="">
@@ -1732,7 +1447,7 @@ export default function AutomationsPage() {
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={() => setShowRuleForm(false)}
+                          onClick={handleCloseRuleForm}
                         >
                           Cancel
                         </Button>
@@ -1763,7 +1478,7 @@ export default function AutomationsPage() {
               <div className="mb-3">
                 <ErrorState
                   message={activityError}
-                  onRetry={() => void loadManagementData()}
+                  onRetry={handleRefreshManagement}
                 />
               </div>
             )}
@@ -1781,7 +1496,7 @@ export default function AutomationsPage() {
                 title="No automation rules yet"
                 description="Create your first rule to connect ticket events to actions in your connected tools."
                 action={
-                  <Button size="sm" onClick={() => setShowRuleForm(true)}>
+                  <Button size="sm" onClick={handleOpenRuleForm}>
                     <Plus className="mr-2 h-4 w-4" />
                     Create your first rule
                   </Button>
@@ -1791,25 +1506,9 @@ export default function AutomationsPage() {
               <AutomationRulesList
                 rules={rules}
                 busyRuleId={ruleBusyId}
-                onToggle={(rule, enabled) => void updateRule(rule, enabled)}
-                onDelete={(rule) => void deleteRule(rule)}
-                onUpdate={async (rule, payload) => {
-                  setRuleBusyId(rule.id);
-                  setRuleError(null);
-                  try {
-                    await automationRulesApi.update(rule.id, payload);
-                    await loadManagementData();
-                  } catch (error) {
-                    const message =
-                      error instanceof Error
-                        ? error.message
-                        : "Unable to update automation rule.";
-                    setRuleError(message);
-                    throw new Error(message);
-                  } finally {
-                    setRuleBusyId(null);
-                  }
-                }}
+                onToggle={handleToggleRule}
+                onDelete={handleDeleteRule}
+                onUpdate={handleRuleUpdate}
               />
             )}
           </Panel>
@@ -1921,9 +1620,7 @@ export default function AutomationsPage() {
                                   <Button
                                     size="sm"
                                     disabled={decisionBusyId === execution.id}
-                                    onClick={() =>
-                                      void decideExecution(execution, "approve")
-                                    }
+                                    onClick={handleApproveExecution(execution)}
                                   >
                                     <CheckCircle2 className="mr-1 h-3.5 w-3.5" />{" "}
                                     Approve
@@ -1932,9 +1629,7 @@ export default function AutomationsPage() {
                                     size="sm"
                                     variant="outline"
                                     disabled={decisionBusyId === execution.id}
-                                    onClick={() =>
-                                      void decideExecution(execution, "deny")
-                                    }
+                                    onClick={handleDenyExecution(execution)}
                                   >
                                     <XCircle className="mr-1 h-3.5 w-3.5" />{" "}
                                     Deny
@@ -1951,7 +1646,7 @@ export default function AutomationsPage() {
                                   size="sm"
                                   variant="outline"
                                   disabled={retryBusyId === execution.id}
-                                  onClick={() => void retryExecution(execution)}
+                                  onClick={handleRetryExecution(execution)}
                                 >
                                   <RefreshCw
                                     className={cn(
@@ -2050,7 +1745,7 @@ export default function AutomationsPage() {
                 Loading workflow runs…
               </p>
             ) : runsError ? (
-              <ErrorState message={runsError} onRetry={() => void loadRuns()} />
+              <ErrorState message={runsError} onRetry={handleRefreshRuns} />
             ) : runs.length === 0 ? (
               <EmptyState
                 title="No workflow runs yet"
@@ -2080,7 +1775,7 @@ export default function AutomationsPage() {
                         type="button"
                         className="flex w-full items-center gap-3 p-4 text-left hover:bg-muted/30"
                         aria-expanded={expanded}
-                        onClick={() => setExpandedRun(expanded ? null : run.id)}
+                        onClick={handleToggleRun(run.id, expanded)}
                       >
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium">
@@ -2185,7 +1880,7 @@ export default function AutomationsPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void loadRuns()}
+                onClick={handleRefreshRuns}
                 disabled={runsLoading}
               >
                 <RefreshCw className="mr-2 h-4 w-4" />

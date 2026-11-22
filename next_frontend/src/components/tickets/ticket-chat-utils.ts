@@ -162,7 +162,10 @@ export function actionFieldLabel(key: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function friendlyActionLabel(actionName: string, result = false): string {
+export function friendlyActionLabel(
+  actionName: string,
+  result = false,
+): string {
   const labels: Record<string, { submitted: string; result: string }> = {
     GMAIL_FETCH_EMAILS: { submitted: "Fetch emails", result: "Fetched emails" },
     GMAIL_SEND_EMAIL: { submitted: "Send email", result: "Email sent" },
@@ -210,7 +213,9 @@ export function friendlyActionLabel(actionName: string, result = false): string 
       );
 }
 
-export function actionProviderLabel(actionName: string): "Gmail" | "Slack" | "HubSpot" | "Tool" {
+export function actionProviderLabel(
+  actionName: string,
+): "Gmail" | "Slack" | "HubSpot" | "Tool" {
   const normalized = actionName.toUpperCase();
   if (normalized.startsWith("GMAIL_")) return "Gmail";
   if (normalized.startsWith("SLACK_")) return "Slack";
@@ -218,16 +223,18 @@ export function actionProviderLabel(actionName: string): "Gmail" | "Slack" | "Hu
   return "Tool";
 }
 
-export function actionResultStatus(actionName: string): "sent" | "posted" | "created" | "updated" | "added" | "read" {
+export function actionResultStatus(
+  actionName: string,
+): "sent" | "posted" | "created" | "updated" | "added" | "read" {
   const action = actionName.toUpperCase();
-  if (action.includes("SEND_EMAIL") || action.includes("SEND_DRAFT")) return "sent";
+  if (action.includes("SEND_EMAIL") || action.includes("SEND_DRAFT"))
+    return "sent";
   if (action.includes("POST_MESSAGE")) return "posted";
   if (action.includes("UPDATE")) return "updated";
   if (action.includes("CREATE_NOTE")) return "added";
   if (action.includes("CREATE")) return "created";
   return "read";
 }
-
 
 /**
  * Associates pending approvals with the assistant message for the user turn

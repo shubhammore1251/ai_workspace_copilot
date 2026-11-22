@@ -34,13 +34,22 @@ function SiteIcon({ source }: { source: Citation }) {
   );
 }
 
-export function SourceList({ sources, emptyText }: { sources: Citation[]; emptyText?: string }) {
+export function SourceList({
+  sources,
+  emptyText,
+}: {
+  sources: Citation[];
+  emptyText?: string;
+}) {
   if (!sources.length)
     return (
       <EmptyState
         icon={<SearchX className="h-5 w-5" />}
         title="No relevant evidence retrieved"
-        description={emptyText ?? "No indexed documents matched this request. Any draft should be treated as unsupported and reviewed carefully."}
+        description={
+          emptyText ??
+          "No indexed documents matched this request. Any draft should be treated as unsupported and reviewed carefully."
+        }
       />
     );
   return (
@@ -48,21 +57,47 @@ export function SourceList({ sources, emptyText }: { sources: Citation[]; emptyT
       {sources.map((source, index) => {
         const url = citationUrl(source);
         return (
-          <li key={`${source.document}-${index}`} className="overflow-hidden rounded-xl border bg-surface/50 p-3">
+          <li
+            key={`${source.document}-${index}`}
+            className="overflow-hidden rounded-xl border bg-surface/50 p-3"
+          >
             <div className="flex min-w-0 items-center gap-2">
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded bg-info-soft text-[10px] font-semibold text-primary">{index + 1}</span>
+              <span className="grid h-5 w-5 shrink-0 place-items-center rounded bg-info-soft text-[10px] font-semibold text-primary">
+                {index + 1}
+              </span>
               <SiteIcon source={source} />
-              <p className="min-w-0 flex-1 truncate text-sm font-medium" title={source.document}>{source.document}</p>
+              <p
+                className="min-w-0 flex-1 truncate text-sm font-medium"
+                title={source.document}
+              >
+                {source.document}
+              </p>
             </div>
-            {source.excerpt && <p className="mt-2 break-words border-l-2 border-primary/40 pl-3 text-sm text-muted-foreground">“{source.excerpt}”</p>}
+            {source.excerpt && (
+              <p className="mt-2 break-words border-l-2 border-primary/40 pl-3 text-sm text-muted-foreground">
+                “{source.excerpt}”
+              </p>
+            )}
             {url ? (
-              <a href={url} target="_blank" rel="noopener noreferrer" className="mt-2 flex items-start gap-1 break-all text-[11px] text-primary hover:underline">
-                <span className="min-w-0">{url}</span><ExternalLink className="mt-0.5 h-3 w-3 shrink-0" />
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 flex items-start gap-1 break-all text-[11px] text-primary hover:underline"
+              >
+                <span className="min-w-0">{url}</span>
+                <ExternalLink className="mt-0.5 h-3 w-3 shrink-0" />
               </a>
             ) : (
-              <p className="mt-2 break-all text-[11px] text-muted-foreground">{source.reference}</p>
+              <p className="mt-2 break-all text-[11px] text-muted-foreground">
+                {source.reference}
+              </p>
             )}
-            {source.score !== undefined && <p className="mt-1 text-[10px] text-muted-foreground">Relevance {source.score.toFixed(2)}</p>}
+            {source.score !== undefined && (
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                Relevance {source.score.toFixed(2)}
+              </p>
+            )}
           </li>
         );
       })}
@@ -70,7 +105,15 @@ export function SourceList({ sources, emptyText }: { sources: Citation[]; emptyT
   );
 }
 
-export function CitationChips({ sources, onSelect }: { sources: Citation[]; onSelect?: (i: number) => void }) {
+export function CitationChips({
+  sources,
+  onSelect,
+}: {
+  sources: Citation[];
+  onSelect?: (i: number) => void;
+}) {
+  const handleSelectCitation = (index: number) => () => onSelect?.(index);
+  const handleViewAllCitations = () => onSelect?.(-1);
   if (!sources.length) return null;
   return (
     <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-1">
@@ -78,7 +121,7 @@ export function CitationChips({ sources, onSelect }: { sources: Citation[]; onSe
         <button
           key={`${source.document}-${index}`}
           type="button"
-          onClick={() => onSelect?.(index)}
+          onClick={handleSelectCitation(index)}
           title={source.document}
           className="inline-flex max-w-[190px] shrink-0 items-center gap-2 rounded-full border bg-background px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-info-soft hover:text-foreground"
         >
@@ -88,7 +131,7 @@ export function CitationChips({ sources, onSelect }: { sources: Citation[]; onSe
       ))}
       <button
         type="button"
-        onClick={() => onSelect?.(-1)}
+        onClick={handleViewAllCitations}
         aria-label="View all citations"
         title="View all citations"
         className="grid h-7 w-7 shrink-0 place-items-center rounded-full border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
