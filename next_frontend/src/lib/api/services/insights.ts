@@ -31,7 +31,7 @@ export interface InsightsOverview {
     change_pct: number | null;
   }>;
   ai_insights: {
-    status: "pending" | "generating" | "available" | "failed";
+    status: "unavailable" | "pending" | "generating" | "available" | "failed";
     result: GeneratedInsights | null;
     generated_at: string | null;
     refresh_queued: boolean;
@@ -56,8 +56,11 @@ export interface GeneratedInsightItem {
   title: string;
   summary?: string;
   implication?: string;
+  key_points?: string[];
   description?: string;
   rationale?: string;
+  action_steps?: string[];
+  expected_outcome?: string;
   evidence: {
     ticket_ids: string[];
     tickets: InsightEvidenceTicket[];
@@ -65,6 +68,7 @@ export interface GeneratedInsightItem {
 }
 
 export interface GeneratedInsights {
+  schema_version?: string;
   status: "available" | "unavailable" | "failed";
   reason?: string;
   executive_summary: string | null;
