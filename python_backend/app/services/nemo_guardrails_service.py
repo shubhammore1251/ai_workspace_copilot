@@ -50,6 +50,21 @@ def _load_nemo_rails():
     return rails
 
 
+def _evaluate_nemo_input(message: str):
+    """Evaluate configured NeMo input rails and return their status."""
+    from nemoguardrails.rails.llm.options import RailStatus, RailType
+
+    async def run_check():
+        rails = _load_nemo_rails()
+        return await rails.check_async(
+            [{"role": "user", "content": message}],
+            rail_types=[RailType.INPUT],
+        )
+
+    checked = asyncio.run(run_check())
+    return checked.status, RailStatus
+
+
 def check_ticket_chat_input(
     message: str,
     *,
@@ -64,21 +79,12 @@ def check_ticket_chat_input(
     the standalone NeMo check.
     """
     try:
-        rails = _load_nemo_rails()
-        from nemoguardrails.rails.llm.options import RailStatus, RailType
-
-        async def run_check():
-            return await rails.check_async(
-                [{"role": "user", "content": message}],
-                rail_types=[RailType.INPUT],
-            )
-
-        checked = asyncio.run(run_check())
-        if checked.status == RailStatus.BLOCKED:
-            logger.info("NeMo blocked ticket-chat input: rail=%s", checked.rail)
+        status, rail_status = _evaluate_nemo_input(message)
+        if status == rail_status.BLOCKED:
+            logger.info("NeMo blocked ticket-chat input.")
             return False, _rejection_message()
-        if checked.status not in (RailStatus.PASSED, RailStatus.MODIFIED):
-            logger.error("NeMo returned an unexpected input-rail status: %s", checked.status)
+        if status not in (rail_status.PASSED, rail_status.MODIFIED):
+            logger.error("NeMo returned an unexpected input-rail status: %s", status)
             return False, _evaluation_failure_message()
     except Exception:
         # Do not silently fall back when NeMo is unavailable or misconfigured.
