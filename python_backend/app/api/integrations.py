@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.user import User
 from app.models.integration_credential import IntegrationCredential
@@ -21,7 +21,7 @@ from app.services.external_ticket_ingestion import persist_external_ticket
 
 router = APIRouter(prefix="/integrations", tags=["External Integrations"])
 DbSession = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_workspace_user)]
 
 
 @router.post(

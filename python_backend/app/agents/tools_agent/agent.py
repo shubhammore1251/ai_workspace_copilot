@@ -31,6 +31,7 @@ from app.services.gmail_result_normalizer import (
     _requested_gmail_count,
 )
 from app.models.connector_connection import ConnectorConnection
+from app.models.ticket_intelligence import TicketConversation
 from app.models.integration_catalog import IntegrationActionCatalog, IntegrationCatalog
 from app.tools.registry import (
     PROVIDERS,
@@ -921,6 +922,7 @@ def run_tools_actions_agent(
     selected_action_name: str | None = None,
     ticket_conversation_id: uuid.UUID | None = None,
     ticket_origin_message_id: uuid.UUID | None = None,
+    execution_id: uuid.UUID | None = None,
     structured_arguments: dict[str, Any] | None = None,
     revision_pending_action_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
@@ -1195,6 +1197,14 @@ def run_tools_actions_agent(
     )
 
     try:
+        usage_ticket_id = None
+        if ticket_conversation_id is not None:
+            usage_ticket_id = db.scalar(
+                select(TicketConversation.ticket_id).where(
+                    TicketConversation.id == ticket_conversation_id,
+                    TicketConversation.user_id == user_id,
+                )
+            )
         model = create_chat_model(
             model=settings.open_ai_model,
             context=UsageContext(
@@ -1204,7 +1214,16 @@ def run_tools_actions_agent(
                 agent_name="tools_agent",
                 operation="tool_selection",
                 user_id=user_id,
+                ticket_id=usage_ticket_id,
+                execution_id=execution_id,
                 conversation_id=ticket_conversation_id or conversation_id,
+                metadata={
+                    "prompt_components": {
+                        "system_instructions": max(1, round(len(SYSTEM_PROMPT) / 4)),
+                        "user_request": max(1, round(len(query) / 4)),
+                        "_estimated": True,
+                    }
+                },
             ),
             api_key=settings.openai_api_key,
             timeout=settings.openai_model_timeout,

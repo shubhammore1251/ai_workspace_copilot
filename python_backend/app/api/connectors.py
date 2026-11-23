@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.core.config import settings
 from app.db.session import get_db
 from app.models.connector_connection import ConnectorConnection
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/connectors", tags=["Connectors"])
 
 DbSession = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_workspace_user)]
 
 
 @router.post(

@@ -93,3 +93,14 @@ def require_csrf(
         )
 
     return session
+
+
+def get_current_workspace_user(
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    if user.role == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Workspace access is not available to administrator accounts",
+        )
+    return user

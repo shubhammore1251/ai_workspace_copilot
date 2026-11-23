@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func, or_, cast, String
 from sqlalchemy.orm import Session
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.user import User
 from app.models.support_ticket import SupportTicket
@@ -36,7 +36,7 @@ from app.workers.tasks import resolve_support_ticket, process_ticket_chat_execut
 router = APIRouter(prefix="/tickets", tags=["Support Tickets"])
 logger = logging.getLogger(__name__)
 DbSession = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_workspace_user)]
 
 TICKET_CHAT_SYSTEM_PROMPT = """
 You are the AI Workspace Copilot Ticket Assistant. You are scoped to the

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models import TicketConversation, TicketConversationMessage, User
 from app.schemas.pending_actions import (
@@ -25,7 +25,7 @@ from app.services.pending_action_service import (
 
 router = APIRouter(prefix="/pending-actions", tags=["Pending Actions"])
 DbSession = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_workspace_user)]
 
 
 @router.get("", response_model=list[PendingActionResponse])
@@ -104,7 +104,9 @@ def _action_outcome_message(action) -> str:
             return "Slack message posted successfully."
         return f"{action.tool_name} completed successfully."
     if action.status == "failed":
-        detail = str(action.error_detail or action.error_code or "Unknown execution error").strip()
+        detail = str(
+            action.error_detail or action.error_code or "Unknown execution error"
+        ).strip()
         detail = detail[:600]
         return f"{action.tool_name} failed. {detail}"
     if action.status == "denied":
@@ -144,7 +146,8 @@ def _assistant_result_message(
     action_id = str(action.id)
     existing = next(
         (
-            item for item in existing_messages
+            item
+            for item in existing_messages
             if isinstance(item.tool_selection, dict)
             and item.tool_selection.get("pending_action_id") == action_id
         ),

@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     email_otp_expiry_minutes: int = 10
     email_otp_max_attempts: int = 5
 
+    # Comma-separated bootstrap list. Matching accounts are promoted to admin at login.
+    admin_emails: str = ""
+    admin_bootstrap_secret: str = ""
+    admin_mfa_encryption_key: str = ""
+    admin_mfa_session_minutes: int = 30
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

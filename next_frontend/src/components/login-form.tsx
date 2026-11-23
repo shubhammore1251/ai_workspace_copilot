@@ -43,12 +43,12 @@ export function LoginForm() {
 
   const onSubmit = async (values: LoginFormValues) => {
     try {
-      await authApi.login({
+      const result = await authApi.login({
         email: values.email.trim().toLowerCase(),
         password: values.password,
       });
       toast.success("Signed in successfully.");
-      router.replace("/dashboard");
+      router.replace(result.user.role === "admin" ? "/admin" : "/dashboard");
       router.refresh();
     } catch (error) {
       const message =

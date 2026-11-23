@@ -4,18 +4,30 @@ import json
 import logging
 from typing import Any
 from app.agents.graphs.support_resolution.state import ResolutionState
-from app.agents.graphs.support_resolution.prompts.resolution import DRAFT_SYSTEM_PROMPT, REFINEMENT_SYSTEM_PROMPT
+from app.agents.graphs.support_resolution.prompts.resolution import (
+    DRAFT_SYSTEM_PROMPT,
+    REFINEMENT_SYSTEM_PROMPT,
+)
 from app.core.config import settings
 from app.llm import UsageContext, create_chat_model
-from app.services.customer_response_formatter import CustomerResponseValidationError, format_customer_response
-from app.services.customer_response_quality import customer_response_quality_issues, safe_customer_response_fallback
+from app.services.customer_response_formatter import (
+    CustomerResponseValidationError,
+    format_customer_response,
+)
+from app.services.customer_response_quality import (
+    customer_response_quality_issues,
+    safe_customer_response_fallback,
+)
 
 logger = logging.getLogger(__name__)
+
 
 def _trace(node: str, status: str = "completed", **details: Any) -> dict[str, Any]:
     return {"node": node, "status": status, **details}
 
+
 MAX_CUSTOMER_RESPONSE_CHARS = 600
+
 
 def _enforce_customer_response_limit(
     value: str, limit: int = MAX_CUSTOMER_RESPONSE_CHARS
@@ -58,12 +70,19 @@ def _enforce_customer_response_limit(
         shortened = shortened[:boundary]
     return shortened.rstrip(" .,;:-") + "…"
 
+
 def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
     action, context = state["recommended_action"], state["prepared_context"]
     tool_result = state.get("tool_result")
     if tool_result is not None and context.get("operational_lookup") is None:
-        from app.agents.graphs.support_resolution.services.context_builder import _bound_operational_payload
-        context = {**context, "operational_lookup": _bound_operational_payload(tool_result)}
+        from app.agents.graphs.support_resolution.services.context_builder import (
+            _bound_operational_payload,
+        )
+
+        context = {
+            **context,
+            "operational_lookup": _bound_operational_payload(tool_result),
+        }
     draft: str | None = None
     draft_status, error = "not_generated", None
     generation_status = "skipped"
@@ -75,22 +94,27 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
     provider_error_type: str | None = None
 
     def record_prompt(stage: str, value: str) -> None:
-        prompt_fingerprints.append({
-            "stage": stage,
-            "characters": len(value),
-            "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
-        })
+        prompt_fingerprints.append(
+            {
+                "stage": stage,
+                "characters": len(value),
+                "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+            }
+        )
 
     def record_usage(stage: str, response: Any) -> None:
         usage = getattr(response, "usage_metadata", None) or {}
         if not isinstance(usage, dict) or not usage:
             return
-        generation_usage.append({
-            "stage": stage,
-            "input_tokens": usage.get("input_tokens"),
-            "output_tokens": usage.get("output_tokens"),
-            "total_tokens": usage.get("total_tokens"),
-        })
+        generation_usage.append(
+            {
+                "stage": stage,
+                "input_tokens": usage.get("input_tokens"),
+                "output_tokens": usage.get("output_tokens"),
+                "total_tokens": usage.get("total_tokens"),
+            }
+        )
+
     missing = context["triage"].get("missing_information") or []
     if action == "escalate":
         draft = "Thank you for reporting this. Our support team will review the issue and follow up with the next steps."
@@ -111,7 +135,31 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
         try:
             generation_status = "running"
             from langchain_core.messages import HumanMessage, SystemMessage
+
             ticket_data = context.get("ticket") or {}
+            generation_input = json.dumps(context, ensure_ascii=False, default=str)[
+                :20000
+            ]
+            prompt_parts = {
+                "system_instructions": DRAFT_SYSTEM_PROMPT,
+                "ticket_and_retrieved_context": generation_input,
+            }
+            prompt_components = {}
+            try:
+                import tiktoken
+
+                tokenizer = tiktoken.encoding_for_model(settings.open_ai_model)
+                prompt_components = {
+                    name: len(tokenizer.encode(value))
+                    for name, value in prompt_parts.items()
+                }
+            except Exception:
+                # Character-based estimates are explicitly marked as estimates.
+                prompt_components = {
+                    name: max(0, round(len(value) / 4))
+                    for name, value in prompt_parts.items()
+                }
+                prompt_components["_estimated"] = True
             llm = create_chat_model(
                 model=settings.open_ai_model,
                 context=UsageContext(
@@ -121,14 +169,16 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                     user_id=state.get("user_id"),
                     ticket_id=ticket_data.get("id"),
                     execution_id=state.get("execution_id"),
+                    metadata={"prompt_components": prompt_components},
                 ),
                 api_key=settings.openai_api_key,
                 timeout=settings.openai_model_timeout,
                 reasoning_effort="medium",
                 max_retries=1,
             )
-            generation_input = json.dumps(context, ensure_ascii=False, default=str)[:20000]
-            record_prompt("initial_generation", DRAFT_SYSTEM_PROMPT + "\n" + generation_input)
+            record_prompt(
+                "initial_generation", DRAFT_SYSTEM_PROMPT + "\n" + generation_input
+            )
             generation_response = llm.invoke(
                 [
                     SystemMessage(content=DRAFT_SYSTEM_PROMPT),
@@ -186,7 +236,9 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                         HumanMessage(content=refinement_input_text),
                     ]
                 )
-                record_usage(f"refinement_attempt_{refinement_attempt + 1}", refined_response)
+                record_usage(
+                    f"refinement_attempt_{refinement_attempt + 1}", refined_response
+                )
                 refined = refined_response.content
                 if not isinstance(refined, str) or not refined.strip():
                     quality_issues = ["The model returned an empty response."]
@@ -202,9 +254,21 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                 for issue in quality_issues:
                     normalized = str(issue).lower()
                     category = (
-                        "incomplete_answer" if any(term in normalized for term in ("question", "answer", "complete", "missing"))
-                        else "unsupported_claim" if any(term in normalized for term in ("evidence", "unsupported", "claim"))
-                        else "length_or_format" if any(term in normalized for term in ("character", "length", "format"))
+                        "incomplete_answer"
+                        if any(
+                            term in normalized
+                            for term in ("question", "answer", "complete", "missing")
+                        )
+                        else "unsupported_claim"
+                        if any(
+                            term in normalized
+                            for term in ("evidence", "unsupported", "claim")
+                        )
+                        else "length_or_format"
+                        if any(
+                            term in normalized
+                            for term in ("character", "length", "format")
+                        )
                         else "response_quality"
                     )
                     if category not in validation_issue_categories:
@@ -272,15 +336,17 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                 max_characters=MAX_CUSTOMER_RESPONSE_CHARS,
                 character_count=len(draft),
                 validation=(
-                    "passed"
-                    if draft_status == "generated"
-                    else "failed_or_unavailable"
+                    "passed" if draft_status == "generated" else "failed_or_unavailable"
                 ),
                 generation_usage=generation_usage,
                 prompt_fingerprints=prompt_fingerprints,
-                model=settings.open_ai_model if generation_status != "skipped" else None,
+                model=settings.open_ai_model
+                if generation_status != "skipped"
+                else None,
                 knowledge_evidence_count=len(context.get("knowledge_evidence") or []),
-                generation_context_characters=len(json.dumps(context, ensure_ascii=False, default=str)),
+                generation_context_characters=len(
+                    json.dumps(context, ensure_ascii=False, default=str)
+                ),
                 refinement_attempts=refinement_attempts,
                 validation_issue_categories=validation_issue_categories,
                 provider_error_type=provider_error_type,

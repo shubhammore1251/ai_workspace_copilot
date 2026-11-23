@@ -6,6 +6,8 @@ export interface AuthUser {
   id: string;
   email: string;
   full_name?: string;
+  role?: "admin" | "user";
+  admin_mfa_enabled?: boolean;
   [key: string]: unknown;
 }
 

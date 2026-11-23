@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.automation_rule import AutomationExecution, AutomationRule
 from app.models.connector_connection import ConnectorConnection
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/automations", tags=["Automations"])
 
 DbSession = Annotated[Session, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(get_current_workspace_user)]
 
 
 def _provider_result_failed(result: Any) -> bool:

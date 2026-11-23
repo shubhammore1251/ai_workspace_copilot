@@ -21,7 +21,7 @@ from docx import Document as DocxDocument
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user, require_csrf
+from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.file_record import FileRecord
 from app.models.file_extraction import FileExtraction
@@ -501,7 +501,7 @@ def upload_user_file(
     ticket_id: uuid.UUID | None = Form(None),
     ticket_conversation_id: uuid.UUID | None = Form(None),
     ticket_message_id: uuid.UUID | None = Form(None),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     if scope not in {"conversation", "workspace", "ticket"}:
@@ -745,7 +745,7 @@ class UrlIngestionRequest(BaseModel):
 )
 def ingest_url_source(
     payload: UrlIngestionRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     """Fetch a public webpage and save its extracted text as a normal ingestible source file."""
@@ -901,7 +901,7 @@ def list_user_files(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     if scope == "ticket":
@@ -968,7 +968,7 @@ def get_user_file(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
@@ -1014,7 +1014,7 @@ def ingest_user_file(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
@@ -1117,7 +1117,7 @@ def get_file_extraction(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     """Return conversation-scoped extraction status and bounded text."""
@@ -1193,7 +1193,7 @@ def download_user_file(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     workspace_scope = scope == "workspace"
@@ -1279,7 +1279,7 @@ def delete_user_file(
     ticket_id: uuid.UUID | None = Query(None),
     ticket_conversation_id: uuid.UUID | None = Query(None),
     scope: str = Query("conversation"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_current_workspace_user),
     db: Session = Depends(get_db),
 ):
     # Validate conversation ownership first.

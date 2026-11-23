@@ -15,26 +15,31 @@ import {
 function WorkspaceShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { session, isLoading } = useWorkspaceSession();
-  const refreshTicketCounts = useTicketStore((state) => state.refreshTicketCounts);
+  const refreshTicketCounts = useTicketStore(
+    (state) => state.refreshTicketCounts,
+  );
   const authenticated = Boolean(session?.user?.id && session.session);
+  const isAdmin = session?.user?.role === "admin";
 
   useEffect(() => {
-    if (!isLoading && !authenticated) router.replace("/login");
-  }, [authenticated, isLoading, router]);
+    if (isLoading) return;
+    if (!authenticated) router.replace("/login");
+    else if (isAdmin) router.replace("/admin");
+  }, [authenticated, isAdmin, isLoading, router]);
 
   useEffect(() => {
-    if (authenticated) void refreshTicketCounts();
-  }, [authenticated, refreshTicketCounts]);
+    if (authenticated && !isAdmin) void refreshTicketCounts();
+  }, [authenticated, isAdmin, refreshTicketCounts]);
 
   useEffect(() => {
-    if (!authenticated) return;
+    if (!authenticated || isAdmin) return;
     const interval = window.setInterval(() => {
       void refreshTicketCounts(true);
     }, 30_000);
     return () => window.clearInterval(interval);
-  }, [authenticated, refreshTicketCounts]);
+  }, [authenticated, isAdmin, refreshTicketCounts]);
 
-  if (isLoading || !authenticated) {
+  if (isLoading || !authenticated || isAdmin) {
     return (
       <main className="grid min-h-screen place-items-center bg-background">
         <div

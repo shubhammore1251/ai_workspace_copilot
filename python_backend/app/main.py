@@ -44,6 +44,10 @@ def _validate_production_security_settings() -> None:
             raise RuntimeError(
                 "CSRF_SECRET_KEY must contain at least 32 characters in production."
             )
+        if len(settings.admin_mfa_encryption_key) < 32:
+            raise RuntimeError(
+                "ADMIN_MFA_ENCRYPTION_KEY must contain at least 32 characters in production."
+            )
 
 
 @asynccontextmanager

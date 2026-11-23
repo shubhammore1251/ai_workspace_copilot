@@ -47,6 +47,8 @@ class UserResponse(BaseModel):
     email: EmailStr
     is_active: bool
     is_email_verified: bool
+    role: str = "user"
+    admin_mfa_enabled: bool = False
     created_at: datetime
 
 

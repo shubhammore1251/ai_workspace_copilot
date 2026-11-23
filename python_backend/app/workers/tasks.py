@@ -1137,6 +1137,7 @@ def process_ticket_chat_execution(
                         ticket_origin_message_id=(
                             user_message.id if user_message is not None else None
                         ),
+                        execution_id=execution.id,
                         structured_arguments=execution.email_composition,
                         revision_pending_action_id=execution.revision_pending_action_id,
                     )

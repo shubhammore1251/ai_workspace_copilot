@@ -1,4 +1,3 @@
-
 import uuid
 from datetime import datetime
 
@@ -46,6 +45,9 @@ class UserSession(Base):
     absolute_expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
+    )
+    admin_mfa_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),

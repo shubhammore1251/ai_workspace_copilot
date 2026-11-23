@@ -7,16 +7,19 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
+
 class User(Base):
     __tablename__ = "users"
-    
+
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
     )
-    
-    full_name: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
+
+    full_name: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="", server_default=""
+    )
     email: Mapped[str] = mapped_column(
         String(320),
         unique=True,
@@ -27,7 +30,19 @@ class User(Base):
         String(255),
         nullable=False,
     )
-    is_email_verified: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    is_email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    role: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="user", server_default="user"
+    )
+    admin_mfa_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    admin_mfa_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    admin_mfa_pending_secret: Mapped[str | None] = mapped_column(
+        String(512), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
@@ -50,8 +65,10 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
-    
-    workspaces = relationship("Workspace", back_populates="owner", cascade="all, delete-orphan")
+
+    workspaces = relationship(
+        "Workspace", back_populates="owner", cascade="all, delete-orphan"
+    )
 
     connector_connections = relationship(
         "ConnectorConnection",

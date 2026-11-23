@@ -314,3 +314,18 @@ invalidation failures.
 Celery is configured not to hijack the root logger, so the same application
 logging configuration remains active in worker processes. Start the API and
 worker in separate terminals to see their respective logs.
+
+
+## 7. Administrator access and MFA
+
+Administrator access is role-based. Set `ADMIN_EMAILS` to a comma-separated allowlist and configure a random `ADMIN_BOOTSTRAP_SECRET` (at least 32 characters). Create the first platform administrator once using `POST /api/v1/admin/bootstrap` with the `X-Admin-Bootstrap-Secret` header and JSON body `{ "full_name": "Platform Admin", "email": "admin@example.com", "password": "a-strong-password" }`. The endpoint creates the user with `role=admin`, marks the email verified, and does not create a workspace. It can also promote an existing allowlisted account without changing its password. It refuses to run once any administrator exists. Remove or rotate `ADMIN_BOOTSTRAP_SECRET` after provisioning; the stored role remains authoritative.
+
+Apply migrations before deploying:
+
+```bash
+alembic upgrade head
+```
+
+Administrators must enroll in a TOTP authenticator app before accessing `/api/v1/admin/*` data APIs. The MFA verification is scoped to the current database session and expires after `ADMIN_MFA_SESSION_MINUTES` (default 30). Admin setup and verification endpoints are available under `/api/v1/admin/mfa/*`. The secret is encrypted at rest using a key derived from `ADMIN_MFA_ENCRYPTION_KEY` (falling back to `CSRF_SECRET_KEY` when unset). Configure a strong, stable dedicated key and back it up securely; rotating it requires administrators to re-enroll MFA.
+
+The frontend hides administrator navigation from non-admin users and gates the admin page, but backend role and MFA checks are authoritative. Never rely on frontend route protection alone.

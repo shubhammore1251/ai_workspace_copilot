@@ -74,11 +74,14 @@ def test_cost_is_unknown_for_non_token_billing_unit():
         cached_input_price=None,
         pricing_unit="per_minute",
     )
-    assert calculate_cost_usd(
-        pricing=pricing,
-        input_tokens=100,
-        output_tokens=50,
-    ) is None
+    assert (
+        calculate_cost_usd(
+            pricing=pricing,
+            input_tokens=100,
+            output_tokens=50,
+        )
+        is None
+    )
 
 
 def test_usage_context_normalizes_identifiers():
@@ -246,10 +249,30 @@ def test_usage_summary_returns_totals_and_agent_workflow_groups():
             self.calls += 1
             if self.calls == 1:
                 return FakeResult((3, 300, 90, 390, Decimal("0.0125"), 250.0, 1, 2, 1))
-            return FakeResult([
-                ("ticket_intelligence", "ticket_chat", "gpt-5-nano", 2, 200, 60, 260, Decimal("0.0100")),
-                ("tools_agent", "support_resolution", "gpt-4o-mini", 1, 100, 30, 130, Decimal("0.0025")),
-            ])
+            return FakeResult(
+                [
+                    (
+                        "ticket_intelligence",
+                        "ticket_chat",
+                        "gpt-5-nano",
+                        2,
+                        200,
+                        60,
+                        260,
+                        Decimal("0.0100"),
+                    ),
+                    (
+                        "tools_agent",
+                        "support_resolution",
+                        "gpt-4o-mini",
+                        1,
+                        100,
+                        30,
+                        130,
+                        Decimal("0.0025"),
+                    ),
+                ]
+            )
 
     summary = get_usage_summary(FakeDB())
 
@@ -283,3 +306,85 @@ def test_usage_summary_returns_totals_and_agent_workflow_groups():
             "estimated_cost_usd": 0.0025,
         },
     ]
+
+
+def test_ticket_usage_feature_classification_separates_chat_analysis_and_email():
+    from app.llm.usage_classification import classify_usage_feature
+
+    assert (
+        classify_usage_feature(
+            workflow="ticket_chat",
+            agent_name="tools_agent",
+            operation="tool_selection",
+            modality="text",
+        )
+        == "Ticket Chat"
+    )
+    assert (
+        classify_usage_feature(
+            workflow="support_resolution",
+            agent_name="support_resolution",
+            operation="customer_response_generation",
+            modality="text",
+        )
+        == "Support Resolution"
+    )
+    assert (
+        classify_usage_feature(
+            workflow="ticket_intelligence",
+            agent_name="ticket_intelligence",
+            operation="create_embeddings",
+            modality="embedding",
+        )
+        == "Embeddings"
+    )
+    assert (
+        classify_usage_feature(
+            workflow="ticket_chat",
+            agent_name="gmail_email_summary",
+            operation="email_fetch_summary",
+            modality="text",
+        )
+        == "Email Summarization"
+    )
+    assert (
+        classify_usage_feature(
+            workflow="ticket_automation",
+            agent_name="automation_agent",
+            operation="generate_action",
+            modality="text",
+        )
+        == "Automation"
+    )
+    assert (
+        classify_usage_feature(
+            workflow="unknown",
+            agent_name="unknown",
+            operation="unknown",
+            modality="text",
+        )
+        == "Other"
+    )
+
+
+def test_usage_operation_labels_preserve_granular_operations():
+    from app.llm.usage_classification import classify_usage_operation
+
+    assert (
+        classify_usage_operation(operation="tool_selection", modality="text")
+        == "Tool Selection"
+    )
+    assert (
+        classify_usage_operation(operation="response_generation", modality="text")
+        == "AI Response Generation"
+    )
+    assert (
+        classify_usage_operation(
+            operation="ticket_context_embeddings", modality="embedding"
+        )
+        == "Ticket Context Embedding Generation"
+    )
+    assert (
+        classify_usage_operation(operation="custom_internal_operation", modality="text")
+        == "Custom Internal Operation"
+    )
