@@ -71,7 +71,10 @@ def create_session(
         token_hash=hash_session_token(raw_token),
         created_at=now,
         last_seen_at=now,
-        expires_at=now + timedelta(minutes=settings.session_idle_minutes),
+        expires_at=min(
+            now + timedelta(minutes=settings.session_idle_minutes),
+            now + timedelta(hours=settings.session_absolute_hours),
+        ),
         absolute_expires_at=now + timedelta(hours=settings.session_absolute_hours),
         user_agent=request.headers.get("user-agent", "")[:512] or None,
     )

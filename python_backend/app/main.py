@@ -9,7 +9,7 @@ from app.core.logging_config import configure_logging
 configure_logging()
 
 from fastapi import FastAPI, Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -18,6 +18,7 @@ from app.api.routes import router
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.redis import close_redis, ping_redis
+from app.core.security import verify_csrf_token
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -99,7 +100,46 @@ async def log_http_request_timing(
     status_code = 500
 
     try:
-        response = await call_next(request)
+        method = request.method.upper()
+        path = request.url.path.removeprefix("/api/v1").rstrip("/") or "/"
+        session_token = request.cookies.get(settings.session_cookie_name)
+        csrf_exempt_paths = {
+            "/auth/register",
+            "/auth/verify-email",
+            "/auth/resend-verification",
+            "/auth/login",
+            "/auth/forgot-password",
+            "/auth/reset-password",
+            "/auth/csrf",
+            "/admin/bootstrap",
+            "/integrations/webhooks/tickets",
+        }
+
+        csrf_error = None
+        if (
+            method not in {"GET", "HEAD", "OPTIONS"}
+            and session_token
+            and path not in csrf_exempt_paths
+        ):
+            origin = request.headers.get("origin", "").rstrip("/")
+            allowed_origins = {
+                item.strip().rstrip("/")
+                for item in settings.frontend_origins.split(",")
+                if item.strip()
+            }
+            supplied_csrf = request.headers.get("X-CSRF-Token", "")
+            if not origin or origin not in allowed_origins:
+                csrf_error = "Request origin not allowed"
+            elif not verify_csrf_token(session_token, supplied_csrf):
+                csrf_error = "CSRF validation failed"
+
+        if csrf_error:
+            response = JSONResponse(
+                status_code=403,
+                content={"detail": csrf_error},
+            )
+        else:
+            response = await call_next(request)
         status_code = response.status_code
 
         response.headers["X-Request-ID"] = request_id

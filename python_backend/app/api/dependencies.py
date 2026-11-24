@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -58,6 +58,18 @@ def get_current_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
+
+    # Refresh the idle timeout at most once per minute. The absolute expiry is
+    # never extended, so activity cannot keep a session alive indefinitely.
+    idle_window = timedelta(minutes=settings.session_idle_minutes)
+    refresh_interval = timedelta(minutes=1)
+    if now - session.last_seen_at >= refresh_interval:
+        session.last_seen_at = now
+        session.expires_at = min(
+            now + idle_window,
+            session.absolute_expires_at,
+        )
+        db.commit()
 
     return session
 

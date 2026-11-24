@@ -242,7 +242,9 @@ def setup_admin_mfa_replacement(
 
 
 @router.post("/mfa/replace/verify")
+@limiter.limit("5/minute")
 def verify_admin_mfa_replacement(
+    request: Request,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin)],
     session: Annotated[UserSession, Depends(get_current_session)],
@@ -302,7 +304,9 @@ def setup_admin_mfa(
 
 
 @router.post("/mfa/verify")
+@limiter.limit("5/minute")
 def verify_admin_mfa(
+    request: Request,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin_role)],
     session: Annotated[UserSession, Depends(require_csrf)],
@@ -325,7 +329,9 @@ def verify_admin_mfa(
 
 
 @router.post("/mfa/challenge")
+@limiter.limit("5/minute")
 def challenge_admin_mfa(
+    request: Request,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin_role)],
     session: Annotated[UserSession, Depends(require_csrf)],
