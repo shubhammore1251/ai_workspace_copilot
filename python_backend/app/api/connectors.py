@@ -250,11 +250,7 @@ def _sync_connected_account_status(
 
     account = client.connected_accounts.get(str(connection.connected_account_id))
 
-    print(f"account: {account}")
-
     raw_status = _normalize_status(getattr(account, "status", None))
-
-    print(f"raw_status: {raw_status}")
 
     if raw_status in ACTIVE_COMPOSIO_STATUSES:
         connection.status = "connected"

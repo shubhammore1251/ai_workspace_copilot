@@ -45,3 +45,6 @@ secrets.readme.md
 logs/
 
 *.db
+
+celerybeat-schedule
+celerybeat-schedule.db

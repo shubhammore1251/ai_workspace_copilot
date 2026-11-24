@@ -1,236 +1,105 @@
 # AI Workspace Copilot — Frontend
 
-Frontend documentation for the Next.js application. The frontend is the support team's workspace for monitoring tickets, reviewing AI-generated drafts, managing company knowledge, chatting with workspace knowledge, viewing automation runs and configuring integrations.
+Next.js application for the AI Workspace Copilot support workspace and platform administration interface.
 
-This README is based on the supplied UI screenshots and the known application architecture. The frontend source tree was not included in the backend ZIP used for this documentation handoff. Therefore, route names, component names, hooks and exact API wiring must be verified against the actual Next.js source before implementation changes.
+For product scope and repository setup, see the [root README](../README.md). For API behavior and background services, see the [backend README](../python_backend/README.md).
 
-For system architecture and backend truth, see the [root README](../README.md) and [backend README](../python_backend/README.md).
-
-## 1. Frontend stack and conventions
-
-The project UI is built with:
+## Stack
 
 - Next.js App Router
 - React and TypeScript
 - Tailwind CSS
-- shadcn/ui
-- Reusable application layouts, navigation and form/table components
+- shadcn/ui and Radix UI
+- Axios and React state utilities
 
-Styling convention:
+The exact dependency versions are defined in `package.json` and the lockfile.
 
-- Keep `globals.css` limited to Tailwind setup, theme variables/design tokens, global typography/font setup and truly shared base styles.
-- Implement page- and component-specific layout, styling and responsive behavior in TSX with Tailwind utilities.
-- Prefer shadcn/ui components where appropriate.
-- Avoid adding custom CSS when Tailwind or shadcn/ui can handle the requirement.
-- Preserve the existing visual system and responsive behavior when integrating APIs.
+## Requirements
 
-The supplied screenshots show a support workspace layout with a persistent left navigation, top header/search, workspace selector, user menu, page content and status-oriented cards/tables.
+- Node.js compatible with the Next.js version in `package.json`.
+- npm.
+- A running AI Workspace Copilot backend for authenticated application features.
 
-## 2. Main navigation and pages
+## Setup
 
-The screenshots show these primary navigation destinations:
+From this directory:
 
-| Area | Purpose | Expected live data |
-|---|---|---|
-| Overview | Workspace snapshot and operational metrics | Dashboard summary API |
-| Inbox | Ticket queue, filters, search and pagination | Ticket list API |
-| Ticket detail | Customer request, triage, draft, review actions and evidence | Ticket detail API |
-| Knowledge Base | Company document/URL sources and ingestion state | Files/knowledge APIs |
-| Chat Assistant | Conversational workspace knowledge and retrieved passages | Conversations/chat APIs |
-| Automations | Ticket workflow runs and stage-by-stage progress | Dedicated workflow-run API (not yet implemented) |
-| Connections | Webhook ticket source, support inbox and AI tool OAuth connections | Integrations/connectors APIs |
-| Settings | Application/workspace settings | Verify available backend endpoints before wiring |
-
-### Overview
-
-The dashboard should display only metrics returned by the backend. The current dashboard summary endpoint returns ticket counts, a seven-day incoming-ticket series, counts by category and recent ticket activity.
-
-Do not invent metrics such as average response time or auto-resolution rate: the backend README explicitly notes that the current schema does not record reliable timestamps/outcomes for those measurements.
-
-### Inbox
-
-The supplied inbox design includes:
-
-- Total ticket count
-- Awaiting-review count
-- Open-ticket count
-- Search by subject, customer or ticket ID
-- Status, priority, category and source filters
-- Ticket rows with subject, customer, category, priority, status, source and received time
-- Pagination
-
-Use the backend ticket-list endpoint and its supported query parameters: `limit`, `offset`, `status`, `priority`, `category`, `source` and `search`. Keep counts consistent with the authenticated user's records.
-
-### Ticket detail
-
-The supplied detail screen contains:
-
-- Original customer message and sender details
-- Triage summary: category, priority, confidence, detected signals and recommended action
-- Suggested response and draft status
-- Review actions: approve for manual send, edit reply and reject
-- Escalate and mark-resolved actions
-- Ticket metadata and customer history
-- Retrieved knowledge passages with source, excerpt, relevance and page/section metadata
-
-The UI must distinguish the following actions:
-
-- **Approve:** records approval for a human to send manually. It does not send the email.
-- **Edit:** submits the edited draft through the review API.
-- **Reject:** records rejection and returns the ticket to an open state.
-- **Escalate:** records escalation and updates ticket status.
-- **Mark resolved:** records the resolve decision and updates ticket status.
-
-Do not imply that an email was sent merely because approval succeeded. The detail screen in the supplied screenshot explicitly communicates that sending is a separate manual step.
-
-The screenshots also show a note that some page actions update local prototype state only and are not persisted. Replace such prototype behavior with API calls and clear loading/error/success states when integrating the backend.
-
-### Knowledge Base
-
-The supplied design shows:
-
-- Total sources, indexed sources and sources needing attention
-- A visual ingestion sequence: extract content → chunk text → generate embeddings → index for retrieval
-- File upload/drop zone
-- URL connection action
-- Knowledge source table with type, added date, status and actions
-- Retry action for failed ingestion
-- A note that ticket records remain separate from knowledge sources
-
-Connect these controls to the actual file/ingestion APIs. Display server-reported status; do not show a source as indexed until ingestion has completed. Preserve the distinction between company knowledge and conversation-specific files.
-
-### Chat Assistant
-
-The supplied design shows:
-
-- Conversation history and new-conversation action
-- Knowledge Assistant conversation area
-- Suggested starter questions
-- Conversation file attachment area
-- Retrieved passages panel
-- Company Knowledge scope indicator
-
-Use the conversations and chat APIs. Background chat executions are persisted and may continue after the browser closes; the UI should retrieve execution status/results rather than assume a request completes synchronously. Display citations and retrieved evidence returned by the backend.
-
-### Automations
-
-The supplied screen defines six workflow stages:
-
-1. Ticket received
-2. Triage
-3. Knowledge retrieval
-4. Draft generation
-5. Human review
-6. Outcome recorded
-
-Each recent run should show a ticket reference, run ID, start time, overall state and an expandable stage timeline. Stage rows should show status, details and timestamps. The visual states in the screenshot include completed, awaiting review, pending and failed.
-
-**Backend integration gap:** the backend currently stores a support-resolution trace in `SupportTicket.resolution`, but does not expose a dedicated ticket automation-run/stage history API. `AgentExecution` is for chat, not ticket automation. Until the dedicated backend contract is implemented, the UI's demo runs must be clearly identified as demo data and must not be presented as real ticket executions.
-
-The screenshot shows a Create rule control, but the backend does not implement automation rule management. Keep this action hidden or disabled with an explicit explanation until rule creation exists.
-
-### Connections
-
-The supplied screen intentionally separates two connection types:
-
-**Ticket sources**
-- Webhook: external systems submit tickets using a client ID and secret.
-- Support inbox: a configured support mailbox connected to Gmail/Google Workspace through Composio.
-
-**AI tool connections**
-- Gmail
-- Google Drive
-- Google Sheets
-- Other providers supported by the backend connector registry
-
-A support-inbound Gmail connection is not the same as a general Gmail AI-tool connection. The UI should make this distinction explicit and show connection status based on backend-confirmed state.
-
-The screenshots show webhook secret masking, regenerate/revoke controls, support mailbox status and last sync, plus tool connection cards. Secrets should be shown only at creation/rotation time if the backend follows that one-time display contract; never expose stored secrets again.
-
-### Settings
-
-The screenshot set does not establish the complete settings functionality or its backend API contract. Inspect the actual frontend and backend before wiring settings controls. Do not invent persistence endpoints.
-
-## 3. API integration conventions
-
-The backend is mounted at `/api/v1`. The frontend should:
-
-- Use the configured backend base URL; do not hard-code localhost in production.
-- Send session cookies with requests (`credentials: "include"` where using `fetch`).
-- Obtain and send the CSRF token for state-changing requests according to the backend's current CSRF implementation.
-- Handle HTTP status codes and validation errors explicitly.
-- Treat 401 as an authentication/session state, not as an empty dataset.
-- Use server data as the source of truth; do not maintain separate mock state after successful persistence.
-- Show loading, empty, error, retry and success states.
-- Avoid exposing provider credentials or webhook secrets in client logs.
-- Keep ticket, file, conversation and connection data scoped to the authenticated user.
-
-Useful backend routes are documented in `python_backend/README.md` and the live OpenAPI schema at `/docs`.
-
-## 4. Workflow behavior the UI must preserve
-
-### Current agreed support policy
-
-- Incoming eligible emails/webhooks create tickets.
-- The backend triages tickets and prepares a response draft through the Support Resolution workflow.
-- Human review remains required under the initial policy.
-- Approval is not an automatic send.
-- The reviewer can approve, edit, reject, escalate or resolve using the review API.
-- Automatic review bypass is not enabled.
-
-### Planned automated ingestion-to-resolution path
-
-The intended next backend integration is:
-
-```text
-New email
-   → classify
-   → persist ticket
-   → mark email read after durable success
-   → enqueue support-resolution task
-   → retrieve evidence and draft response
-   → await human review
-   → reviewer decision
-   → record final outcome
+```bash
+npm install
 ```
 
-The current backend does not yet implement the mark-as-read step or automatic resolution dispatch from email ingestion. Do not display these as completed stages until those changes are implemented and verified.
+Create `.env.local` and configure the backend API root:
 
-## 5. UI state model recommendations
+```dotenv
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1
+```
 
-Use backend state rather than inferring status from the presence of a draft:
+`NEXT_PUBLIC_API_BASE_URL` is browser-visible configuration, not a secret. Never put API keys, OAuth client secrets, database credentials, or other private values in `NEXT_PUBLIC_*` variables.
 
-- Ticket lifecycle status: use the ticket `status` returned by the API.
-- Draft execution status: use `ticket.resolution.execution_status` and `draft_status`.
-- Review state: use `ticket.resolution.review_status` and `review_decision`.
-- Workflow stage history: use the future dedicated workflow-run/stage API once implemented.
+If the variable is omitted, the API client has a development fallback. Set it explicitly for deployments so the browser calls the intended backend.
 
-For the future Automations API, the UI needs at least:
+## Development
 
-- Run ID and ticket ID
-- Ticket display identifier and subject
-- Overall status
-- Started, updated and completed timestamps
-- Ordered stage records with stage key, label, status, start/end timestamps, details and error information
-- Review-required flag and final reviewer decision
+```bash
+npm run dev
+```
 
-Do not treat a business outcome such as rejected or escalated as an infrastructure exception. Technical failures should be represented separately.
+Open <http://localhost:3000>.
 
-## 6. Prototype-to-production checklist
+## Quality checks
 
-- [ ] Replace demo inbox/dashboard data with authenticated API data.
-- [ ] Wire ticket search, filters and pagination to query parameters.
-- [ ] Wire ticket detail and review actions to backend endpoints.
-- [ ] Ensure approval copy states that sending is separate.
-- [ ] Wire knowledge upload, URL ingestion, retry and source listing.
-- [ ] Wire conversations, background chat execution status and citations.
-- [ ] Wire support mailbox configuration and provider connection status.
-- [ ] Replace Automations demo runs with persisted workflow-run data after backend support is added.
-- [ ] Remove or disable Create rule until rule management exists.
-- [ ] Add consistent loading, empty, error, retry and success states.
-- [ ] Verify responsive layouts, keyboard interaction and accessibility.
-- [ ] Verify all mutations include the required session and CSRF handling.
+```bash
+npm run lint
+npm run build
+```
 
-## 7. Documentation maintenance
+Run both checks before creating a production release. The build requires the application's normal environment configuration.
 
-Update this README when page structure, frontend behavior, API integration, design conventions or prototype/live status changes. Update the root README when a change affects cross-component architecture or product policy.
+## Application areas
+
+The frontend includes the workspace experience for:
+
+- Overview and support-ticket activity.
+- Ticket inbox, ticket details, review decisions, and ticket assistant.
+- Company knowledge sources and ingestion.
+- Conversational knowledge assistance.
+- Connected integrations and support inbox configuration.
+- Automation rules and execution history.
+- Support insights.
+- Platform administration, security monitoring, MFA, and LLM usage analytics.
+
+The backend remains the authority for data, permissions, workflow status, and external actions. A hidden or disabled frontend control is not a substitute for backend authorization.
+
+## Authentication and API requests
+
+The application uses the backend's session-based authentication model. The backend issues an HttpOnly session cookie and applies CSRF protection to state-changing requests.
+
+When working on API integrations:
+
+- Keep browser requests configured to send credentials as required by the shared API client.
+- Use the CSRF bootstrap/token behavior implemented by the backend API client; do not invent a separate token mechanism.
+- Handle expired sessions and authorization failures explicitly.
+- Do not treat a `401` response as an empty result.
+- Do not store provider credentials or session secrets in browser storage.
+- Do not bypass backend ownership checks by trusting client-supplied resource IDs.
+
+## UI conventions
+
+- Prefer existing shared components and established design tokens.
+- Keep page-specific styling in Tailwind utilities and reusable components.
+- Preserve responsive layouts, keyboard access, and visible loading, empty, error, and success states.
+- Use backend-returned values as the source of truth.
+- Keep customer-facing actions explicit and accurately distinguish draft generation, approval, and sending.
+
+## Production notes
+
+- Configure `NEXT_PUBLIC_API_BASE_URL` to the deployed API root, including `/api/v1`.
+- Serve the frontend over HTTPS.
+- Configure the backend's allowed frontend origins to the exact deployed frontend origin(s).
+- Ensure cookies can be sent correctly across the deployed frontend/API origin arrangement; validate `Secure`, `SameSite`, domain, and CORS behavior in the actual hosting topology.
+- Do not expose backend secrets through client-side environment variables or logs.
+
+## Related documentation
+
+- [Project overview and local infrastructure](../README.md)
+- [Backend setup, API, migrations, and workers](../python_backend/README.md)

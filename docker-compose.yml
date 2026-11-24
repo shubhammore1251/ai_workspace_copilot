@@ -18,9 +18,10 @@ services:
       retries: 10
 
   adminer:
-    image: adminer:latest
+    image: adminer:4.8.1-standalone
     container_name: awc-adminer
     restart: unless-stopped
+    profiles: ["dev-tools"]
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
