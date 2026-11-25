@@ -616,6 +616,11 @@ def approve_and_execute_pending_action(
             status_code=409,
             detail="Action payload changed; create a new approval request",
         )
+    if action.ticket_conversation_id is not None:
+        from app.services.usage_limits import check_tool_execution_slot
+
+        check_tool_execution_slot(db, user_id, action.ticket_conversation_id)
+
     action.approved_at = now
     action.status = "executing"
     db.commit()
@@ -677,6 +682,10 @@ def approve_and_execute_pending_action(
         action.executed_at = datetime.now(timezone.utc)
         action.error_code = None
         action.error_detail = None
+        if action.ticket_conversation_id is not None:
+            from app.services.usage_limits import record_successful_tool_execution
+
+            record_successful_tool_execution(db, user_id, action.ticket_conversation_id)
     except Exception as exc:
         logger.exception(
             "Approved action execution failed action_id=%s tool=%s",

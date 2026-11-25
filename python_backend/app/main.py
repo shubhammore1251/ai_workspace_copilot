@@ -78,6 +78,7 @@ app.add_middleware(
         "X-CSRF-Token",
         "X-Client-ID",
         "X-Client-Secret",
+        "X-User-Activity",
     ],
 )
 
@@ -181,7 +182,15 @@ async def log_http_request_timing(
                         if isinstance(payload, dict)
                         else payload
                     )
-                    message = detail if isinstance(detail, str) else "Request failed"
+                    message = (
+                        detail
+                        if isinstance(detail, str)
+                        else (
+                            str(detail.get("message") or "Request failed")
+                            if isinstance(detail, dict)
+                            else "Request failed"
+                        )
+                    )
                     envelope = {
                         "success": False,
                         "data": None,

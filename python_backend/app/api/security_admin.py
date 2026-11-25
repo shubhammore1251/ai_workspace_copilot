@@ -147,6 +147,10 @@ class TotpCodeRequest(BaseModel):
     code: str = Field(pattern=r"^\d{6}$")
 
 
+class SecurityIncidentStatusRequest(BaseModel):
+    status: str = Field(pattern=r"^(new|reviewing|resolved|false_positive)$")
+
+
 @router.get("/mfa/status")
 def admin_mfa_status(
     user: Annotated[User, Depends(require_admin_role)],
@@ -245,6 +249,7 @@ def setup_admin_mfa_replacement(
 @limiter.limit("5/minute")
 def verify_admin_mfa_replacement(
     request: Request,
+    response: Response,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin)],
     session: Annotated[UserSession, Depends(get_current_session)],
@@ -307,6 +312,7 @@ def setup_admin_mfa(
 @limiter.limit("5/minute")
 def verify_admin_mfa(
     request: Request,
+    response: Response,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin_role)],
     session: Annotated[UserSession, Depends(require_csrf)],
@@ -332,6 +338,7 @@ def verify_admin_mfa(
 @limiter.limit("5/minute")
 def challenge_admin_mfa(
     request: Request,
+    response: Response,
     payload: TotpCodeRequest,
     user: Annotated[User, Depends(require_admin_role)],
     session: Annotated[UserSession, Depends(require_csrf)],
@@ -406,13 +413,12 @@ def list_security_incidents(
 @router.patch("/security/incidents/{incident_id}")
 def update_security_incident(
     incident_id: uuid.UUID,
-    payload: dict,
+    payload: SecurityIncidentStatusRequest,
     db: DbSession,
     _admin: Annotated[User, Depends(require_admin)],
+    _csrf_session: Annotated[UserSession, Depends(require_csrf)],
 ):
-    state = payload.get("status")
-    if state not in {"new", "reviewing", "resolved", "false_positive"}:
-        raise HTTPException(status_code=422, detail="Invalid incident status")
+    state = payload.status
     row = db.get(SecurityIncident, incident_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Security incident not found")
@@ -802,3 +808,153 @@ def admin_llm_usage_ticket_detail(
         ),
         "calls": calls,
     }
+
+
+# Centralized feature usage limits and user access entitlements.
+class UsageLimitsUpdate(BaseModel):
+    limits: dict[str, int]
+
+
+class UserAccessUpdate(BaseModel):
+    unlimited_access: bool = False
+    limit_overrides: dict[str, int] = Field(default_factory=dict)
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/usage-limits")
+def get_admin_usage_limits(
+    db: DbSession,
+    _admin: Annotated[User, Depends(require_admin)],
+):
+    from app.services.usage_limits import DEFAULT_LIMITS, get_limit_configuration
+    from app.models.user import User as UserModel
+
+    return {
+        "limits": get_limit_configuration(db),
+        "defaults": DEFAULT_LIMITS,
+        "users": [
+            {"id": str(row.id), "email": row.email, "full_name": row.full_name}
+            for row in db.scalars(
+                select(UserModel)
+                .where(UserModel.role != "admin")
+                .order_by(UserModel.email)
+            ).all()
+        ],
+        "timezone": "UTC",
+        "reset_policy": "Daily limits reset at 00:00 UTC.",
+    }
+
+
+@router.put("/usage-limits", dependencies=[Depends(require_csrf)])
+def update_admin_usage_limits(
+    payload: UsageLimitsUpdate,
+    db: DbSession,
+    admin: Annotated[User, Depends(require_admin)],
+):
+    from app.services.usage_limits import DEFAULT_LIMITS
+    from app.models.usage_limits import UsageLimitConfig
+
+    unknown = set(payload.limits) - set(DEFAULT_LIMITS)
+    if unknown:
+        raise HTTPException(
+            422, f"Unknown usage limit keys: {', '.join(sorted(unknown))}"
+        )
+    if any(
+        not isinstance(value, int) or value < 0 for value in payload.limits.values()
+    ):
+        raise HTTPException(422, "Usage limits must be non-negative integers.")
+    if payload.limits.get("workspace_document_size_mb", 20) > 20:
+        raise HTTPException(422, "The hard file-size ceiling is 20 MB.")
+    if payload.limits.get("ticket_attachments_per_request", 1) not in {0, 1}:
+        raise HTTPException(
+            422,
+            "The current upload API accepts one file per request; this setting must be 0 or 1.",
+        )
+    row = db.get(UsageLimitConfig, 1)
+    if row is None:
+        row = UsageLimitConfig(id=1, limits=dict(DEFAULT_LIMITS))
+        db.add(row)
+    current_limits = dict(row.limits or DEFAULT_LIMITS)
+    row.limits = {**dict(DEFAULT_LIMITS), **current_limits, **payload.limits}
+    row.updated_by = admin.id
+    db.commit()
+    return {"limits": row.limits, "timezone": "UTC"}
+
+
+@router.get("/usage-limits/users/{user_id}")
+def get_user_usage_access(
+    user_id: uuid.UUID,
+    db: DbSession,
+    _admin: Annotated[User, Depends(require_admin)],
+):
+    from app.models.usage_limits import UserAccessGrant
+
+    target = db.scalar(select(User).where(User.id == user_id, User.role != "admin"))
+    if target is None:
+        raise HTTPException(404, "User not found.")
+    grant = db.scalar(select(UserAccessGrant).where(UserAccessGrant.user_id == user_id))
+    return {
+        "user": {
+            "id": str(target.id),
+            "email": target.email,
+            "full_name": target.full_name,
+        },
+        "unlimited_access": bool(grant and grant.unlimited_access),
+        "limit_overrides": dict(grant.limit_overrides or {}) if grant else {},
+        "note": grant.note if grant else None,
+    }
+
+
+@router.put("/usage-limits/users/{user_id}", dependencies=[Depends(require_csrf)])
+def update_user_usage_access(
+    user_id: uuid.UUID,
+    payload: UserAccessUpdate,
+    db: DbSession,
+    admin: Annotated[User, Depends(require_admin)],
+):
+    from app.models.usage_limits import UserAccessGrant
+    from app.services.usage_limits import DEFAULT_LIMITS
+
+    target = db.scalar(select(User).where(User.id == user_id, User.role != "admin"))
+    if target is None:
+        raise HTTPException(404, "User not found.")
+    unknown = set(payload.limit_overrides) - set(DEFAULT_LIMITS)
+    if unknown or any(
+        not isinstance(v, int) or v < 0 for v in payload.limit_overrides.values()
+    ):
+        raise HTTPException(
+            422, "Overrides must use known limit keys and non-negative integers."
+        )
+    grant = db.scalar(
+        select(UserAccessGrant)
+        .where(UserAccessGrant.user_id == user_id)
+        .with_for_update()
+    )
+    if grant is None:
+        grant = UserAccessGrant(user_id=user_id)
+        db.add(grant)
+    grant.unlimited_access = payload.unlimited_access
+    grant.limit_overrides = payload.limit_overrides
+    grant.note = payload.note
+    grant.granted_by = admin.id
+    db.commit()
+    return {
+        "user_id": str(user_id),
+        "unlimited_access": grant.unlimited_access,
+        "limit_overrides": grant.limit_overrides,
+        "note": grant.note,
+    }
+
+
+@router.get("/usage-limits/me")
+def get_my_usage_limits(
+    db: DbSession,
+    user: CurrentUser,
+):
+    from app.services.usage_limits import user_usage_summary
+
+    if user.role == "admin":
+        raise HTTPException(
+            403, "Workspace access is not available to administrator accounts."
+        )
+    return user_usage_summary(db, user.id)

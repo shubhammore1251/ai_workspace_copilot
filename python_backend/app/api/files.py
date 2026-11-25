@@ -36,7 +36,11 @@ from app.services.b2_storage import (
 
 from app.schemas.files import FileIngestionResponse, FileExtractionResponse
 from app.services.document_ingestion import delete_file_vectors
-from app.services.content_screening import ContentRejectedError, screen_uploaded_file
+from app.services.content_screening import (
+    ContentRejectedError,
+    ContentScreeningUnavailableError,
+    screen_uploaded_file,
+)
 from tools.web_scraper import scrape_public_page, fetch_public_document
 from app.workers.tasks import ingest_document
 
@@ -53,7 +57,7 @@ router = APIRouter(prefix="/files", tags=["Files"])
 # Upload limits
 MIB = 1024 * 1024
 MAX_UPLOAD_BYTES = 20 * MIB
-MAX_WORKSPACE_SOURCES = 20
+MAX_WORKSPACE_SOURCES = 20  # fallback only; configured limits are authoritative
 MAX_TABULAR_BYTES = 10 * MIB
 MAX_MEDIA_BYTES = 10 * MIB
 
@@ -120,6 +124,11 @@ def reserve_workspace_source_slot(db: Session, user_id: uuid.UUID) -> int:
             status_code=401, detail="Authenticated user no longer exists"
         )
 
+    from app.services.usage_limits import effective_limits
+
+    limits, unlimited = effective_limits(db, user_id)
+    workspace_limit = limits["workspace_documents"]
+
     current_count = (
         db.scalar(
             select(func.count(FileRecord.id)).where(
@@ -132,14 +141,18 @@ def reserve_workspace_source_slot(db: Session, user_id: uuid.UUID) -> int:
         or 0
     )
 
-    if current_count >= MAX_WORKSPACE_SOURCES:
+    if not unlimited and current_count >= workspace_limit:
         raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Workspace source limit reached. You can add up to "
-                f"{MAX_WORKSPACE_SOURCES} knowledge sources; your workspace "
-                f"already contains {current_count}. Delete a source to add another."
-            ),
+            status_code=429,
+            detail={
+                "code": "USAGE_LIMIT_REACHED",
+                "metric": "workspace_documents",
+                "message": "Workspace document limit reached.",
+                "used": current_count,
+                "limit": workspace_limit,
+                "remaining": 0,
+                "timezone": "UTC",
+            },
         )
 
     return current_count
@@ -487,6 +500,44 @@ def get_owned_conversation(
     return conversation
 
 
+def enforce_conversation_attachment_limit(
+    db: Session,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    *,
+    ticket_scope: bool = False,
+) -> None:
+    from app.services.usage_limits import effective_limits
+
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    limits, unlimited = effective_limits(db, user_id)
+    if unlimited:
+        return
+    query = select(func.count(FileRecord.id)).where(
+        FileRecord.user_id == user_id,
+        FileRecord.deletion_status == "active",
+    )
+    if ticket_scope:
+        query = query.where(FileRecord.ticket_conversation_id == conversation_id)
+    else:
+        query = query.where(FileRecord.conversation_id == conversation_id)
+    used = int(db.scalar(query) or 0)
+    limit = limits["conversation_attachments"]
+    if used >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "USAGE_LIMIT_REACHED",
+                "metric": "conversation_attachments",
+                "message": "This conversation has reached its attachment limit.",
+                "used": used,
+                "limit": limit,
+                "remaining": 0,
+                "timezone": "UTC",
+            },
+        )
+
+
 @router.post(
     "",
     response_model=FileMetadataResponse,
@@ -525,6 +576,7 @@ def upload_user_file(
 
         # Verify that the conversation belongs to the authenticated user.
         get_owned_conversation(db, conversation_id, user.id)
+        enforce_conversation_attachment_limit(db, user.id, conversation_id)
 
         # Chat attachments are uploaded before the user message is created.
         # In that staged-upload flow, message_id is intentionally None and
@@ -545,6 +597,22 @@ def upload_user_file(
                 )
 
     if scope == "ticket":
+        from app.services.usage_limits import effective_limits
+
+        upload_limits, upload_unlimited = effective_limits(db, user.id)
+        if not upload_unlimited and upload_limits["ticket_attachments_per_request"] < 1:
+            raise HTTPException(
+                429,
+                detail={
+                    "code": "USAGE_LIMIT_REACHED",
+                    "metric": "ticket_attachments_per_request",
+                    "message": "Ticket attachments are disabled by the current usage limits.",
+                    "used": 0,
+                    "limit": 0,
+                    "remaining": 0,
+                    "timezone": "UTC",
+                },
+            )
         if conversation_id is not None or message_id is not None:
             raise HTTPException(
                 422, "Ticket uploads must not include global conversation identifiers"
@@ -554,6 +622,9 @@ def upload_user_file(
                 422, "ticket_id and ticket_conversation_id are required"
             )
         get_owned_ticket_conversation(db, ticket_id, ticket_conversation_id, user.id)
+        enforce_conversation_attachment_limit(
+            db, user.id, ticket_conversation_id, ticket_scope=True
+        )
         if ticket_message_id is not None:
             message = db.scalar(
                 select(TicketConversationMessage).where(
@@ -591,6 +662,19 @@ def upload_user_file(
     object_key: str | None = None
     uploaded_to_b2 = False
 
+    from app.services.usage_limits import effective_limits
+
+    effective, unlimited = effective_limits(db, user.id)
+    max_upload_bytes = (
+        MAX_UPLOAD_BYTES
+        if unlimited
+        else min(MAX_UPLOAD_BYTES, effective["workspace_document_size_mb"] * MIB)
+    )
+    if max_upload_bytes <= 0:
+        raise HTTPException(
+            429, "File uploads are disabled by the current usage limits."
+        )
+
     try:
         digest = hashlib.sha256()
         size_bytes = 0
@@ -607,10 +691,10 @@ def upload_user_file(
 
                 size_bytes += len(chunk)
 
-                if size_bytes > MAX_UPLOAD_BYTES:
+                if size_bytes > max_upload_bytes:
                     raise HTTPException(
                         status_code=413,
-                        detail="File exceeds the upload limit",
+                        detail=f"File exceeds the current {max_upload_bytes // MIB} MB upload limit",
                     )
 
                 digest.update(chunk)
@@ -630,10 +714,24 @@ def upload_user_file(
             raise HTTPException(422, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        except Exception as exc:
-            logger.exception("File content screening failed; rejecting upload")
+        except ContentScreeningUnavailableError as exc:
+            logger.warning(
+                "File content screening unavailable; rejecting upload: %s",
+                exc,
+                exc_info=True,
+            )
             raise HTTPException(
-                503, "File content screening is temporarily unavailable. Please retry."
+                status_code=503,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            logger.exception(
+                "Unexpected file content screening failure; rejecting upload"
+            )
+            raise HTTPException(
+                503,
+                "File content screening failed unexpectedly. The upload was rejected; "
+                "check backend logs and retry.",
             ) from exc
 
         file_id = uuid.uuid4()
@@ -764,6 +862,7 @@ def ingest_url_source(
                 422, "conversation_id is required for conversation URL sources"
             )
         get_owned_conversation(db, payload.conversation_id, user.id)
+        enforce_conversation_attachment_limit(db, user.id, payload.conversation_id)
         conversation_id = payload.conversation_id
         file_role = "upload"
         artifact_type = "source_data"
@@ -808,9 +907,18 @@ def ingest_url_source(
         raise HTTPException(
             502, "The fetched URL did not return a valid document payload"
         )
-    if len(content) > MAX_UPLOAD_BYTES:
+    from app.services.usage_limits import effective_limits
+
+    effective, unlimited = effective_limits(db, user.id)
+    max_upload_bytes = (
+        MAX_UPLOAD_BYTES
+        if unlimited
+        else min(MAX_UPLOAD_BYTES, effective["workspace_document_size_mb"] * MIB)
+    )
+    if max_upload_bytes <= 0 or len(content) > max_upload_bytes:
         raise HTTPException(
-            413, "The fetched document exceeds the 20 MB ingestion limit"
+            413,
+            f"The fetched document exceeds the current {max_upload_bytes // MIB} MB ingestion limit",
         )
     with tempfile.NamedTemporaryFile(delete=False) as validation_file:
         validation_path = Path(validation_file.name)

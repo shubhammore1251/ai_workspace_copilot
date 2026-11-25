@@ -606,6 +606,32 @@ def list_rules(db: DbSession, user: CurrentUser):
 
 @router.post("/rules", dependencies=[Depends(require_csrf)])
 def create_rule(payload: AutomationRuleCreate, db: DbSession, user: CurrentUser):
+    from app.services.usage_limits import effective_limits
+    from sqlalchemy import func
+
+    db.scalar(select(User.id).where(User.id == user.id).with_for_update())
+    limits, unlimited = effective_limits(db, user.id)
+    existing_rules = int(
+        db.scalar(
+            select(func.count(AutomationRule.id)).where(
+                AutomationRule.user_id == user.id
+            )
+        )
+        or 0
+    )
+    if not unlimited and existing_rules >= limits["automation_rules"]:
+        raise HTTPException(
+            429,
+            detail={
+                "code": "USAGE_LIMIT_REACHED",
+                "metric": "automation_rules",
+                "message": "Automation rule limit reached.",
+                "used": existing_rules,
+                "limit": limits["automation_rules"],
+                "remaining": 0,
+                "timezone": "UTC",
+            },
+        )
     if payload.trigger_event not in SUPPORTED_EVENTS:
         raise HTTPException(422, "Unsupported automation trigger")
     try:

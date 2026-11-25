@@ -181,6 +181,12 @@ def persist_external_ticket(
         # for the same unread non-support email on every polling interval.
         return "skipped", None, "previously_classified_non_support"
 
+    # Stop expensive classification once the user's daily ticket quota is exhausted.
+    # The actual usage event is recorded only if a new ticket is persisted below.
+    from app.services.usage_limits import enforce_limit
+
+    enforce_limit(db, user_id, "tickets_per_day", consume=False)
+
     # New/unprocessed emails are classified using their subject and body.
     # unread in Gmail, so a later classifier/prompt improvement can recover a
     # legitimate support request without deleting its audit event.
@@ -229,6 +235,10 @@ def persist_external_ticket(
     body = normalized["body"]
     triage = normalized["triage"]
     duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
+    if duplicate is None:
+        from app.services.usage_limits import enforce_limit
+
+        enforce_limit(db, user_id, "tickets_per_day")
     history = customer_history(db, user_id, customer_email)
     ticket = SupportTicket(
         user_id=user_id,

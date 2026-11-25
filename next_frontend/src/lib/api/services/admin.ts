@@ -231,3 +231,63 @@ export const adminApi = {
   verifyMfaReplacement: async (code: string) =>
     (await apiClient.post("/admin/mfa/replace/verify", { code })).data,
 };
+
+export type UsageLimitKey =
+  | "workspace_documents"
+  | "workspace_document_size_mb"
+  | "ticket_attachments_per_request"
+  | "conversation_attachments"
+  | "tickets_per_day"
+  | "api_ingestion_batch"
+  | "email_ingestion_per_run"
+  | "chat_messages_per_conversation"
+  | "chat_messages_per_day"
+  | "successful_tool_executions_per_conversation"
+  | "automation_rules";
+
+export type UsageLimitConfiguration = {
+  limits: Record<UsageLimitKey, number>;
+  defaults: Record<UsageLimitKey, number>;
+  users: Array<{ id: string; email: string; full_name: string }>;
+  timezone: "UTC";
+  reset_policy: string;
+};
+
+export type UserUsageAccess = {
+  user: { id: string; email: string; full_name: string };
+  unlimited_access: boolean;
+  limit_overrides: Partial<Record<UsageLimitKey, number>>;
+  note: string | null;
+};
+
+export const usageLimitsAdminApi = {
+  get: async () =>
+    (
+      await apiClient.get<{ data: UsageLimitConfiguration }>(
+        "/admin/usage-limits",
+      )
+    ).data.data,
+  update: async (limits: Record<UsageLimitKey, number>) =>
+    (await apiClient.put("/admin/usage-limits", { limits })).data,
+  getUser: async (userId: string) =>
+    (
+      await apiClient.get<{ data: UserUsageAccess }>(
+        `/admin/usage-limits/users/${userId}`,
+      )
+    ).data.data,
+  updateUser: async (
+    userId: string,
+    payload: {
+      unlimited_access: boolean;
+      limit_overrides: Partial<Record<UsageLimitKey, number>>;
+      note: string | null;
+    },
+  ) =>
+    (await apiClient.put(`/admin/usage-limits/users/${userId}`, payload)).data,
+  myUsage: async () =>
+    (
+      await apiClient.get<{ data: Record<string, unknown> }>(
+        "/admin/usage-limits/me",
+      )
+    ).data.data,
+};

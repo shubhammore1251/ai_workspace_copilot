@@ -139,6 +139,24 @@ function isEmailDraftResponse(message: DisplayMessage): boolean {
     /^\s*Subject:\s*.+\n+\s*Body:\s*/i.test(message.content)
   );
 }
+function isConversationMessageLimitError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as {
+    code?: string;
+    details?: unknown;
+    response?: { data?: { detail?: unknown } };
+  };
+  const detail = candidate.details ?? candidate.response?.data?.detail;
+  return (
+    !!detail &&
+    typeof detail === "object" &&
+    "code" in detail &&
+    (detail as { code?: unknown }).code === "USAGE_LIMIT_REACHED" &&
+    "metric" in detail &&
+    (detail as { metric?: unknown }).metric === "chat_messages_per_conversation"
+  );
+}
+
 export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const [conversations, setConversations] = useState<
     TicketConversationSummary[]
@@ -212,6 +230,12 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [sending, setSending] = useState(false);
+  const [limitReachedConversationId, setLimitReachedConversationId] = useState<
+    string | null
+  >(null);
+  const conversationLimitReached =
+    Boolean(activeConversationId) &&
+    limitReachedConversationId === activeConversationId;
   const [retryingExecutionId, setRetryingExecutionId] = useState<string | null>(
     null,
   );
@@ -246,7 +270,13 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
       try {
         const result = await ticketsApi.conversation(ticketId, id);
+
         setActiveConversationId(result.id);
+        setLimitReachedConversationId(
+          result.usage?.chat_messages_per_conversation?.limit_reached
+            ? result.id
+            : null,
+        );
         setRevisionPendingActionId(null);
         setMessages(Array.isArray(result.messages) ? result.messages : []);
 
@@ -531,7 +561,12 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
     const content = draft.trim();
 
-    if ((!content && selectedFiles.length === 0) || sending) return;
+    if (
+      (!content && selectedFiles.length === 0) ||
+      sending ||
+      conversationLimitReached
+    )
+      return;
 
     const hasAttachments = selectedFiles.length > 0;
     const revisionAction = revisionPendingActionId
@@ -823,6 +858,22 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
 
       setConversations(normalizeConversations(updatedHistory));
     } catch (error) {
+      if (isConversationMessageLimitError(error)) {
+        setLimitReachedConversationId(activeConversationId);
+        setMessages((current) =>
+          current.filter((message) => message.id !== optimisticId),
+        );
+        setSelectedFiles([]);
+        setDraft("");
+        setSelectedToolId("");
+        setSelectedActionName("");
+        setToolPickerOpen(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        toast.error(
+          "This conversation has reached its 20-message limit. Start a new conversation to continue.",
+        );
+        return;
+      }
       setMessages((current) =>
         current.map((message) =>
           message.id === optimisticId
@@ -1047,9 +1098,20 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
   const handleFileSelection = (event: ChangeEvent<HTMLInputElement>) => {
     const incoming = Array.from(event.target.files ?? []);
     if (incoming.length === 0) return;
+
+    const attachmentLimit = 1;
+    const currentCount = selectedFiles.length;
+    if (currentCount + incoming.length > attachmentLimit) {
+      toast.error(
+        `You can attach only ${attachmentLimit} file per message. Remove the existing attachment before adding another.`,
+      );
+      event.target.value = "";
+      return;
+    }
+
     setSelectedToolId("");
     setSelectedActionName("");
-    setSelectedFiles((current) => [...current, ...incoming].slice(0, 10));
+    setSelectedFiles((current) => [...current, ...incoming]);
     event.target.value = "";
   };
 
@@ -1434,8 +1496,11 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                       onClick={handleOpenConversation(conversation.id)}
                       className="min-w-0 flex-1 rounded-md px-1 py-1 text-left"
                     >
-                      <span className="block truncate text-sm font-medium">
-                        {conversation.title || "Ticket investigation"}
+                      <span
+                        className="line-clamp-2 break-words text-sm font-medium leading-snug"
+                        title={conversation.title || "New conversation"}
+                      >
+                        {conversation.title || "New conversation"}
                       </span>
 
                       <span className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -1879,255 +1944,285 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
           onSubmit={sendMessage}
           className="shrink-0 border-t border-border/80 bg-background/95 p-3 backdrop-blur sm:p-4"
         >
-          {selectedFiles.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-2 rounded-xl border border-border/80 bg-card/70 p-2.5">
-              {selectedFiles.map((file, index) => (
-                <span
-                  key={`${file.name}-${index}`}
-                  className="inline-flex max-w-full items-center gap-2 rounded-xl border border-border/80 bg-background px-3 py-2 text-xs shadow-sm"
-                >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <Paperclip className="h-3.5 w-3.5" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block max-w-[220px] truncate font-medium">
-                      {file.name}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground">
-                      {file.size < 1024 * 1024
-                        ? `${Math.max(1, Math.round(file.size / 1024))} KB`
-                        : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}
-                    </span>
-                  </span>
-
-                  <button
-                    type="button"
-                    className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                    aria-label={`Remove ${file.name}`}
-                    onClick={handleRemoveSelectedFile(index)}
-                  >
-                    ×
-                  </button>
+          {conversationLimitReached ? (
+            <div
+              className="flex flex-col items-center gap-3 px-3 py-5 text-center"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex w-full items-center gap-3">
+                <div className="h-px flex-1 bg-border" />
+                <span className="text-[10px] font-semibold tracking-[0.16em] text-muted-foreground">
+                  LIMIT REACHED
                 </span>
-              ))}
+                <div className="h-px flex-1 bg-border" />
+              </div>
+              <p className="max-w-xl text-sm font-medium">
+                You&apos;ve reached the 20-message limit for this conversation.
+              </p>
+              <p className="max-w-xl text-xs text-muted-foreground">
+                Start a new conversation to continue using Ticket Assistant.
+                This conversation remains available to read.
+              </p>
+              <Button type="button" size="sm" onClick={newConversation}>
+                Start a new conversation
+              </Button>
             </div>
-          )}
+          ) : (
+            <>
+              {selectedFiles.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-2 rounded-xl border border-border/80 bg-card/70 p-2.5">
+                  {selectedFiles.map((file, index) => (
+                    <span
+                      key={`${file.name}-${index}`}
+                      className="inline-flex max-w-full items-center gap-2 rounded-xl border border-border/80 bg-background px-3 py-2 text-xs shadow-sm"
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        <Paperclip className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block max-w-[220px] truncate font-medium">
+                          {file.name}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground">
+                          {file.size < 1024 * 1024
+                            ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                            : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}
+                        </span>
+                      </span>
 
-          {toolPickerOpen ? (
-            <div className="mb-3 flex w-full items-center gap-2 rounded-xl border border-border/80 bg-card/80 p-2">
-              <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
-                <Select
-                  value={selectedToolId}
-                  onValueChange={handleToolSelection}
-                  disabled={
-                    sending ||
-                    selectedFiles.length > 0 ||
-                    connectedTools.length === 0
-                  }
-                >
-                  <SelectTrigger
-                    aria-label="Select connected tool"
-                    className="h-10 w-full rounded-xl border-border/80 bg-background text-sm shadow-none sm:w-[210px]"
-                  >
-                    <SelectValue
-                      placeholder={
+                      <button
+                        type="button"
+                        className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        aria-label={`Remove ${file.name}`}
+                        onClick={handleRemoveSelectedFile(index)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {toolPickerOpen ? (
+                <div className="mb-3 flex w-full items-center gap-2 rounded-xl border border-border/80 bg-card/80 p-2">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
+                    <Select
+                      value={selectedToolId}
+                      onValueChange={handleToolSelection}
+                      disabled={
+                        sending ||
+                        selectedFiles.length > 0 ||
                         connectedTools.length === 0
-                          ? "No connected tools"
-                          : "Select a tool"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {connectedTools.map((tool) => (
-                      <SelectItem key={tool.id} value={tool.id}>
-                        {connectorToolLabel(tool)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                <Select
-                  value={selectedActionName}
-                  onValueChange={handleActionSelection}
-                  disabled={
-                    !selectedToolId ||
-                    sending ||
-                    selectedFiles.length > 0 ||
-                    visibleActions.length === 0
-                  }
-                >
-                  <SelectTrigger
-                    aria-label="Select tool action"
-                    className="h-10 min-w-0 w-full flex-1 rounded-xl border-border/80 bg-background text-sm shadow-none"
-                  >
-                    <SelectValue
-                      placeholder={
-                        !selectedToolId
-                          ? "Select a tool first"
-                          : visibleActions.length === 0
-                            ? "No actions available"
-                            : "Select an action"
                       }
                     >
-                      {selectedAction?.label || selectedAction?.name}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {visibleActions.map((action) => (
-                      <SelectItem
-                        key={action.name}
-                        value={action.name}
-                        textValue={action.label || action.name}
+                      <SelectTrigger
+                        aria-label="Select connected tool"
+                        className="h-10 w-full rounded-xl border-border/80 bg-background text-sm shadow-none sm:w-[210px]"
                       >
-                        <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
-                          <span className="truncate font-medium">
-                            {action.label || action.name}
-                          </span>
-                          <span className="line-clamp-2 max-w-[420px] text-xs text-muted-foreground">
-                            {action.description}
-                          </span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="h-9 w-9 shrink-0 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                aria-label="Close tool mode and return to typing"
-                title="Back to typing"
-                onClick={resetToolMode}
-                disabled={sending || Boolean(actionBusy)}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : null}
+                        <SelectValue
+                          placeholder={
+                            connectedTools.length === 0
+                              ? "No connected tools"
+                              : "Select a tool"
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {connectedTools.map((tool) => (
+                          <SelectItem key={tool.id} value={tool.id}>
+                            {connectorToolLabel(tool)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
 
-          {selectedAction &&
-            selectedToolId &&
-            [
-              "GMAIL_SEND_EMAIL",
-              "GMAIL_FETCH_EMAILS",
-              "GMAIL_SEND_DRAFT",
-              "SLACK_LIST_CONVERSATIONS",
-              "SLACK_CHAT_POST_MESSAGE",
-              "SLACK_FETCH_CONVERSATION_HISTORY",
-              "HUBSPOT_SEARCH_TICKETS",
-              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
-              "HUBSPOT_CREATE_TICKET",
-              "HUBSPOT_UPDATE_TICKET",
-              "HUBSPOT_CREATE_NOTE",
-            ].includes(selectedActionName.toUpperCase()) && (
-              <div className="max-h-[min(48vh,460px)] min-h-0 overflow-y-auto overscroll-contain pr-1">
-                <TicketChatActionForm
-                  ticketId={ticketId}
-                  connectionId={selectedToolId}
-                  actionName={selectedActionName}
-                  contactEmail={contactEmail}
-                  conversationId={activeConversationId}
-                  onCompleted={handleActionCompleted}
-                />
-              </div>
-            )}
+                    <Select
+                      value={selectedActionName}
+                      onValueChange={handleActionSelection}
+                      disabled={
+                        !selectedToolId ||
+                        sending ||
+                        selectedFiles.length > 0 ||
+                        visibleActions.length === 0
+                      }
+                    >
+                      <SelectTrigger
+                        aria-label="Select tool action"
+                        className="h-10 min-w-0 w-full flex-1 rounded-xl border-border/80 bg-background text-sm shadow-none"
+                      >
+                        <SelectValue
+                          placeholder={
+                            !selectedToolId
+                              ? "Select a tool first"
+                              : visibleActions.length === 0
+                                ? "No actions available"
+                                : "Select an action"
+                          }
+                        >
+                          {selectedAction?.label || selectedAction?.name}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {visibleActions.map((action) => (
+                          <SelectItem
+                            key={action.name}
+                            value={action.name}
+                            textValue={action.label || action.name}
+                          >
+                            <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+                              <span className="truncate font-medium">
+                                {action.label || action.name}
+                              </span>
+                              <span className="line-clamp-2 max-w-[420px] text-xs text-muted-foreground">
+                                {action.description}
+                              </span>
+                            </div>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="h-9 w-9 shrink-0 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    aria-label="Close tool mode and return to typing"
+                    title="Back to typing"
+                    onClick={resetToolMode}
+                    disabled={sending || Boolean(actionBusy)}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              ) : null}
 
-          {(!selectedAction ||
-            !selectedToolId ||
-            ![
-              "GMAIL_SEND_EMAIL",
-              "GMAIL_FETCH_EMAILS",
-              "GMAIL_SEND_DRAFT",
-              "SLACK_LIST_CONVERSATIONS",
-              "SLACK_CHAT_POST_MESSAGE",
-              "SLACK_FETCH_CONVERSATION_HISTORY",
-              "HUBSPOT_SEARCH_TICKETS",
-              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
-              "HUBSPOT_CREATE_TICKET",
-              "HUBSPOT_UPDATE_TICKET",
-              "HUBSPOT_CREATE_NOTE",
-            ].includes(selectedActionName.toUpperCase())) && (
-            <div className="flex min-w-0 items-end gap-2 rounded-2xl border border-border/80 bg-card px-3 py-2 shadow-sm transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
-                className="hidden"
-                onChange={handleFileSelection}
-              />
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="mb-0.5 h-8 w-8 shrink-0 rounded-lg text-muted-foreground"
-                disabled={sending}
-                onClick={handleAttachClick}
-                aria-label="Attach files"
-              >
-                <Paperclip className="h-4 w-4" />
-              </Button>
-              <Textarea
-                value={draft}
-                onChange={handleDraftChange}
-                placeholder="Ask about this ticket…"
-                rows={1}
-                maxLength={10000}
-                disabled={sending}
-                className="max-h-36 min-h-9 flex-1 resize-none border-0 bg-transparent px-1 py-2 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
-              />
-              {!toolPickerOpen && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="mb-0.5 h-8 shrink-0 rounded-lg px-2.5 text-xs"
-                  disabled={sending || connectedTools.length === 0}
-                  onClick={handleOpenToolPicker}
-                >
-                  <Sparkles className="mr-1.5 h-3.5 w-3.5" /> Use a tool
-                </Button>
-              )}
-              <Button
-                type="submit"
-                size="icon"
-                className="mb-0.5 h-8 w-8 shrink-0 rounded-lg"
-                disabled={
-                  (!draft.trim() && selectedFiles.length === 0) || sending
-                }
-                aria-label="Send message"
-              >
-                {sending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
+              {selectedAction &&
+                selectedToolId &&
+                [
+                  "GMAIL_SEND_EMAIL",
+                  "GMAIL_FETCH_EMAILS",
+                  "GMAIL_SEND_DRAFT",
+                  "SLACK_LIST_CONVERSATIONS",
+                  "SLACK_CHAT_POST_MESSAGE",
+                  "SLACK_FETCH_CONVERSATION_HISTORY",
+                  "HUBSPOT_SEARCH_TICKETS",
+                  "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+                  "HUBSPOT_CREATE_TICKET",
+                  "HUBSPOT_UPDATE_TICKET",
+                  "HUBSPOT_CREATE_NOTE",
+                ].includes(selectedActionName.toUpperCase()) && (
+                  <div className="max-h-[min(48vh,460px)] min-h-0 overflow-y-auto overscroll-contain pr-1">
+                    <TicketChatActionForm
+                      ticketId={ticketId}
+                      connectionId={selectedToolId}
+                      actionName={selectedActionName}
+                      contactEmail={contactEmail}
+                      conversationId={activeConversationId}
+                      onCompleted={handleActionCompleted}
+                      onUsageLimitReached={() =>
+                        setLimitReachedConversationId(activeConversationId)
+                      }
+                    />
+                  </div>
                 )}
-              </Button>
-            </div>
-          )}
 
-          {(!selectedAction ||
-            !selectedToolId ||
-            ![
-              "GMAIL_SEND_EMAIL",
-              "GMAIL_FETCH_EMAILS",
-              "GMAIL_SEND_DRAFT",
-              "SLACK_LIST_CONVERSATIONS",
-              "SLACK_CHAT_POST_MESSAGE",
-              "SLACK_FETCH_CONVERSATION_HISTORY",
-              "HUBSPOT_SEARCH_TICKETS",
-              "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
-              "HUBSPOT_CREATE_TICKET",
-              "HUBSPOT_UPDATE_TICKET",
-              "HUBSPOT_CREATE_NOTE",
-            ].includes(selectedActionName.toUpperCase())) && (
-            <p className="mt-1.5 px-2 text-[10px] text-muted-foreground">
-              Ticket-scoped conversation · recommendations require agent review
-            </p>
-          )}
+              {(!selectedAction ||
+                !selectedToolId ||
+                ![
+                  "GMAIL_SEND_EMAIL",
+                  "GMAIL_FETCH_EMAILS",
+                  "GMAIL_SEND_DRAFT",
+                  "SLACK_LIST_CONVERSATIONS",
+                  "SLACK_CHAT_POST_MESSAGE",
+                  "SLACK_FETCH_CONVERSATION_HISTORY",
+                  "HUBSPOT_SEARCH_TICKETS",
+                  "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+                  "HUBSPOT_CREATE_TICKET",
+                  "HUBSPOT_UPDATE_TICKET",
+                  "HUBSPOT_CREATE_NOTE",
+                ].includes(selectedActionName.toUpperCase())) && (
+                <div className="flex min-w-0 items-end gap-2 rounded-2xl border border-border/80 bg-card px-3 py-2 shadow-sm transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.docx,.txt,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
+                    className="hidden"
+                    onChange={handleFileSelection}
+                  />
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="mb-0.5 h-8 w-8 shrink-0 rounded-lg text-muted-foreground"
+                    disabled={sending}
+                    onClick={handleAttachClick}
+                    aria-label="Attach files"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </Button>
+                  <Textarea
+                    value={draft}
+                    onChange={handleDraftChange}
+                    placeholder="Ask about this ticket…"
+                    rows={1}
+                    maxLength={10000}
+                    disabled={sending}
+                    className="max-h-36 min-h-9 flex-1 resize-none border-0 bg-transparent px-1 py-2 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+                  />
+                  {!toolPickerOpen && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="mb-0.5 h-8 shrink-0 rounded-lg px-2.5 text-xs"
+                      disabled={sending || connectedTools.length === 0}
+                      onClick={handleOpenToolPicker}
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5" /> Use a tool
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    size="icon"
+                    className="mb-0.5 h-8 w-8 shrink-0 rounded-lg"
+                    disabled={
+                      (!draft.trim() && selectedFiles.length === 0) || sending
+                    }
+                    aria-label="Send message"
+                  >
+                    {sending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                  </Button>
+                </div>
+              )}
 
+              {(!selectedAction ||
+                !selectedToolId ||
+                ![
+                  "GMAIL_SEND_EMAIL",
+                  "GMAIL_FETCH_EMAILS",
+                  "GMAIL_SEND_DRAFT",
+                  "SLACK_LIST_CONVERSATIONS",
+                  "SLACK_CHAT_POST_MESSAGE",
+                  "SLACK_FETCH_CONVERSATION_HISTORY",
+                  "HUBSPOT_SEARCH_TICKETS",
+                  "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+                  "HUBSPOT_CREATE_TICKET",
+                  "HUBSPOT_UPDATE_TICKET",
+                  "HUBSPOT_CREATE_NOTE",
+                ].includes(selectedActionName.toUpperCase())) && (
+                <p className="mt-1.5 px-2 text-[10px] text-muted-foreground">
+                  Ticket-scoped conversation · recommendations require agent
+                  review
+                </p>
+              )}
+            </>
+          )}
           {/* {toolPickerOpen && (
             <div className="mt-2 flex justify-end">
               <Button

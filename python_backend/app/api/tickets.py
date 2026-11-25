@@ -86,6 +86,9 @@ answers.
     dependencies=[Depends(require_csrf)],
 )
 def create_ticket(payload: TicketCreate, db: DbSession, user: CurrentUser):
+    from app.services.usage_limits import enforce_limit
+
+    enforce_limit(db, user.id, "tickets_per_day")
     normalized = normalize_ticket_fields(
         subject=payload.subject,
         body=payload.body,
@@ -261,10 +264,47 @@ def sync_hubspot_inbox_tickets(
     db: DbSession,
     user: CurrentUser,
     connection_id: uuid.UUID | None = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(25, ge=1, le=25),
     after: str | None = Query(None, max_length=500),
 ):
     """Manually import a bounded batch of tickets from the user's HubSpot account."""
+    from app.services.usage_limits import effective_limits, current_usage
+
+    limits, unlimited = effective_limits(db, user.id)
+    if not unlimited:
+        remaining = max(
+            0, limits["tickets_per_day"] - current_usage(db, user.id, "tickets_per_day")
+        )
+        if remaining <= 0:
+            from fastapi import HTTPException
+
+            raise HTTPException(
+                429,
+                detail={
+                    "code": "USAGE_LIMIT_REACHED",
+                    "metric": "tickets_per_day",
+                    "message": "Daily ticket ingestion limit reached.",
+                    "used": limits["tickets_per_day"],
+                    "limit": limits["tickets_per_day"],
+                    "remaining": 0,
+                    "timezone": "UTC",
+                },
+            )
+        batch_limit = limits["api_ingestion_batch"]
+        if batch_limit <= 0:
+            raise HTTPException(
+                429,
+                detail={
+                    "code": "USAGE_LIMIT_REACHED",
+                    "metric": "api_ingestion_batch",
+                    "message": "API ticket ingestion is disabled by the current usage limits.",
+                    "used": 0,
+                    "limit": batch_limit,
+                    "remaining": 0,
+                    "timezone": "UTC",
+                },
+            )
+        limit = min(limit, batch_limit, remaining)
     return sync_hubspot_tickets(
         db,
         user.id,
@@ -1031,6 +1071,10 @@ def execute_ticket_chat_structured_action(
         db.add(conversation)
         db.flush()
 
+    from app.services.usage_limits import check_tool_execution_slot
+
+    check_tool_execution_slot(db, user.id, conversation.id)
+
     message = TicketConversationMessage(
         conversation_id=conversation.id,
         role="user",
@@ -1130,6 +1174,21 @@ def get_ticket_intelligence(ticket_id: uuid.UUID, db: DbSession, user: CurrentUs
     }
 
 
+def _conversation_title_from_message(message: str) -> str:
+    """Create a readable short title from the first user-authored turn."""
+    import re
+
+    cleaned = re.sub(r"\\s+", " ", (message or "").strip())
+    cleaned = re.sub(r"^[\\W_]+|[\\W_]+$", "", cleaned)
+    if not cleaned:
+        return "New conversation"
+    words = cleaned.split(" ")
+    title = " ".join(words[:7]).strip()
+    if len(words) > 7:
+        title = f"{title}…"
+    return title[:64]
+
+
 @router.post("/{ticket_id}/conversations", dependencies=[Depends(require_csrf)])
 def create_ticket_conversation(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
     ticket = db.scalar(
@@ -1172,6 +1231,11 @@ def chat_with_ticket(
     )
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket not found.")
+    from app.services.usage_limits import enforce_limit, check_tool_execution_slot
+
+    # Daily quota is charged only for a new user-authored chat turn.
+    if payload.revision_pending_action_id is None:
+        enforce_limit(db, user.id, "chat_messages_per_day")
     if not settings.openai_api_key.strip():
         raise HTTPException(status_code=503, detail="AI service is not configured.")
 
@@ -1198,19 +1262,65 @@ def chat_with_ticket(
             ticket_id=ticket.id,
             user_id=user.id,
             title=(
-                "Ticket investigation"
+                f"Draft {str(payload.draft_request.get('action') or 'action').replace('_', ' ')}"
                 if payload.draft_request is not None
-                else payload.message[:180]
+                else _conversation_title_from_message(payload.message)
             ),
         )
         db.add(conversation)
         db.flush()
 
+    if payload.revision_pending_action_id is None:
+        enforce_limit(
+            db,
+            user.id,
+            "chat_messages_per_conversation",
+            scope_id=str(conversation.id),
+        )
+
+    # The file upload endpoint receives one file per HTTP request, so enforce
+    # the per-chat-message attachment count here against the complete batch of
+    # file IDs submitted with this message. This is the authoritative server
+    # check and cannot be bypassed by uploading files individually.
+    if payload.attachment_file_ids:
+        from app.services.usage_limits import effective_limits
+
+        attachment_limits, attachment_unlimited = effective_limits(db, user.id)
+        attachment_limit = attachment_limits["ticket_attachments_per_request"]
+        unique_attachment_count = len(set(payload.attachment_file_ids))
+        if not attachment_unlimited and unique_attachment_count > attachment_limit:
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "USAGE_LIMIT_REACHED",
+                    "metric": "ticket_attachments_per_request",
+                    "message": (
+                        f"You can attach only {attachment_limit} file per message."
+                        if attachment_limit == 1
+                        else f"You can attach up to {attachment_limit} files per message."
+                    ),
+                    "used": unique_attachment_count,
+                    "limit": attachment_limit,
+                    "remaining": 0,
+                    "timezone": "UTC",
+                },
+            )
+    # Initialize the selected tool values before checking whether this is a
+    # normal tool execution. Revisions inherit these values from the pending
+    # approval below.
+    selected_connection_id = payload.selected_connection_id
+    selected_action_name = payload.selected_action_name
+
+    if (
+        payload.revision_pending_action_id is None
+        and selected_connection_id
+        and selected_action_name
+    ):
+        check_tool_execution_slot(db, user.id, conversation.id)
+
     # Revisions inherit their integration account and action from the pending
     # approval. The client does not need to select the tool again.
     revision_action = None
-    selected_connection_id = payload.selected_connection_id
-    selected_action_name = payload.selected_action_name
     if payload.revision_pending_action_id is not None:
         from app.models.pending_action import PendingAction
 
@@ -1367,6 +1477,18 @@ def chat_with_ticket(
         )
         db.add(user_message)
         db.flush()
+
+        if (conversation.title or "").strip().casefold() in {
+            "",
+            "ticket investigation",
+            "ticket conversation",
+            "new conversation",
+        }:
+            conversation.title = (
+                f"Draft {str(draft_request.get('action') or 'action').replace('_', ' ')}"
+                if draft_request is not None
+                else _conversation_title_from_message(payload.message)
+            )
 
     attachment_ids = list(dict.fromkeys(payload.attachment_file_ids))
     if attachment_ids:
@@ -1670,6 +1792,10 @@ def retry_ticket_chat_tool_execution(
         )
     db.delete(failed_response)
 
+    from app.services.usage_limits import check_tool_execution_slot
+
+    check_tool_execution_slot(db, user.id, conversation.id)
+
     retry_execution = TicketChatExecution(
         ticket_id=original.ticket_id,
         conversation_id=original.conversation_id,
@@ -1963,10 +2089,38 @@ def get_ticket_conversation(
                 },
             )
 
+    from app.services.usage_limits import current_usage, effective_limits
+
+    limits, unlimited_access = effective_limits(db, user.id)
+    conversation_message_usage = current_usage(
+        db,
+        user.id,
+        "chat_messages_per_conversation",
+        str(conversation.id),
+    )
+    conversation_message_limit = limits["chat_messages_per_conversation"]
+    conversation_message_limit_reached = (
+        not unlimited_access
+        and conversation_message_usage >= conversation_message_limit
+    )
+
     return {
         "id": str(conversation.id),
         "ticket_id": str(ticket_id),
         "title": conversation.title,
+        "usage": {
+            "chat_messages_per_conversation": {
+                "used": conversation_message_usage,
+                "limit": None if unlimited_access else conversation_message_limit,
+                "remaining": (
+                    None
+                    if unlimited_access
+                    else max(0, conversation_message_limit - conversation_message_usage)
+                ),
+                "unlimited": unlimited_access,
+                "limit_reached": conversation_message_limit_reached,
+            }
+        },
         "messages": [
             {
                 "id": str(item.id),

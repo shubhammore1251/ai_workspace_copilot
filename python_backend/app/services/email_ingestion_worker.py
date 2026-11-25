@@ -361,23 +361,39 @@ def poll_support_mailboxes(
                 )
             )
 
+            from app.services.usage_limits import effective_limits
+
+            configured_limits, unlimited = effective_limits(db, connection.user_id)
+            email_run_limit = (
+                configured_limits["email_ingestion_per_run"]
+                if not unlimited
+                else MAX_BATCH_SIZE * max(1, max_batches_per_connection)
+            )
+            if email_run_limit <= 0:
+                continue
             effective_batch_size = min(
                 MAX_BATCH_SIZE,
-                max(10, configured_batch_size),
+                max(1, configured_batch_size),
                 batch_size,
+                email_run_limit,
             )
+            fetched_this_run = 0
 
             # Traverse a bounded number of pages per poll.
             # Unread non-support messages must not permanently occupy
             # the first page.
             for _batch_index in range(max(1, max_batches_per_connection)):
+                remaining_run = email_run_limit - fetched_this_run
+                if remaining_run <= 0:
+                    break
                 messages, next_page_token = _fetch_batch(
                     db,
                     connection,
-                    effective_batch_size,
+                    min(effective_batch_size, remaining_run),
                     page_token=page_token,
                 )
 
+                fetched_this_run += len(messages)
                 if not messages:
                     page_token = next_page_token
 

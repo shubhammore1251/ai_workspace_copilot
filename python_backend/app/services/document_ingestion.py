@@ -1,5 +1,6 @@
 import csv
 import logging
+import re
 import tempfile
 import uuid
 
@@ -43,8 +44,8 @@ from app.models.ticket_intelligence import TicketConversation
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "awc_documents"
-CHUNK_SIZE = 1200
-CHUNK_OVERLAP = 200
+CHUNK_SIZE = 2600  # approximately 450-650 tokens for typical support documents
+CHUNK_OVERLAP = 320
 
 
 def get_vector_store(
@@ -101,7 +102,15 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
 
     elif extension == ".docx":
         document = DocxDocument(str(path))
-        paragraph_text = [p.text.strip() for p in document.paragraphs if p.text.strip()]
+        paragraph_text = []
+        for paragraph in document.paragraphs:
+            value = paragraph.text.strip()
+            if not value:
+                continue
+            style_name = str(getattr(paragraph.style, "name", "") or "").casefold()
+            if style_name.startswith(("heading", "title", "subtitle")):
+                value = f"# {value}"
+            paragraph_text.append(value)
         if paragraph_text:
             sections.append(
                 {"text": "\n".join(paragraph_text), "source": "Document text"}
@@ -236,44 +245,212 @@ def extract_sections(path: Path, extension: str) -> list[dict]:
     return sections
 
 
-def split_text(text: str) -> list[str]:
-    """Split text into overlapping chunks without losing characters."""
-    text = text.strip()
+def _is_heading_line(line: str) -> bool:
+    """Detect common PDF/DOCX headings without requiring a layout model."""
+    value = " ".join((line or "").split()).strip()
+    if not value or len(value) > 140:
+        return False
+    if value.startswith(("#", "Article:", "KB ID:", "Section:", "Chapter ")):
+        return True
+    if re.match(r"^(?:\d+(?:\.\d+)*[.)]?\s+)[A-Z]", value):
+        return True
+    words = value.split()
+    if len(words) <= 10 and value.endswith(":"):
+        return True
+    if (
+        len(words) <= 9
+        and value == value.title()
+        and not value.endswith((".", "?", "!"))
+    ):
+        return True
+    return False
 
-    if not text:
+
+def _is_subsection_heading(line: str) -> bool:
+    value = " ".join((line or "").split()).strip()
+    return bool(
+        re.match(
+            r"^(?:symptom|cause|fix|resolution|impact|steps|options|summary|recommendation|note|troubleshooting)\s*:",
+            value,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_primary_heading(line: str) -> bool:
+    value = " ".join((line or "").split()).strip()
+    if value.startswith(("#", "Article:")):
+        return True
+    if value.endswith(":"):
+        return False
+    if re.match(r"^(?:\d+(?:\.\d+)*[.)]?\s+)[A-Z]", value):
+        return True
+    return bool(
+        value
+        and len(value.split()) <= 9
+        and value == value.title()
+        and not value.endswith((".", "?", "!"))
+    )
+
+
+def _paragraph_units(text: str) -> list[str]:
+    """Keep paragraphs and list items intact where possible."""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw_blocks = re.split(r"\n\s*\n", normalized)
+    units: list[str] = []
+    for block in raw_blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        # Preserve short list steps as individual units so chunks do not start
+        # halfway through a troubleshooting procedure.
+        if len(lines) > 1 and all(
+            re.match(r"^(?:[-*•]|\d+[.)])\s+", line) for line in lines
+        ):
+            units.extend(lines)
+        else:
+            units.append("\n".join(lines))
+    return units
+
+
+def split_text(text: str) -> list[str]:
+    """Create overlapping, paragraph-aware chunks with sentence-safe fallbacks."""
+    normalized = (text or "").strip()
+    if not normalized:
         return []
 
-    chunks = []
-    start = 0
+    units = _paragraph_units(normalized)
+    chunks: list[str] = []
+    current = ""
 
-    while start < len(text):
-        end = min(start + CHUNK_SIZE, len(text))
+    def flush() -> None:
+        nonlocal current
+        value = current.strip()
+        if value:
+            chunks.append(value)
+        current = ""
 
-        if end < len(text):
-            boundary = text.rfind("\n", start + CHUNK_SIZE // 2, end)
+    for unit in units:
+        if len(unit) > CHUNK_SIZE:
+            flush()
+            # Oversized paragraphs are split at sentence boundaries first.
+            sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", unit)
+            piece = ""
+            for sentence in sentences:
+                if len(sentence) > CHUNK_SIZE:
+                    if piece:
+                        chunks.append(piece.strip())
+                        piece = ""
+                    position = 0
+                    while position < len(sentence):
+                        end = min(position + CHUNK_SIZE, len(sentence))
+                        if end < len(sentence):
+                            boundary = sentence.rfind(" ", position, end)
+                            if boundary > position:
+                                end = boundary
+                        chunks.append(sentence[position:end].strip())
+                        position = max(end, position + 1)
+                    continue
+                candidate = f"{piece} {sentence}".strip() if piece else sentence
+                if len(candidate) <= CHUNK_SIZE:
+                    piece = candidate
+                else:
+                    if piece:
+                        chunks.append(piece.strip())
+                    piece = sentence
+            if piece:
+                chunks.append(piece.strip())
+            continue
 
-            if boundary > start:
-                end = boundary
+        candidate = f"{current}\n\n{unit}".strip() if current else unit
+        if len(candidate) <= CHUNK_SIZE:
+            current = candidate
+        else:
+            flush()
+            current = unit
 
-        chunk = text[start:end].strip()
+    flush()
 
-        if chunk:
-            chunks.append(chunk)
+    # Add a small tail of the previous chunk for continuity, but only at a
+    # paragraph/word boundary. The main chunk remains independently readable.
+    if len(chunks) <= 1 or CHUNK_OVERLAP <= 0:
+        return chunks
 
-        if end >= len(text):
-            break
+    overlapped: list[str] = []
+    previous = ""
+    for chunk in chunks:
+        if previous:
+            tail = previous[-CHUNK_OVERLAP:]
+            boundary = tail.find("\n")
+            if boundary >= 0:
+                tail = tail[boundary + 1 :]
+            else:
+                boundary = tail.find(" ")
+                if boundary >= 0:
+                    tail = tail[boundary + 1 :]
+            combined = f"{tail.strip()}\n{chunk}".strip()
+            overlapped.append(combined[: CHUNK_SIZE + CHUNK_OVERLAP])
+        else:
+            overlapped.append(chunk)
+        previous = chunk
+    return overlapped
 
-        next_start = end - CHUNK_OVERLAP
-        start = max(start + 1, next_start)
 
-    return chunks
+def _expand_structured_sections(sections: list[dict]) -> list[dict]:
+    """Split extracted pages into article- and subsection-aware sections."""
+    expanded: list[dict] = []
+    for section in sections:
+        lines = str(section.get("text") or "").splitlines()
+        parent_title = str(section.get("section_title") or "")
+        current_title = parent_title
+        current_lines: list[str] = []
+
+        def flush() -> None:
+            nonlocal current_lines
+            body = "\n".join(line for line in current_lines if line).strip()
+            if not body:
+                current_lines = []
+                return
+            item = {**section, "text": body}
+            if current_title:
+                item["section_title"] = current_title
+                item["heading_path"] = current_title
+                if parent_title and parent_title not in body:
+                    item["text"] = f"{parent_title}\n{body}"
+            expanded.append(item)
+            current_lines = []
+
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                current_lines.append("")
+                continue
+            if _is_primary_heading(line):
+                flush()
+                parent_title = line.lstrip("#").strip()
+                current_title = parent_title
+                current_lines = [line]
+                continue
+            if _is_subsection_heading(line) or (
+                _is_heading_line(line) and line.endswith(":")
+            ):
+                flush()
+                label = line.split(":", 1)[0].strip()
+                current_title = f"{parent_title} — {label}" if parent_title else label
+                current_lines = [line]
+                continue
+            current_lines.append(line)
+
+        flush()
+
+    return expanded
 
 
 def build_documents_from_sections(
     file_record: FileRecord,
     sections: list[dict],
 ) -> list[Document]:
-    """Build document chunks with owner, workspace/conversation, and file scope."""
+    """Build structure-aware chunks with owner, scope, and source metadata."""
 
     ticket_conversation_id = getattr(file_record, "ticket_conversation_id", None)
     scope_id = (
@@ -288,7 +465,7 @@ def build_documents_from_sections(
     documents = []
     chunk_index = 0
 
-    for section in sections:
+    for section in _expand_structured_sections(sections):
         for chunk in split_text(section["text"]):
             metadata = {
                 "user_id": str(file_record.user_id),
@@ -317,6 +494,11 @@ def build_documents_from_sections(
 
             if "page" in section:
                 metadata["page"] = section["page"]
+            if section.get("section_title"):
+                metadata["section_title"] = str(section["section_title"])[:240]
+            if section.get("heading_path"):
+                metadata["heading_path"] = str(section["heading_path"])[:500]
+            metadata["chunk_strategy"] = "structure_aware_v2"
 
             if "sheet" in section:
                 metadata["sheet"] = section["sheet"]

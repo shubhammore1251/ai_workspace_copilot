@@ -23,6 +23,7 @@ type Props = {
     conversationId: string,
     executionId: string,
   ) => void | Promise<void>;
+  onUsageLimitReached?: () => void;
 };
 
 export function TicketChatActionForm({
@@ -32,6 +33,7 @@ export function TicketChatActionForm({
   contactEmail,
   conversationId,
   onCompleted,
+  onUsageLimitReached,
 }: Props) {
   const action = actionName.toUpperCase();
   const provider = action.split("_")[0].toLowerCase();
@@ -307,6 +309,18 @@ export function TicketChatActionForm({
       }
       toast.success("Action completed.");
     } catch (error) {
+      const details = (error as { details?: unknown } | null)?.details;
+      if (
+        details &&
+        typeof details === "object" &&
+        "code" in details &&
+        (details as { code?: unknown }).code === "USAGE_LIMIT_REACHED" &&
+        "metric" in details &&
+        (details as { metric?: unknown }).metric ===
+          "chat_messages_per_conversation"
+      ) {
+        onUsageLimitReached?.();
+      }
       toast.error(
         error instanceof Error
           ? error.message
@@ -532,7 +546,7 @@ export function TicketChatActionForm({
     busy,
     drafting,
   };
-  
+
   const actionFieldsHandlers = {
     onAiInstructionsChange: handleAiInstructionsChange,
     onToChange: handleToChange,

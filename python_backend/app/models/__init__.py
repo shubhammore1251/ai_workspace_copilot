@@ -21,6 +21,7 @@ from app.models.insight_snapshot import InsightSnapshot
 from app.models.llm_usage import LLMUsage
 from app.models.llm_model_pricing import LLMModelPricing
 from app.models.security_incident import SecurityIncident
+from app.models.usage_limits import UsageLimitConfig, UserAccessGrant, UsageEvent
 
 __all__ = [
     "User",
@@ -51,5 +52,8 @@ __all__ = [
     "InsightSnapshot",
     "LLMUsage",
     "LLMModelPricing",
-    "SecurityIncident"
+    "SecurityIncident",
+    "UsageLimitConfig",
+    "UserAccessGrant",
+    "UsageEvent",
 ]

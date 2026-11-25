@@ -103,3 +103,7 @@ When working on API integrations:
 
 - [Project overview and local infrastructure](../README.md)
 - [Backend setup, API, migrations, and workers](../python_backend/README.md)
+
+## Usage limits
+
+Workspace Settings displays the current usage allowances. Administrators can configure defaults and per-user access from **Admin → Usage limits & access**. Daily allowances are calculated by the backend in UTC. See the repository-level `USAGE_LIMITS.md` for the initial defaults and verification procedure.

@@ -59,11 +59,12 @@ def get_current_session(
             detail="Authentication required",
         )
 
-    # Refresh the idle timeout at most once per minute. The absolute expiry is
-    # never extended, so activity cannot keep a session alive indefinitely.
+    # Only requests associated with recent foreground user interaction extend
+    # the idle timeout. Background polling/heartbeats must not keep sessions alive.
+    user_activity = request.headers.get("X-User-Activity", "").lower() == "true"
     idle_window = timedelta(minutes=settings.session_idle_minutes)
     refresh_interval = timedelta(minutes=1)
-    if now - session.last_seen_at >= refresh_interval:
+    if user_activity and now - session.last_seen_at >= refresh_interval:
         session.last_seen_at = now
         session.expires_at = min(
             now + idle_window,

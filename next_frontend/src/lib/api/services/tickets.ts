@@ -169,6 +169,15 @@ export interface TicketConversationDetail {
   id: string;
   ticket_id: string;
   title: string;
+  usage?: {
+    chat_messages_per_conversation?: {
+      used: number;
+      limit: number | null;
+      remaining: number | null;
+      unlimited: boolean;
+      limit_reached: boolean;
+    };
+  };
   messages: TicketConversationMessage[];
 }
 

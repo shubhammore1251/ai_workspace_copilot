@@ -118,10 +118,25 @@ def revoke_integration_credential(
 
 @router.post("/webhooks/tickets", response_model=WebhookIngestResponse, status_code=202)
 async def receive_ticket_webhook(request: Request, db: DbSession):
-    body = await request.body()
-    if len(body) > 256_000:
-        raise HTTPException(413, "Webhook payload exceeds 256 KB")
+    # Reject declared oversized payloads before reading, then enforce the same
+    # limit while streaming so missing/incorrect Content-Length cannot bypass it.
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > 256_000:
+                raise HTTPException(413, "Webhook payload exceeds 256 KB")
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid Content-Length header") from exc
+
     credential = authenticate_webhook(request, db)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > 256_000:
+            raise HTTPException(413, "Webhook payload exceeds 256 KB")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     try:
         payload = WebhookTicketPayload.model_validate_json(body)
     except Exception as exc:

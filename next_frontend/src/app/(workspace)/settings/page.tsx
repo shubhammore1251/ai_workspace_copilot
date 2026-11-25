@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/select";
 
 import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
+import { useEffect, useState } from "react";
+import { usageLimitsAdminApi } from "@/lib/api/services/admin";
 
 function FormField({
   label,
@@ -93,6 +95,13 @@ function Row({
 
 export default function SettingsPage() {
   const { session, error } = useWorkspaceSession();
+  const [usage, setUsage] = useState<Record<string, unknown> | null>(null);
+  useEffect(() => {
+    usageLimitsAdminApi
+      .myUsage()
+      .then(setUsage)
+      .catch(() => setUsage(null));
+  }, []);
   const loadError = error
     ? "Unable to load workspace details. Please refresh the page."
     : null;
@@ -103,6 +112,47 @@ export default function SettingsPage() {
         title="Settings"
         description="Ticket sources and AI tool connections are managed on the Connections page."
       />
+
+      <Panel title="Current usage limits">
+        {usage ? (
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              Daily allowances reset at 00:00 UTC. Your browser clock and
+              timezone do not affect usage calculations.
+            </p>
+            {Boolean(usage.unlimited_access) ? (
+              <p className="text-sm font-medium text-emerald-600">
+                Unlimited access is enabled for this account.
+              </p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {Object.entries(
+                  (usage.limits ?? {}) as Record<string, number>,
+                ).map(([key, limit]) => {
+                  const used = (usage.usage ?? {}) as Record<string, number>;
+                  const hasUsage = typeof used[key] === "number";
+                  return (
+                    <div key={key} className="rounded-lg border p-3">
+                      <p className="text-xs capitalize text-muted-foreground">
+                        {key.replaceAll("_", " ")}
+                      </p>
+                      <p className="mt-1 text-sm font-semibold">
+                        {hasUsage
+                          ? `${used[key]} / ${limit}`
+                          : `Up to ${limit}`}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Usage information is currently unavailable.
+          </p>
+        )}
+      </Panel>
 
       <Tabs defaultValue="profile" className="w-full space-y-5">
         <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/60 p-1 sm:w-fit">

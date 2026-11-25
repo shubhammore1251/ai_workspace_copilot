@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import logging
 import uuid
-import ipaddress
-import socket
-from urllib.parse import urlparse
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-import httpx
+from app.services.safe_http import resolve_public_addresses, safe_json_post
 
 from app.models.connector_connection import ConnectorConnection
 from app.models.support_ticket import SupportTicket
@@ -135,52 +132,49 @@ def _send_gmail_thread_reply(
 
 
 def _validate_callback_target(callback_url: str) -> None:
-    """Reject local/private callback destinations to reduce SSRF exposure."""
-    parsed = urlparse(callback_url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    """Reject callback URLs that do not resolve exclusively to public IPs."""
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(callback_url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
         raise ValueError("The configured callback URL is invalid.")
-    hostname = parsed.hostname.rstrip(".").lower()
-    if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
-        raise ValueError("The callback URL cannot target a local host.")
-    try:
-        addresses = {ipaddress.ip_address(hostname)}
-    except ValueError:
-        try:
-            addresses = {
-                ipaddress.ip_address(item[4][0])
-                for item in socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-            }
-        except OSError as exc:
-            raise ValueError("The callback hostname could not be resolved.") from exc
-    if not addresses or any(not address.is_global for address in addresses):
-        raise ValueError("The callback URL resolves to a private or reserved network.")
+    if parsed.port not in (None, 443):
+        raise ValueError("The callback URL must use the default HTTPS port.")
+    resolve_public_addresses(parsed.hostname, 443)
 
 
-def _send_api_callback(callback_url: str, payload: dict[str, Any], ticket_id: uuid.UUID) -> dict[str, Any]:
+def _send_api_callback(
+    callback_url: str, payload: dict[str, Any], ticket_id: uuid.UUID
+) -> dict[str, Any]:
     _validate_callback_target(callback_url)
     try:
-        response = httpx.post(
+        response = safe_json_post(
             callback_url,
-            json=payload,
+            payload,
             headers={
-                "Content-Type": "application/json",
                 "Idempotency-Key": str(ticket_id),
                 "X-AWC-Event": "ticket.reply",
             },
-            timeout=httpx.Timeout(10.0, connect=5.0),
-            follow_redirects=False,
+            timeout=10.0,
         )
-    except httpx.TimeoutException as exc:
-        raise TicketEmailSendError("Callback delivery timed out; its outcome is uncertain.") from exc
-    except httpx.HTTPError as exc:
-        raise TicketEmailSendError("Callback delivery failed; its outcome could not be confirmed.") from exc
-    if 500 <= response.status_code:
+    except (TimeoutError, OSError) as exc:
         raise TicketEmailSendError(
-            f"Callback endpoint returned HTTP {response.status_code}; delivery outcome may be uncertain."
+            "Callback delivery failed or timed out; its outcome is uncertain."
+        ) from exc
+    if 500 <= response.status:
+        raise TicketEmailSendError(
+            f"Callback endpoint returned HTTP {response.status}; delivery outcome may be uncertain."
         )
-    if not 200 <= response.status_code < 300:
-        raise ValueError(f"Callback endpoint rejected the reply with HTTP {response.status_code}.")
-    return {"status_code": response.status_code}
+    if not 200 <= response.status < 300:
+        raise ValueError(
+            f"Callback endpoint rejected the reply with HTTP {response.status}."
+        )
+    return {"status_code": response.status}
 
 
 def send_ticket_reply(
@@ -260,7 +254,9 @@ def send_ticket_reply(
         raise ValueError("A response draft is required.")
     if is_api_ticket:
         if not callback_url:
-            raise ValueError("This API-originated ticket has no callback URL configured.")
+            raise ValueError(
+                "This API-originated ticket has no callback URL configured."
+            )
         _validate_callback_target(callback_url)
         connection = None
         mailbox = None
@@ -275,7 +271,9 @@ def send_ticket_reply(
         try:
             connection_uuid = uuid.UUID(str(connection_id))
         except ValueError as exc:
-            raise ValueError("The original support mailbox reference is invalid.") from exc
+            raise ValueError(
+                "The original support mailbox reference is invalid."
+            ) from exc
 
         connection = db.scalar(
             select(ConnectorConnection).where(
