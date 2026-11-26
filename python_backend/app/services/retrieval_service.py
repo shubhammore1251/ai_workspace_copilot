@@ -504,6 +504,65 @@ def retrieve(
     }
 
 
+def find_named_document_files(
+    db: Session,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    ticket_id: uuid.UUID,
+    name_terms: list[str],
+) -> dict[str, list[str]]:
+    """Find active indexed documents explicitly named by the operator.
+
+    Results are restricted to the user's workspace or the current ticket
+    conversation. No cross-user or cross-ticket document can be selected.
+    """
+    if not name_terms:
+        return {"workspace": [], "conversation": [], "pending": []}
+
+    from sqlalchemy import or_
+
+    name_filters = [
+        FileRecord.original_filename.ilike(f"%{term}%")
+        for term in name_terms
+        if term.strip()
+    ]
+    if not name_filters:
+        return {"workspace": [], "conversation": [], "pending": []}
+
+    rows = db.scalars(
+        select(FileRecord).where(
+            FileRecord.user_id == user_id,
+            FileRecord.deletion_status == "active",
+            or_(*name_filters),
+            or_(
+                (
+                    FileRecord.conversation_id.is_(None)
+                    & FileRecord.ticket_conversation_id.is_(None)
+                    & (FileRecord.file_role == "workspace_document")
+                ),
+                (
+                    (FileRecord.ticket_id == ticket_id)
+                    & (FileRecord.ticket_conversation_id == conversation_id)
+                    & FileRecord.conversation_id.is_(None)
+                ),
+            ),
+        )
+    ).all()
+
+    result = {"workspace": [], "conversation": [], "pending": []}
+    for row in rows:
+        scope = (
+            "workspace"
+            if row.conversation_id is None and row.ticket_conversation_id is None
+            else "conversation"
+        )
+        if row.ingestion_status == "completed":
+            result[scope].append(str(row.id))
+        else:
+            result["pending"].append(str(row.id))
+    return result
+
+
 def retrieve_workspace(
     db: Session,
     user_id: uuid.UUID,
@@ -512,6 +571,7 @@ def retrieve_workspace(
     candidate_k: int = 16,
     result_k: int = 8,
     max_context_chars: int = 12000,
+    preferred_file_ids: list[uuid.UUID | str] | None = None,
 ) -> dict:
     """Retrieve active, indexed workspace documents without requiring a chat."""
     if not query or not query.strip():
@@ -520,6 +580,9 @@ def retrieve_workspace(
         raise ValueError("Retrieval limits must be positive")
 
     file_ids = eligible_file_ids(db, user_id, uuid.UUID(int=0), scope="workspace")
+    if preferred_file_ids:
+        preferred = {str(value) for value in preferred_file_ids}
+        file_ids = [file_id for file_id in file_ids if file_id in preferred]
     if not file_ids:
         return {
             "query": query,
