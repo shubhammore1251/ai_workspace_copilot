@@ -1,6 +1,6 @@
-# AI Workspace Copilot — Frontend
+# Support Copilot — Frontend
 
-Next.js application for the AI Workspace Copilot support workspace and platform administration interface.
+Next.js application for Support Copilot, an AI-assisted support operations workspace for ticket triage, knowledge retrieval, response drafting, and human-reviewed actions.
 
 For product scope and repository setup, see the [root README](../README.md). For API behavior and background services, see the [backend README](../python_backend/README.md).
 
@@ -18,7 +18,7 @@ The exact dependency versions are defined in `package.json` and the lockfile.
 
 - Node.js compatible with the Next.js version in `package.json`.
 - npm.
-- A running AI Workspace Copilot backend for authenticated application features.
+- A running Support Copilot backend for authenticated application features.
 
 ## Setup
 
@@ -32,11 +32,14 @@ Create `.env.local` and configure the backend API root:
 
 ```dotenv
 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1
+NEXT_PUBLIC_SITE_URL=https://support-copilot.shubhammoredev.com
 ```
 
 `NEXT_PUBLIC_API_BASE_URL` is browser-visible configuration, not a secret. Never put API keys, OAuth client secrets, database credentials, or other private values in `NEXT_PUBLIC_*` variables.
 
 If the variable is omitted, the API client has a development fallback. Set it explicitly for deployments so the browser calls the intended backend.
+
+Set `NEXT_PUBLIC_SITE_URL` to `https://support-copilot.shubhammoredev.com` for the production deployment. Keep it set in Vercel's Production environment so canonical metadata, Open Graph URLs, the XML sitemap, and the robots sitemap reference use the final public origin. It is used for canonical metadata, the XML sitemap, and the robots sitemap reference. Do not leave the example value in production.
 
 ## Development
 

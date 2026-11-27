@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { ArrowUpRight, Menu, Headset } from "lucide-react";
 import { ThemeToggle } from "@/components/shared/theme-toggle";
+import { BrandMark } from "../shared/brand-mark";
 
 const navigation = [
   { label: "Who we help", href: "#who-we-help" },
   { label: "Capabilities", href: "#capabilities" },
   { label: "How it works", href: "#workflow" },
   { label: "Human review", href: "#security" },
+  { label: "FAQ", href: "#faq" },
 ];
 
 export function Navbar() {
@@ -21,9 +23,7 @@ export function Navbar() {
           className="flex shrink-0 items-center gap-3"
           aria-label="Support Copilot home"
         >
-          <span className="grid size-9 place-items-center bg-[#5340FE] text-white">
-            <Headset size={18} strokeWidth={1.8} />
-          </span>
+          <BrandMark size={36} className="shrink-0 rounded-lg" />
           <span className="text-[14px] font-semibold tracking-[-0.03em] text-[#191827] dark:text-white">
             Support Copilot
           </span>

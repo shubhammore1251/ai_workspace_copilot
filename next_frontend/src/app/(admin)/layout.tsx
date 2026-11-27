@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { WorkspaceSessionProvider } from "@/components/providers/workspace-session-provider";
+import Link from "next/link";
+import { BrandMark } from "@/components/shared/brand-mark";
 
 export default function AdminRouteLayout({
   children,
@@ -11,12 +14,21 @@ export default function AdminRouteLayout({
       <div className="min-h-screen bg-background">
         <header className="border-b bg-card">
           <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
-            <div>
-              <p className="text-sm font-semibold">AI Workspace Copilot</p>
-              <p className="text-xs text-muted-foreground">
-                Platform administration
-              </p>
-            </div>
+            <Link
+              href="/admin"
+              className="flex items-center gap-3"
+              aria-label="Support Copilot admin home"
+            >
+              <BrandMark size={36} className="shrink-0 rounded-lg" />
+              <span>
+                <span className="block text-sm font-semibold">
+                  Support Copilot
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  Platform administration
+                </span>
+              </span>
+            </Link>
             <span className="rounded-full border px-3 py-1 text-xs font-medium">
               Admin Console
             </span>
@@ -27,3 +39,7 @@ export default function AdminRouteLayout({
     </WorkspaceSessionProvider>
   );
 }
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};

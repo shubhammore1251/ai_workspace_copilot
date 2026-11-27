@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
 
 import { LoginForm } from "@/components/login-form";
 import { CurrentYear } from "@/components/current-year";
+import { BrandMark } from "@/components/shared/brand-mark";
 
 export default function LoginPage() {
   return (
@@ -27,9 +28,7 @@ export default function LoginPage() {
           aria-label="Support Copilot home"
           className="relative z-10 inline-flex w-fit items-center gap-3"
         >
-          <span className="grid size-10 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground">
-            S
-          </span>
+          <BrandMark size={40} className="shrink-0 rounded-xl" />
           <span className="text-lg font-semibold tracking-tight">
             Support Copilot
           </span>
@@ -92,9 +91,7 @@ export default function LoginPage() {
           <div className="w-full max-w-[420px]">
             <div className="mb-9 lg:hidden">
               <Link href="/" className="inline-flex items-center gap-3">
-                <span className="grid size-10 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground">
-                  S
-                </span>
+                <BrandMark size={40} className="shrink-0 rounded-xl" />
                 <span className="text-lg font-semibold tracking-tight">
                   Support Copilot
                 </span>

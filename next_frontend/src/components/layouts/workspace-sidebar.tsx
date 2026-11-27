@@ -39,6 +39,7 @@ import {
 import { useWorkspaceSession } from "@/components/providers/workspace-session-provider";
 import { useLogout } from "@/hooks/use-logout";
 import { useTicketStore } from "@/store/ticket-store";
+import { BrandMark } from "../shared/brand-mark";
 
 const primaryNavigation = [
   { title: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -80,9 +81,7 @@ export function WorkspaceSidebar() {
           aria-label="Support Copilot"
           className="flex min-w-0 items-center gap-2.5 px-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
         >
-          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-            <MessageSquare className="size-[18px]" />
-          </span>
+          <BrandMark size={36} className="shrink-0 rounded-xl shadow-sm" />
 
           <span className="min-w-0 group-data-[collapsible=icon]:hidden">
             <span className="block truncate text-[15px] font-semibold tracking-tight">

@@ -53,6 +53,7 @@ import {
   getWorkspaceSourceLimitMessage,
   MAX_WORKSPACE_SOURCES,
 } from "@/lib/knowledge/workspace-source-limit";
+import { BrandMark } from "../shared/brand-mark";
 
 const categories = [
   {
@@ -282,9 +283,7 @@ export function KnowledgeOnboarding() {
       <header className="border-b border-border/70 bg-background">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
           <div className="flex items-center gap-2.5">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-              <Sparkles className="size-5" />
-            </div>
+            <BrandMark size={36} className="shrink-0 rounded-xl" />
             <div>
               <p className="text-sm font-semibold tracking-tight">
                 Support Copilot

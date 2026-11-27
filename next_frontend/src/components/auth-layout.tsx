@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import { CurrentYear } from "./current-year";
+import { BrandMark } from "./shared/brand-mark";
 
 type AuthLayoutProps = {
   eyebrow: string;
@@ -36,9 +37,7 @@ export function AuthLayout({
           aria-label="Support Copilot home"
           className="relative z-10 inline-flex w-fit items-center gap-3"
         >
-          <span className="grid size-10 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground">
-            S
-          </span>
+          <BrandMark size={40} className="shrink-0 rounded-xl" />
           <span className="text-lg font-semibold tracking-tight">
             Support Copilot
           </span>
@@ -83,9 +82,7 @@ export function AuthLayout({
           <div className="w-full max-w-[420px]">
             <div className="mb-9 lg:hidden">
               <Link href="/" className="inline-flex items-center gap-3">
-                <span className="grid size-10 place-items-center rounded-xl bg-primary text-lg font-bold text-primary-foreground">
-                  S
-                </span>
+                <BrandMark size={40} className="shrink-0 rounded-xl" />
                 <span className="text-lg font-semibold tracking-tight">
                   Support Copilot
                 </span>

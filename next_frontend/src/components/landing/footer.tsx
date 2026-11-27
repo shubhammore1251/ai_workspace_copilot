@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Headset } from "lucide-react";
 import { CurrentYear } from "../current-year";
+import { BrandMark } from "../shared/brand-mark";
 
 export function Footer() {
   return (
@@ -8,9 +8,7 @@ export function Footer() {
       <div className="mx-auto grid max-w-[1440px] gap-12 px-5 py-14 sm:px-8 md:grid-cols-[2fr_1fr_1fr] lg:px-14">
         <div>
           <Link href="/" className="inline-flex items-center gap-3">
-            <span className="grid size-9 place-items-center bg-[#5340FE] text-white">
-              <Headset size={17} />
-            </span>
+            <BrandMark size={36} className="shrink-0 rounded-lg" />
             <span className="text-sm font-semibold tracking-[-0.03em] text-[#191827] dark:text-white">
               Support Copilot
             </span>
@@ -27,6 +25,7 @@ export function Footer() {
             { label: "Capabilities", href: "#capabilities" },
             { label: "How it works", href: "#workflow" },
             { label: "Human review", href: "#security" },
+            { label: "FAQ", href: "#faq" },
           ]}
         />
         <FooterColumn
