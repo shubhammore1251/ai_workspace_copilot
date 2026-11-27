@@ -2,6 +2,8 @@ import secrets
 import uuid
 import hmac
 import hashlib
+import base64
+import json
 
 from datetime import datetime, timezone, timedelta
 from typing import Annotated
@@ -39,6 +41,10 @@ from app.schemas.auth import (
     EmailRequest,
     LoginRequest,
     MessageResponse,
+    FlowStartResponse,
+    RouteTokenRequest,
+    RouteTokenResponse,
+    VerifyResetOtpRequest,
     OtpRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -107,21 +113,99 @@ def clear_session_cookie(response: Response) -> None:
     )
 
 
-def _issue_otp(db: Session, user: User, purpose: str) -> str:
-    now = _now()
+def _route_token(payload: dict) -> str:
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    encoded = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    signature = hmac.new(
+        settings.csrf_secret_key.encode(),
+        b"awc-route-access:" + encoded.encode(),
+        hashlib.sha256,
+    ).digest()
+    return encoded + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
 
+
+def _decode_route_token(token: str, expected_purpose: str) -> dict:
+    try:
+        encoded, supplied_signature = token.split(".", 1)
+        expected_signature = hmac.new(
+            settings.csrf_secret_key.encode(),
+            b"awc-route-access:" + encoded.encode(),
+            hashlib.sha256,
+        ).digest()
+        supplied = base64.urlsafe_b64decode(
+            supplied_signature + "=" * (-len(supplied_signature) % 4)
+        )
+        if not hmac.compare_digest(expected_signature, supplied):
+            raise ValueError("signature")
+        raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        data = json.loads(raw)
+        if data.get("purpose") != expected_purpose or int(data.get("exp", 0)) <= int(
+            _now().timestamp()
+        ):
+            raise ValueError("expired or wrong purpose")
+        return data
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise HTTPException(
+            status_code=403, detail="Invalid or expired access link"
+        ) from None
+
+
+def _make_route_token(
+    email: str, purpose: str, expires_at: datetime, otp_id: str | None = None
+) -> str:
+    payload = {"email": email, "purpose": purpose, "exp": int(expires_at.timestamp())}
+    if otp_id:
+        payload["otp_id"] = otp_id
+    return _route_token(payload)
+
+
+def _validate_otp_record(
+    db: Session, user: User, purpose: str, code: str, otp_id: str | None = None
+) -> EmailOtp:
+    now = _now()
+    query = select(EmailOtp).where(
+        EmailOtp.user_id == user.id,
+        EmailOtp.purpose == purpose,
+        EmailOtp.consumed_at.is_(None),
+    )
+    if otp_id:
+        try:
+            parsed_otp_id = uuid.UUID(otp_id)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=403, detail="Invalid or expired access link"
+            ) from None
+        query = query.where(EmailOtp.id == parsed_otp_id)
+    record = db.scalar(query.order_by(EmailOtp.created_at.desc()).with_for_update())
+    if (
+        record is None
+        or record.expires_at <= now
+        or record.attempts >= settings.email_otp_max_attempts
+    ):
+        raise HTTPException(
+            status_code=400, detail="Invalid or expired verification code"
+        )
+    submitted_hash = hmac.new(
+        settings.csrf_secret_key.encode(), code.encode(), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(record.code_hash, submitted_hash):
+        record.attempts += 1
+        db.commit()
+        raise HTTPException(
+            status_code=400, detail="Invalid or expired verification code"
+        )
+    return record
+
+
+def _issue_otp(db: Session, user: User, purpose: str) -> tuple[str, EmailOtp]:
+    now = _now()
     latest_otp = db.scalar(
         select(EmailOtp)
-        .where(
-            EmailOtp.user_id == user.id,
-            EmailOtp.purpose == purpose,
-        )
+        .where(EmailOtp.user_id == user.id, EmailOtp.purpose == purpose)
         .order_by(EmailOtp.created_at.desc())
         .limit(1)
     )
-
     previous_hash = latest_otp.code_hash if latest_otp else None
-
     db.execute(
         update(EmailOtp)
         .where(
@@ -131,95 +215,48 @@ def _issue_otp(db: Session, user: User, purpose: str) -> str:
         )
         .values(consumed_at=now)
     )
-
     while True:
         code = f"{secrets.randbelow(1_000_000):06d}"
-
         code_hash = hmac.new(
-            settings.csrf_secret_key.encode("utf-8"),
-            code.encode("utf-8"),
-            hashlib.sha256,
+            settings.csrf_secret_key.encode(), code.encode(), hashlib.sha256
         ).hexdigest()
-
         if code_hash != previous_hash:
             break
-
-    db.add(
-        EmailOtp(
-            user_id=user.id,
-            purpose=purpose,
-            code_hash=code_hash,
-            expires_at=now + timedelta(minutes=settings.email_otp_expiry_minutes),
-        )
+    record = EmailOtp(
+        user_id=user.id,
+        purpose=purpose,
+        code_hash=code_hash,
+        expires_at=now + timedelta(minutes=settings.email_otp_expiry_minutes),
     )
-
+    db.add(record)
     db.commit()
-    return code
+    db.refresh(record)
+    return code, record
 
 
-def _send_otp(db: Session, user: User, purpose: str) -> None:
-    code = _issue_otp(db, user, purpose)
-
+def _send_otp(db: Session, user: User, purpose: str) -> str:
+    code, record = _issue_otp(db, user, purpose)
     try:
-        send_otp_email(
-            recipient=user.email,
-            code=code,
-            purpose=purpose,
-        )
+        send_otp_email(recipient=user.email, code=code, purpose=purpose)
     except Exception as exc:
-        # Keep the account/token so the user can request another code;
-        # never expose SMTP details.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Email delivery is temporarily unavailable. Please try again shortly.",
         ) from exc
+    return _make_route_token(user.email, purpose, record.expires_at, str(record.id))
 
 
-def _consume_otp(db: Session, user: User, purpose: str, code: str) -> None:
-    now = _now()
-
-    record = db.scalar(
-        select(EmailOtp)
-        .where(
-            EmailOtp.user_id == user.id,
-            EmailOtp.purpose == purpose,
-            EmailOtp.consumed_at.is_(None),
-        )
-        .order_by(EmailOtp.created_at.desc())
-        .with_for_update()
-    )
-
-    if (
-        record is None
-        or record.expires_at <= now
-        or record.attempts >= settings.email_otp_max_attempts
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired verification code",
-        )
-
-    submitted_hash = hmac.new(
-        settings.csrf_secret_key.encode("utf-8"),
-        code.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-    if not hmac.compare_digest(record.code_hash, submitted_hash):
-        record.attempts += 1
-        db.commit()
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired verification code",
-        )
-
-    record.consumed_at = now
+def _consume_otp(
+    db: Session, user: User, purpose: str, code: str, otp_id: str | None = None
+) -> EmailOtp:
+    record = _validate_otp_record(db, user, purpose, code, otp_id)
+    record.consumed_at = _now()
+    return record
 
 
 @router.post(
     "/register",
-    response_model=MessageResponse,
+    response_model=FlowStartResponse,
     status_code=status.HTTP_201_CREATED,
 )
 @limiter.limit("5/minute")
@@ -228,7 +265,7 @@ def register(
     request: Request,
     response: Response,
     db: DbSession,
-) -> MessageResponse:
+) -> FlowStartResponse:
     require_origin(request)
 
     email = str(payload.email).strip().lower()
@@ -244,6 +281,7 @@ def register(
         email=email,
         password_hash=hash_password(payload.password),
         is_email_verified=False,
+        onboarding_status="pending",
     )
 
     db.add(user)
@@ -264,10 +302,11 @@ def register(
             detail="Unable to register with these details",
         ) from None
 
-    _send_otp(db, user, EMAIL_VERIFICATION)
+    route_token = _send_otp(db, user, EMAIL_VERIFICATION)
 
-    return MessageResponse(
-        message="Account created. Verification code sent to your email."
+    return FlowStartResponse(
+        message="Account created. Verification code sent to your email.",
+        route_token=route_token,
     )
 
 
@@ -281,9 +320,11 @@ def verify_email(
 ) -> AuthResponse:
     require_origin(request)
 
-    user = db.scalar(
-        select(User).where(User.email == str(payload.email).strip().lower())
-    )
+    token_data = _decode_route_token(payload.route_token, EMAIL_VERIFICATION)
+    email = str(payload.email).strip().lower()
+    if token_data.get("email") != email:
+        raise HTTPException(status_code=403, detail="Invalid or expired access link")
+    user = db.scalar(select(User).where(User.email == email))
 
     if user is None or user.is_email_verified:
         raise HTTPException(
@@ -291,7 +332,7 @@ def verify_email(
             detail="Invalid or expired verification code",
         )
 
-    _consume_otp(db, user, EMAIL_VERIFICATION, payload.code)
+    _consume_otp(db, user, EMAIL_VERIFICATION, payload.code, token_data.get("otp_id"))
     user.is_email_verified = True
 
     _, raw_token = create_session(db, user, request)
@@ -305,25 +346,27 @@ def verify_email(
     )
 
 
-@router.post("/resend-verification", response_model=MessageResponse)
+@router.post("/resend-verification", response_model=FlowStartResponse)
 @limiter.limit("3/10 minutes")
 def resend_verification(
     payload: EmailRequest,
     request: Request,
     response: Response,
     db: DbSession,
-) -> MessageResponse:
+) -> FlowStartResponse:
     require_origin(request)
 
     user = db.scalar(
         select(User).where(User.email == str(payload.email).strip().lower())
     )
 
-    if user is not None and not user.is_email_verified:
-        _send_otp(db, user, EMAIL_VERIFICATION)
-
-    return MessageResponse(
-        message="If the account requires verification, a code has been sent."
+    if user is None or user.is_email_verified:
+        raise HTTPException(
+            status_code=400, detail="Unable to resend verification code"
+        )
+    token = _send_otp(db, user, EMAIL_VERIFICATION)
+    return FlowStartResponse(
+        message="A new verification code has been sent.", route_token=token
     )
 
 
@@ -384,14 +427,14 @@ def login(
     )
 
 
-@router.post("/forgot-password", response_model=MessageResponse)
+@router.post("/forgot-password", response_model=FlowStartResponse)
 @limiter.limit("3/10 minutes")
 def forgot_password(
     payload: EmailRequest,
     request: Request,
     response: Response,
     db: DbSession,
-) -> MessageResponse:
+) -> FlowStartResponse:
     require_origin(request)
 
     user = db.scalar(
@@ -399,48 +442,123 @@ def forgot_password(
     )
 
     if user is not None and user.is_active and user.is_email_verified:
-        _send_otp(db, user, PASSWORD_RESET)
-
-    return MessageResponse(
-        message="If an eligible account exists, a password reset code has been sent."
+        token = _send_otp(db, user, PASSWORD_RESET)
+    else:
+        token = _make_route_token(
+            str(payload.email).strip().lower(),
+            PASSWORD_RESET,
+            _now() + timedelta(minutes=settings.email_otp_expiry_minutes),
+        )
+    return FlowStartResponse(
+        message="If an eligible account exists, a password reset code has been sent.",
+        route_token=token,
     )
+
+
+@router.post("/route-access", response_model=RouteTokenResponse)
+@limiter.limit("30/minute")
+def validate_route_access(
+    payload: RouteTokenRequest, request: Request, response: Response, db: DbSession
+) -> RouteTokenResponse:
+    require_origin(request)
+    try:
+        data = _decode_route_token(payload.token, EMAIL_VERIFICATION)
+    except HTTPException:
+        try:
+            data = _decode_route_token(payload.token, PASSWORD_RESET)
+        except HTTPException:
+            data = _decode_route_token(payload.token, "password_reset_confirm")
+    if data.get("otp_id"):
+        try:
+            otp_id = uuid.UUID(data["otp_id"])
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=403, detail="Invalid or expired access link"
+            ) from None
+        record = db.scalar(
+            select(EmailOtp).where(
+                EmailOtp.id == otp_id,
+                EmailOtp.purpose == data["purpose"]
+                if data["purpose"] in {EMAIL_VERIFICATION, PASSWORD_RESET}
+                else EmailOtp.purpose == PASSWORD_RESET,
+                EmailOtp.consumed_at.is_(None),
+                EmailOtp.expires_at > _now(),
+                EmailOtp.attempts < settings.email_otp_max_attempts,
+            )
+        )
+        user = db.get(User, record.user_id) if record else None
+        if record is None or user is None or user.email != data.get("email"):
+            raise HTTPException(
+                status_code=403, detail="Invalid or expired access link"
+            )
+    return RouteTokenResponse(valid=True, email=data["email"], purpose=data["purpose"])
+
+
+@router.post("/verify-password-reset", response_model=FlowStartResponse)
+@limiter.limit("10/minute")
+def verify_password_reset(
+    payload: VerifyResetOtpRequest, request: Request, response: Response, db: DbSession
+) -> FlowStartResponse:
+    require_origin(request)
+    data = _decode_route_token(payload.route_token, PASSWORD_RESET)
+    email = str(payload.email).strip().lower()
+    if data.get("email") != email:
+        raise HTTPException(status_code=403, detail="Invalid or expired access link")
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not user.is_active or not user.is_email_verified:
+        raise HTTPException(
+            status_code=400, detail="Invalid or expired verification code"
+        )
+    record = _validate_otp_record(
+        db, user, PASSWORD_RESET, payload.code, data.get("otp_id")
+    )
+    token = _make_route_token(
+        email, "password_reset_confirm", record.expires_at, str(record.id)
+    )
+    return FlowStartResponse(message="Verification successful.", route_token=token)
 
 
 @router.post("/reset-password", response_model=MessageResponse)
 @limiter.limit("5/10 minutes")
 def reset_password(
-    payload: ResetPasswordRequest,
-    request: Request,
-    response: Response,
-    db: DbSession,
+    payload: ResetPasswordRequest, request: Request, response: Response, db: DbSession
 ) -> MessageResponse:
     require_origin(request)
-
-    user = db.scalar(
-        select(User).where(User.email == str(payload.email).strip().lower())
-    )
-
+    data = _decode_route_token(payload.route_token, "password_reset_confirm")
+    email = data.get("email", "")
+    user = db.scalar(select(User).where(User.email == email))
     if user is None or not user.is_active or not user.is_email_verified:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset access")
+    try:
+        otp_id = uuid.UUID(data["otp_id"])
+    except (KeyError, ValueError, TypeError):
         raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired reset code",
+            status_code=403, detail="Invalid or expired reset access"
+        ) from None
+    record = db.scalar(
+        select(EmailOtp)
+        .where(
+            EmailOtp.id == otp_id,
+            EmailOtp.user_id == user.id,
+            EmailOtp.purpose == PASSWORD_RESET,
+            EmailOtp.consumed_at.is_(None),
         )
-
-    _consume_otp(db, user, PASSWORD_RESET, payload.code)
-
+        .with_for_update()
+    )
+    if (
+        record is None
+        or record.expires_at <= _now()
+        or record.attempts >= settings.email_otp_max_attempts
+    ):
+        raise HTTPException(status_code=403, detail="Invalid or expired reset access")
+    record.consumed_at = _now()
     user.password_hash = hash_password(payload.new_password)
-
     db.execute(
         update(UserSession)
-        .where(
-            UserSession.user_id == user.id,
-            UserSession.revoked_at.is_(None),
-        )
+        .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
         .values(revoked_at=_now())
     )
-
     db.commit()
-
     return MessageResponse(message="Password reset successfully. Please sign in again.")
 
 

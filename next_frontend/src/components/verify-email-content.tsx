@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authApi } from "@/lib/api/services/auth";
+import { authApi, type RouteAccessResult } from "@/lib/api/services/auth";
 import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z.object({
@@ -24,9 +24,10 @@ type Values = z.infer<typeof schema>;
 export function VerifyEmailForm() {
   const router = useRouter();
   const params = useSearchParams();
+  const token = params.get("token") ?? "";
+  const [access, setAccess] = useState<RouteAccessResult | null>(null);
+  const [checking, setChecking] = useState(true);
   const [resending, setResending] = useState(false);
-  const purpose = params.get("purpose") === "reset" ? "reset" : "signup";
-  const email = params.get("email")?.trim().toLowerCase() ?? "";
   const {
     register,
     handleSubmit,
@@ -37,19 +38,53 @@ export function VerifyEmailForm() {
     defaultValues: { code: "" },
   });
 
-  const onSubmit = async ({ code }: Values) => {
-    if (!email) {
-      toast.error("Email address is missing. Please restart the process.");
+  useEffect(() => {
+    let active = true;
+    if (!token) {
+      router.replace("/login");
       return;
     }
+    authApi
+      .validateRouteAccess(token)
+      .then((result) => {
+        if (!active) return;
+        if (
+          !result.valid ||
+          !["email_verification", "password_reset"].includes(result.purpose)
+        ) {
+          router.replace("/login");
+          return;
+        }
+        setAccess(result);
+      })
+      .catch(() => router.replace("/login"))
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, router]);
+
+  const onSubmit = async ({ code }: Values) => {
+    if (!access) return;
     try {
-      if (purpose === "signup") {
-        await authApi.verifyEmail({ email, code });
+      if (access.purpose === "email_verification") {
+        await authApi.verifyEmail({
+          email: access.email,
+          code,
+          route_token: token,
+        });
         toast.success("Email verified. Your workspace is ready to set up.");
         router.replace("/onboarding/knowledge");
       } else {
-        router.push(
-          `/reset-password?email=${encodeURIComponent(email)}&code=${encodeURIComponent(code)}`,
+        const result = await authApi.verifyPasswordReset({
+          email: access.email,
+          code,
+          route_token: token,
+        });
+        router.replace(
+          `/reset-password?token=${encodeURIComponent(result.route_token)}`,
         );
       }
     } catch (error) {
@@ -63,11 +98,16 @@ export function VerifyEmailForm() {
   };
 
   const resend = async () => {
-    if (!email || resending) return;
+    if (!access || resending) return;
     setResending(true);
     try {
-      if (purpose === "signup") await authApi.resendVerification(email);
-      else await authApi.forgotPassword(email);
+      const result =
+        access.purpose === "email_verification"
+          ? await authApi.resendVerification(access.email)
+          : await authApi.forgotPassword(access.email);
+      router.replace(
+        `/verify-email?token=${encodeURIComponent(result.route_token)}`,
+      );
       toast.success("A new code has been requested. Check your email.");
     } catch (error) {
       toast.error(
@@ -79,6 +119,13 @@ export function VerifyEmailForm() {
       setResending(false);
     }
   };
+
+  if (checking || !access)
+    return (
+      <div className="flex h-40 items-center justify-center">
+        <Loader2 className="size-5 animate-spin" />
+      </div>
+    );
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
@@ -108,14 +155,11 @@ export function VerifyEmailForm() {
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
         Enter the 6-digit code sent to{" "}
-        <span className="font-medium text-foreground">
-          {email || "your email address"}
-        </span>
-        .
+        <span className="font-medium text-foreground">{access.email}</span>.
       </p>
       <Button
         type="submit"
-        disabled={isSubmitting || !email}
+        disabled={isSubmitting}
         className="h-12 w-full gap-2"
       >
         {isSubmitting ? (
@@ -123,7 +167,7 @@ export function VerifyEmailForm() {
             <Loader2 className="size-4 animate-spin" />
             Verifying...
           </>
-        ) : purpose === "signup" ? (
+        ) : access.purpose === "email_verification" ? (
           "Verify email"
         ) : (
           "Continue"
@@ -131,7 +175,7 @@ export function VerifyEmailForm() {
       </Button>
       <button
         type="button"
-        disabled={resending || !email}
+        disabled={resending}
         onClick={resend}
         className="w-full text-center text-sm font-medium text-primary hover:underline disabled:opacity-50"
       >

@@ -8,10 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  authApi,
-  type CurrentSessionResult,
-} from "@/lib/api/services/auth";
+import { authApi, type CurrentSessionResult } from "@/lib/api/services/auth";
 
 type WorkspaceSessionContextValue = {
   session: CurrentSessionResult | null;
@@ -59,8 +56,31 @@ export function WorkspaceSessionProvider({
         if (active) setIsLoading(false);
       });
 
+    const validateSession = () => {
+      if (document.visibilityState !== "visible") return;
+      authApi
+        .session()
+        .then((result) => {
+          if (!active) return;
+          if (!result?.user?.id || !result.session)
+            throw new Error("Invalid session");
+          setSession(result);
+          setError(null);
+        })
+        .catch((cause: unknown) => {
+          if (!active) return;
+          setSession(null);
+          setError(
+            cause instanceof Error ? cause : new Error("Session expired."),
+          );
+        });
+    };
+    window.addEventListener("focus", validateSession);
+    document.addEventListener("visibilitychange", validateSession);
     return () => {
       active = false;
+      window.removeEventListener("focus", validateSession);
+      document.removeEventListener("visibilitychange", validateSession);
     };
   }, []);
 

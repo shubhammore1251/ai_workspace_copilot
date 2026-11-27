@@ -36,12 +36,12 @@ export function ForgotPasswordForm() {
   const onSubmit = async (values: Values) => {
     const email = values.email.trim().toLowerCase();
     try {
-      await authApi.forgotPassword(email);
+      const result = await authApi.forgotPassword(email);
       toast.success(
         "If the account exists, a password reset code has been sent.",
       );
       router.push(
-        `/verify-email?email=${encodeURIComponent(email)}&purpose=reset`,
+        `/verify-email?token=${encodeURIComponent(result.route_token)}`,
       );
     } catch (error) {
       const message =

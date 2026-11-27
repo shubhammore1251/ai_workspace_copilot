@@ -3,6 +3,7 @@ import logging
 import re
 import tempfile
 import uuid
+from datetime import datetime, timezone
 
 import pandas as pd
 from pathlib import Path
@@ -553,6 +554,7 @@ def update_ingestion_progress(
     }
     record.artifact_metadata = metadata
     record.ingestion_status = status
+    record.last_ingestion_heartbeat = datetime.now(timezone.utc)
     db.commit()
 
 
@@ -879,6 +881,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
                 }
                 current_record.artifact_metadata = metadata
                 current_record.ingestion_status = "failed"
+                current_record.last_ingestion_heartbeat = datetime.now(timezone.utc)
 
             db.commit()
 

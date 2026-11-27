@@ -11,6 +11,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useRouter } from "next/navigation";
+import { authApi } from "@/lib/api/services/auth";
+import { toast } from "sonner";
 import {
   BookOpen,
   Check,
@@ -87,21 +89,31 @@ export function KnowledgeOnboarding() {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<KnowledgeFile[]>([]);
+  const fileIdsRef = useRef<string[]>([]);
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
+  // Onboarding starts with a clean, session-local list. Existing workspace
+  // knowledge remains available in the regular Knowledge page after setup.
   const refresh = useCallback(async () => {
+    const ids = fileIdsRef.current;
+    if (!ids.length) {
+      setLoading(false);
+      return;
+    }
     try {
-      const result = await filesApi.list({ scope: "workspace" });
+      const result = await Promise.all(
+        ids.map((id) => filesApi.detail(id, { scope: "workspace" })),
+      );
       setFiles(result);
     } catch (error) {
       setErrors([
         error instanceof Error
           ? error.message
-          : "Unable to load workspace knowledge.",
+          : "Unable to refresh onboarding uploads.",
       ]);
     } finally {
       setLoading(false);
@@ -170,6 +182,8 @@ export function KnowledgeOnboarding() {
         form.append("scope", "workspace");
         const uploaded = await filesApi.upload(form);
         currentSourceCount += 1;
+        fileIdsRef.current = [...fileIdsRef.current, uploaded.id];
+        setFiles((current) => [...current, uploaded]);
         await filesApi.ingest(uploaded.id, { scope: "workspace" });
       } catch (error) {
         validationErrors.push(
@@ -203,7 +217,12 @@ export function KnowledgeOnboarding() {
     setSubmitting(true);
     setErrors([]);
     try {
-      await filesApi.ingestUrl({ url: parsed.toString(), scope: "workspace" });
+      const created = await filesApi.ingestUrl({
+        url: parsed.toString(),
+        scope: "workspace",
+      });
+      fileIdsRef.current = [...fileIdsRef.current, created.id];
+      setFiles((current) => [...current, created]);
       setUrl("");
       await refresh();
     } catch (error) {
@@ -236,6 +255,7 @@ export function KnowledgeOnboarding() {
   const remove = async (file: KnowledgeFile) => {
     try {
       await filesApi.delete(file.id, { scope: "workspace" });
+      fileIdsRef.current = fileIdsRef.current.filter((id) => id !== file.id);
       setFiles((current) => current.filter((item) => item.id !== file.id));
     } catch (error) {
       setErrors([
@@ -271,7 +291,23 @@ export function KnowledgeOnboarding() {
   const handleAddUrlClick = () => void addUrl();
   const handleRetry = (file: KnowledgeFile) => () => void retry(file);
   const handleRemove = (file: KnowledgeFile) => () => void remove(file);
-  const handleReturnToDashboard = () => router.replace("/dashboard");
+  const [leavingOnboarding, setLeavingOnboarding] = useState(false);
+  const handleReturnToDashboard = async (action: "skip" | "complete") => {
+    if (leavingOnboarding) return;
+    setLeavingOnboarding(true);
+    try {
+      if (action === "skip") await authApi.skipOnboarding();
+      else await authApi.completeOnboarding();
+      router.replace("/dashboard");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Unable to save onboarding status.",
+      );
+      setLeavingOnboarding(false);
+    }
+  };
 
   const orderedFiles = useMemo(
     () => [...files].sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -686,7 +722,11 @@ export function KnowledgeOnboarding() {
         </div>
 
         <footer className="mt-8 flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
-          <Button variant="ghost" onClick={handleReturnToDashboard}>
+          <Button
+            variant="ghost"
+            disabled={leavingOnboarding}
+            onClick={() => void handleReturnToDashboard("skip")}
+          >
             Skip for now
           </Button>
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
@@ -697,7 +737,11 @@ export function KnowledgeOnboarding() {
                   : `${activeCount} source(s) still processing`}
               </p>
             )}
-            <Button onClick={handleReturnToDashboard} className="gap-2">
+            <Button
+              disabled={leavingOnboarding}
+              onClick={() => void handleReturnToDashboard("complete")}
+              className="gap-2"
+            >
               Continue to workspace <ChevronRight className="size-4" />
             </Button>
           </div>

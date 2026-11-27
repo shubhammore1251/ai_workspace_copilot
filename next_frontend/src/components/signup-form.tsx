@@ -71,7 +71,7 @@ export function SignupForm() {
 
   const onSubmit = async (values: Values) => {
     try {
-      await authApi.register({
+      const result = await authApi.register({
         full_name: values.name.trim(),
         email: values.email.trim().toLowerCase(),
         password: values.password,
@@ -81,7 +81,7 @@ export function SignupForm() {
         "Account created. Check your email for the verification code.",
       );
       router.push(
-        `/verify-email?email=${encodeURIComponent(values.email.trim().toLowerCase())}&purpose=signup`,
+        `/verify-email?token=${encodeURIComponent(result.route_token)}`,
       );
     } catch (error) {
       const message =

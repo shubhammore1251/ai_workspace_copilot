@@ -30,14 +30,35 @@ class LoginRequest(BaseModel):
 class OtpRequest(BaseModel):
     email: EmailStr
     code: str = Field(pattern=r"^\d{6}$")
+    route_token: str = Field(min_length=20, max_length=2048)
+
+
+class RouteTokenRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=2048)
+
+
+class RouteTokenResponse(BaseModel):
+    valid: bool
+    email: EmailStr
+    purpose: str
+
+
+class FlowStartResponse(BaseModel):
+    message: str
+    route_token: str
+
+
+class VerifyResetOtpRequest(OtpRequest):
+    pass
+
+
+class ResetPasswordRequest(BaseModel):
+    route_token: str = Field(min_length=20, max_length=2048)
+    new_password: str = Field(min_length=12, max_length=128)
 
 
 class EmailRequest(BaseModel):
     email: EmailStr
-
-
-class ResetPasswordRequest(OtpRequest):
-    new_password: str = Field(min_length=12, max_length=128)
 
 
 class UserResponse(BaseModel):
@@ -47,6 +68,7 @@ class UserResponse(BaseModel):
     email: EmailStr
     is_active: bool
     is_email_verified: bool
+    onboarding_status: str = "completed"
     role: str = "user"
     admin_mfa_enabled: bool = False
     created_at: datetime

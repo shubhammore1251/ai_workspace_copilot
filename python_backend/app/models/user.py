@@ -33,6 +33,9 @@ class User(Base):
     is_email_verified: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    onboarding_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="completed", server_default="completed"
+    )
     role: Mapped[str] = mapped_column(
         String(20), nullable=False, default="user", server_default="user"
     )

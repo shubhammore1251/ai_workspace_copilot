@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { AuthLayout } from "@/components/auth-layout";
 import { VerifyEmailForm } from "@/components/verify-email-content";
+import { AuthFormSkeleton } from "@/components/shared/page-skeletons";
 
 function VerifyEmailContent() {
   return (
@@ -21,9 +22,7 @@ function VerifyEmailContent() {
         </p>
       }
     >
-      <Suspense
-        fallback={<div className="h-48 animate-pulse rounded-lg bg-muted" />}
-      >
+       <Suspense fallback={<AuthFormSkeleton />}>
         <VerifyEmailForm />
       </Suspense>
     </AuthLayout>

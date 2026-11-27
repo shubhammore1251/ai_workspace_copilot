@@ -11,6 +11,7 @@ from pathlib import Path
 from io import BytesIO
 from urllib.parse import quote
 import secrets
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
@@ -970,6 +971,7 @@ def ingest_url_source(
         db.refresh(record)
         try:
             record.ingestion_status = "processing"
+            record.last_ingestion_heartbeat = datetime.now(timezone.utc)
             db.commit()
             ingest_document.apply_async(
                 args=[str(record.id), str(user.id)], task_id=f"ingest-{record.id}"
@@ -1061,9 +1063,56 @@ def list_user_files(
             FileRecord.deletion_status == "active",
         )
         .order_by(FileRecord.created_at.desc())
+        .with_for_update()
     )
 
-    return [serialize_file_record(record) for record in db.scalars(statement).all()]
+    records = db.scalars(statement).all()
+    now = datetime.now(timezone.utc)
+    recovered = False
+    for record in records:
+        if record.ingestion_status != "processing":
+            continue
+        # Legacy rows may not have a heartbeat until their next ingestion run.
+        last_activity = record.last_ingestion_heartbeat or record.updated_at
+        if last_activity is None:
+            continue
+        if last_activity.tzinfo is None:
+            last_activity = last_activity.replace(tzinfo=timezone.utc)
+        if now - last_activity <= timedelta(minutes=60):
+            continue
+
+        # Recover worker-loss cases automatically when the owner opens the
+        # knowledge list. A fresh progress update prevents duplicate requeues.
+        record.ingestion_status = "processing"
+        record.last_ingestion_heartbeat = now
+        metadata = dict(record.artifact_metadata or {})
+        metadata["ingestion"] = {
+            "stage": "retry_queued",
+            "progress": 0,
+            "error": "Previous ingestion attempt stopped responding. Retrying.",
+        }
+        record.artifact_metadata = metadata
+        try:
+            ingest_document.apply_async(
+                args=[str(record.id), str(user.id)],
+                task_id=f"ingest-recovery-{record.id}-{int(now.timestamp())}",
+            )
+            recovered = True
+        except Exception:
+            record.ingestion_status = "failed"
+            metadata["ingestion"] = {
+                "stage": "failed",
+                "progress": 0,
+                "error": "Document worker is unavailable. Please retry.",
+            }
+            record.artifact_metadata = metadata
+            logger.exception("Could not recover stale ingestion for file %s", record.id)
+    if recovered or records:
+        db.commit()
+        for record in records:
+            db.refresh(record)
+
+    return [serialize_file_record(record) for record in records]
 
 
 @router.get(
@@ -1172,13 +1221,35 @@ def ingest_user_file(
             chunks_indexed=0,
         )
     if record.ingestion_status == "processing":
-        return FileIngestionResponse(
-            file_id=record.id,
-            ingestion_status="processing",
-            chunks_indexed=0,
-        )
+        # Use the worker heartbeat, not updated_at (which unrelated record
+        # changes can refresh). Fall back for pre-migration rows.
+        # datetime/timedelta/timezone are imported at module scope.
+
+        last_activity = record.last_ingestion_heartbeat or record.updated_at
+        if last_activity is not None and last_activity.tzinfo is None:
+            last_activity = last_activity.replace(tzinfo=timezone.utc)
+        stale = last_activity is not None and datetime.now(
+            timezone.utc
+        ) - last_activity > timedelta(minutes=60)
+        if not stale:
+            return FileIngestionResponse(
+                file_id=record.id,
+                ingestion_status="processing",
+                chunks_indexed=0,
+            )
+        record.ingestion_status = "pending"
+        record.last_ingestion_heartbeat = None
+        stale_metadata = dict(record.artifact_metadata or {})
+        stale_metadata["ingestion"] = {
+            "stage": "retry_queued",
+            "progress": 0,
+            "error": "Previous ingestion attempt stopped responding. Retrying.",
+        }
+        record.artifact_metadata = stale_metadata
+        db.commit()
 
     record.ingestion_status = "processing"
+    record.last_ingestion_heartbeat = datetime.now(timezone.utc)
     metadata = dict(record.artifact_metadata or {})
     metadata["ingestion"] = {
         "stage": "queued",

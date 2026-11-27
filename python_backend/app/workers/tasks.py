@@ -2,9 +2,10 @@ import json
 import logging
 import re
 import uuid
+import threading
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.db.session import SessionLocal
 from app.models import (
@@ -547,6 +548,41 @@ def resolve_support_ticket(
             return {"status": "failed", "ticket_id": ticket_id}
 
 
+def _start_file_ingestion_heartbeat(
+    file_id: uuid.UUID,
+) -> tuple[threading.Event, threading.Thread]:
+    """Refresh a file's dedicated heartbeat while long ingestion stages run."""
+    stop_event = threading.Event()
+
+    def heartbeat_loop() -> None:
+        while not stop_event.wait(30):
+            try:
+                with SessionLocal() as heartbeat_db:
+                    result = heartbeat_db.execute(
+                        update(FileRecord)
+                        .where(
+                            FileRecord.id == file_id,
+                            FileRecord.ingestion_status == "processing",
+                        )
+                        .values(last_ingestion_heartbeat=func.now())
+                    )
+                    heartbeat_db.commit()
+                    if result.rowcount == 0:
+                        break
+            except Exception:
+                logger.exception(
+                    "Could not refresh ingestion heartbeat for file %s", file_id
+                )
+
+    thread = threading.Thread(
+        target=heartbeat_loop,
+        name=f"file-ingestion-heartbeat-{file_id}",
+        daemon=True,
+    )
+    thread.start()
+    return stop_event, thread
+
+
 @celery_app.task(
     bind=True,
     name="awc.ingest_document",
@@ -571,6 +607,9 @@ def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
             return {"status": "missing", "file_id": file_id, "chunks_indexed": 0}
         if record.ingestion_status == "completed":
             return {"status": "completed", "file_id": file_id, "chunks_indexed": 0}
+        record.last_ingestion_heartbeat = datetime.now(timezone.utc)
+        db.commit()
+        stop_heartbeat, heartbeat_thread = _start_file_ingestion_heartbeat(file_uuid)
         try:
             chunks = ingest_file(db, record)
             return {"status": "completed", "file_id": file_id, "chunks_indexed": chunks}
@@ -579,6 +618,9 @@ def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
                 "Background document ingestion failed for file %s", file_id
             )
             return {"status": "failed", "file_id": file_id, "chunks_indexed": 0}
+        finally:
+            stop_heartbeat.set()
+            heartbeat_thread.join(timeout=5)
 
 
 @celery_app.task(name="awc.poll_support_mailboxes", acks_late=True)

@@ -6,6 +6,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { WorkspaceSidebar } from "@/components/layouts/workspace-sidebar";
 import { WorkspaceHeader } from "@/components/layouts/workspace-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AppLoadingScreen } from "@/components/shared/app-loading-screen";
 import { useTicketStore } from "@/store/ticket-store";
 import {
   WorkspaceSessionProvider,
@@ -25,7 +26,16 @@ function WorkspaceShell({ children }: { children: ReactNode }) {
     if (isLoading) return;
     if (!authenticated) router.replace("/login");
     else if (isAdmin) router.replace("/admin");
-  }, [authenticated, isAdmin, isLoading, router]);
+    else if (session?.user?.onboarding_status === "pending") {
+      router.replace("/onboarding/knowledge");
+    }
+  }, [
+    authenticated,
+    isAdmin,
+    isLoading,
+    router,
+    session?.user?.onboarding_status,
+  ]);
 
   useEffect(() => {
     if (authenticated && !isAdmin) void refreshTicketCounts();
@@ -39,16 +49,13 @@ function WorkspaceShell({ children }: { children: ReactNode }) {
     return () => window.clearInterval(interval);
   }, [authenticated, isAdmin, refreshTicketCounts]);
 
-  if (isLoading || !authenticated || isAdmin) {
-    return (
-      <main className="grid min-h-screen place-items-center bg-background">
-        <div
-          className="size-7 animate-spin rounded-full border-2 border-primary border-t-transparent"
-          role="status"
-          aria-label="Checking session"
-        />
-      </main>
-    );
+  if (
+    isLoading ||
+    !authenticated ||
+    isAdmin ||
+    session?.user?.onboarding_status === "pending"
+  ) {
+    return <AppLoadingScreen label="Checking your session" />;
   }
 
   return (

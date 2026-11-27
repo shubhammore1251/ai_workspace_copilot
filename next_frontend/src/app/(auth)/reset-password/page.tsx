@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { ResetPasswordForm } from "@/components/reset-password-form";
 import { AuthLayout } from "@/components/auth-layout";
+import { AuthFormSkeleton } from "@/components/shared/page-skeletons";
 
 export default function ResetPasswordPage() {
   return (
@@ -20,9 +21,7 @@ export default function ResetPasswordPage() {
         </p>
       }
     >
-      <Suspense
-        fallback={<div className="h-48 animate-pulse rounded-lg bg-muted" />}
-      >
+      <Suspense fallback={<AuthFormSkeleton />}>
         <ResetPasswordForm />
       </Suspense>
     </AuthLayout>

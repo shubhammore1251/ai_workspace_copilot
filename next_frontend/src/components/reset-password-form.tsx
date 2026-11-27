@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,18 +10,18 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { authApi } from "@/lib/api/services/auth";
+import { authApi, type RouteAccessResult } from "@/lib/api/services/auth";
 import { ApiRequestError } from "@/lib/api/errors";
 
 const schema = z
   .object({
     password: z
       .string()
-      .min(8, "Use at least 8 characters.")
+      .min(12, "Use at least 12 characters.")
       .max(128, "Password is too long."),
     confirmPassword: z.string(),
   })
-  .refine((v) => v.password === v.confirmPassword, {
+  .refine((value) => value.password === value.confirmPassword, {
     path: ["confirmPassword"],
     message: "Passwords do not match.",
   });
@@ -30,14 +30,11 @@ type Values = z.infer<typeof schema>;
 export function ResetPasswordForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const email = params.get("email")?.trim().toLowerCase() ?? "";
-  const code = params.get("code") ?? "";
+  const token = params.get("token") ?? "";
+  const [access, setAccess] = useState<RouteAccessResult | null>(null);
+  const [checking, setChecking] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
-  const handleTogglePasswordVisibility = () =>
-    setShowPassword((visible) => !visible);
-  const handleToggleConfirmationVisibility = () =>
-    setShowConfirmation((visible) => !visible);
   const {
     register,
     handleSubmit,
@@ -48,18 +45,36 @@ export function ResetPasswordForm() {
     defaultValues: { password: "", confirmPassword: "" },
   });
 
-  const onSubmit = async (values: Values) => {
-    if (!email || !/^\d{6}$/.test(code)) {
-      toast.error(
-        "Your reset code is missing or invalid. Request a new password reset code.",
-      );
-      router.replace("/forgot-password");
+  useEffect(() => {
+    let active = true;
+    if (!token) {
+      router.replace("/login");
       return;
     }
+    authApi
+      .validateRouteAccess(token)
+      .then((result) => {
+        if (!active) return;
+        if (!result.valid || result.purpose !== "password_reset_confirm") {
+          router.replace("/login");
+          return;
+        }
+        setAccess(result);
+      })
+      .catch(() => router.replace("/login"))
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, router]);
+
+  const onSubmit = async (values: Values) => {
+    if (!access) return;
     try {
       await authApi.resetPassword({
-        email,
-        code,
+        route_token: token,
         new_password: values.password,
       });
       toast.success(
@@ -76,13 +91,18 @@ export function ResetPasswordForm() {
     }
   };
 
+  if (checking || !access)
+    return (
+      <div className="flex h-40 items-center justify-center">
+        <Loader2 className="size-5 animate-spin" />
+      </div>
+    );
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
       <p className="text-sm text-muted-foreground">
         Resetting password for{" "}
-        <span className="font-medium text-foreground">
-          {email || "your account"}
-        </span>
+        <span className="font-medium text-foreground">{access.email}</span>
       </p>
       <div className="space-y-2">
         <Label htmlFor="password">New password</Label>
@@ -91,14 +111,14 @@ export function ResetPasswordForm() {
             id="password"
             type={showPassword ? "text" : "password"}
             autoComplete="new-password"
-            placeholder="At least 8 characters"
+            placeholder="At least 12 characters"
             className="h-12 pr-12"
             aria-invalid={!!errors.password}
             {...register("password")}
           />
           <button
             type="button"
-            onClick={handleTogglePasswordVisibility}
+            onClick={() => setShowPassword((value) => !value)}
             aria-label={showPassword ? "Hide password" : "Show password"}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >
@@ -129,7 +149,7 @@ export function ResetPasswordForm() {
           />
           <button
             type="button"
-            onClick={handleToggleConfirmationVisibility}
+            onClick={() => setShowConfirmation((value) => !value)}
             aria-label={showConfirmation ? "Hide password" : "Show password"}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >
@@ -153,7 +173,7 @@ export function ResetPasswordForm() {
       )}
       <Button
         type="submit"
-        disabled={isSubmitting || !email || !/^\d{6}$/.test(code)}
+        disabled={isSubmitting}
         className="h-12 w-full gap-2"
       >
         {isSubmitting ? (

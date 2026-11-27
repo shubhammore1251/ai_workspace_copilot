@@ -111,6 +111,8 @@ async def log_http_request_timing(
             "/auth/login",
             "/auth/forgot-password",
             "/auth/reset-password",
+            "/auth/route-access",
+            "/auth/verify-password-reset",
             "/auth/csrf",
             "/admin/bootstrap",
             "/integrations/webhooks/tickets",

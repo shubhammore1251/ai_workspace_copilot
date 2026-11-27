@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { authApi } from "@/lib/api/services/auth";
+import { AppLoadingScreen } from "@/components/shared/app-loading-screen";
 
 export function AuthLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
@@ -21,7 +22,13 @@ export function AuthLayout({ children }: { children: ReactNode }) {
 
         if (active) {
           setAuthenticated(true);
-          router.replace("/dashboard");
+          router.replace(
+            currentSession.user.role === "admin"
+              ? "/admin"
+              : currentSession.user.onboarding_status === "pending"
+                ? "/onboarding/knowledge"
+                : "/dashboard",
+          );
         }
       })
       .catch(() => {
@@ -37,15 +44,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
   }, [router]);
 
   if (checkingSession || authenticated) {
-    return (
-      <main className="grid min-h-screen place-items-center bg-background">
-        <div
-          className="size-7 animate-spin rounded-full border-2 border-primary border-t-transparent"
-          role="status"
-          aria-label="Checking authentication"
-        />
-      </main>
-    );
+    return <AppLoadingScreen label="Checking your account" />;
   }
 
   return <>{children}</>;

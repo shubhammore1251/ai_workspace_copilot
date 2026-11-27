@@ -48,7 +48,13 @@ export function LoginForm() {
         password: values.password,
       });
       toast.success("Signed in successfully.");
-      router.replace(result.user.role === "admin" ? "/admin" : "/dashboard");
+      router.replace(
+        result.user.role === "admin"
+          ? "/admin"
+          : result.user.onboarding_status === "pending"
+            ? "/onboarding/knowledge"
+            : "/dashboard",
+      );
       router.refresh();
     } catch (error) {
       const message =

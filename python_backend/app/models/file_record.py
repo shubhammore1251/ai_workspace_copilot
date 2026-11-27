@@ -148,6 +148,13 @@ class FileRecord(Base):
         server_default=func.now(),
     )
 
+    # Dedicated worker activity clock. Unlike updated_at, this is changed only
+    # by ingestion lifecycle/progress updates and the worker heartbeat.
+    last_ingestion_heartbeat: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

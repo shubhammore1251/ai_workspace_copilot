@@ -7,6 +7,8 @@ export const API_URLS = {
     resendVerification: "/auth/resend-verification",
     forgotPassword: "/auth/forgot-password",
     resetPassword: "/auth/reset-password",
+    routeAccess: "/auth/route-access",
+    verifyPasswordReset: "/auth/verify-password-reset",
     session: "/auth/session",
     login: "/auth/login",
     logout: "/auth/logout",
@@ -27,6 +29,13 @@ export const API_URLS = {
       `/conversations/${id(conversationId)}/executions`,
     execution: (conversationId: string, executionId: string) =>
       `/conversations/${id(conversationId)}/executions/${id(executionId)}`,
+  },
+  onboarding: {
+    status: "/onboarding/status",
+    complete: "/onboarding/complete",
+    skip: "/onboarding/skip",
+    debugToken: "/onboarding/debug-token",
+    debugAccess: "/onboarding/debug-access",
   },
   files: {
     list: "/files",

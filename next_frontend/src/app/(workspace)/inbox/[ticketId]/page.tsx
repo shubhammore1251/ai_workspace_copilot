@@ -1,19 +1,18 @@
+// src/app/(workspace)/inbox/[ticketId]/page.tsx
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import TicketDetailClient from "./ticket-detail-client";
+import { TicketDetailSkeleton } from "@/components/shared/page-skeletons";
 
-export const instant = false;
+export const metadata: Metadata = {
+  title: "Ticket details",
+  description:
+    "Review ticket context, AI triage, suggested responses, and support activity.",
+};
 
 export default function TicketDetailPage() {
   return (
-    <Suspense
-      fallback={
-        <main className="flex min-h-[60vh] items-center justify-center">
-          <p className="text-sm text-muted-foreground">
-            Loading ticket...
-          </p>
-        </main>
-      }
-    >
+    <Suspense fallback={<TicketDetailSkeleton />}>
       <TicketDetailClient />
     </Suspense>
   );

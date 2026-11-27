@@ -32,6 +32,16 @@ export interface MessageResult {
   message: string;
 }
 
+export interface FlowStartResult extends MessageResult {
+  route_token: string;
+}
+
+export interface RouteAccessResult {
+  valid: boolean;
+  email: string;
+  purpose: "email_verification" | "password_reset" | "password_reset_confirm";
+}
+
 export interface CsrfResult {
   csrf_token: string;
 }
@@ -46,25 +56,32 @@ export interface RegisterPayload {
 export interface OtpPayload {
   email: string;
   code: string;
+  route_token: string;
 }
 
 export const authApi = {
   register: (payload: RegisterPayload) =>
-    apiPost<MessageResult>(API_URLS.auth.register, payload),
+    apiPost<FlowStartResult>(API_URLS.auth.register, payload),
 
   verifyEmail: (payload: OtpPayload) =>
     apiPost<AuthResult>(API_URLS.auth.verifyEmail, payload),
 
   resendVerification: (email: string) =>
-    apiPost<MessageResult>(API_URLS.auth.resendVerification, { email }),
+    apiPost<FlowStartResult>(API_URLS.auth.resendVerification, { email }),
 
   login: (payload: { email: string; password: string }) =>
     apiPost<AuthResult>(API_URLS.auth.login, payload),
 
   forgotPassword: (email: string) =>
-    apiPost<MessageResult>(API_URLS.auth.forgotPassword, { email }),
+    apiPost<FlowStartResult>(API_URLS.auth.forgotPassword, { email }),
 
-  resetPassword: (payload: OtpPayload & { new_password: string }) =>
+  verifyPasswordReset: (payload: OtpPayload) =>
+    apiPost<FlowStartResult>(API_URLS.auth.verifyPasswordReset, payload),
+
+  validateRouteAccess: (token: string) =>
+    apiPost<RouteAccessResult>(API_URLS.auth.routeAccess, { token }),
+
+  resetPassword: (payload: { route_token: string; new_password: string }) =>
     apiPost<MessageResult>(API_URLS.auth.resetPassword, payload),
 
   logout: async () => {
@@ -80,4 +97,14 @@ export const authApi = {
 
   revokeSession: (sessionId: string) =>
     apiDelete<MessageResult>(API_URLS.auth.revokeSession(sessionId)),
+
+  validateOnboardingDebugToken: (token: string) =>
+    apiGet<{ authorized: boolean }>(
+      `${API_URLS.onboarding.debugAccess}?token=${encodeURIComponent(token)}`,
+    ),
+
+  skipOnboarding: () => apiPost<MessageResult>(API_URLS.onboarding.skip),
+
+  completeOnboarding: () =>
+    apiPost<MessageResult>(API_URLS.onboarding.complete),
 };

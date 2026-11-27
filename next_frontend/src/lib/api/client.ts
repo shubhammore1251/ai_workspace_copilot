@@ -1,7 +1,4 @@
-import axios, {
-  AxiosError,
-  type InternalAxiosRequestConfig,
-} from "axios";
+import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { clearCsrfToken, ensureCsrfToken, setCsrfToken } from "./csrf";
 import type { ApiResponse } from "./types";
 
@@ -17,6 +14,38 @@ export const apiClient = axios.create({
 });
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const PUBLIC_AUTH_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/verify-email",
+  "/auth/resend-verification",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/route-access",
+  "/auth/verify-password-reset",
+]);
+let redirectingToLogin = false;
+
+function redirectForExpiredSession(path: string) {
+  if (typeof window === "undefined" || PUBLIC_AUTH_PATHS.has(path)) return;
+  const currentPath = window.location.pathname;
+  if (
+    [
+      "/login",
+      "/signup",
+      "/forgot-password",
+      "/verify-email",
+      "/reset-password",
+    ].includes(currentPath)
+  )
+    return;
+  if (redirectingToLogin) return;
+  redirectingToLogin = true;
+  clearCsrfToken();
+  window.location.replace(
+    `/login?reason=session-expired&next=${encodeURIComponent(currentPath + window.location.search)}`,
+  );
+}
 const CSRF_EXEMPT_PATHS = new Set([
   "/auth/login",
   "/auth/register",
@@ -24,21 +53,25 @@ const CSRF_EXEMPT_PATHS = new Set([
   "/auth/resend-verification",
   "/auth/forgot-password",
   "/auth/reset-password",
+  "/auth/route-access",
+  "/auth/verify-password-reset",
   "/auth/csrf",
 ]);
 
-apiClient.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
-  config.withCredentials = true;
-  const method = (config.method || "get").toUpperCase();
-  const path = (config.url || "").split("?")[0].replace(/^\/api\/v1/, "");
+apiClient.interceptors.request.use(
+  async (config: InternalAxiosRequestConfig) => {
+    config.withCredentials = true;
+    const method = (config.method || "get").toUpperCase();
+    const path = (config.url || "").split("?")[0].replace(/^\/api\/v1/, "");
 
-  if (!SAFE_METHODS.has(method) && !CSRF_EXEMPT_PATHS.has(path)) {
-    const token = await ensureCsrfToken(apiClient);
-    config.headers.set("X-CSRF-Token", token);
-  }
+    if (!SAFE_METHODS.has(method) && !CSRF_EXEMPT_PATHS.has(path)) {
+      const token = await ensureCsrfToken(apiClient);
+      config.headers.set("X-CSRF-Token", token);
+    }
 
-  return config;
-});
+    return config;
+  },
+);
 
 apiClient.interceptors.response.use(
   (response) => {
@@ -56,6 +89,10 @@ apiClient.interceptors.response.use(
   (error: AxiosError) => {
     const status = error.response?.status;
     const requestUrl = error.config?.url || "";
+    const normalizedPath = requestUrl.split("?")[0].replace(/^\/api\/v1/, "");
+    if (status === 401 && !PUBLIC_AUTH_PATHS.has(normalizedPath)) {
+      redirectForExpiredSession(normalizedPath);
+    }
 
     const responseData = error.response?.data as
       | { error?: { message?: string }; detail?: unknown }
