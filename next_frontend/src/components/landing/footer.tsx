@@ -22,6 +22,7 @@ export function Footer() {
           title="Product"
           links={[
             { label: "Who we help", href: "#who-we-help" },
+            { label: "Integrations", href: "#integrations" },
             { label: "Capabilities", href: "#capabilities" },
             { label: "How it works", href: "#workflow" },
             { label: "Human review", href: "#security" },

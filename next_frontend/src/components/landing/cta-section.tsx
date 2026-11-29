@@ -3,7 +3,7 @@ import { ArrowUpRight, MoveUpRight } from "lucide-react";
 
 export function CTASection() {
   return (
-    <section className="border-y border-[#e8e6ef] bg-[#f8f7fc] py-24 dark:border-white/10 dark:bg-[#11101a] sm:py-32">
+    <section className="sc-cta-section border-y border-[#e8e6ef] bg-[#f8f7fc] py-24 dark:border-white/10 dark:bg-[#11101a] sm:py-32">
       <div className="mx-auto grid max-w-[1440px] items-center gap-12 px-5 sm:px-8 lg:grid-cols-[1fr_auto] lg:px-14">
         <div className="max-w-[760px]">
           <div className="mb-8 flex items-center gap-3">

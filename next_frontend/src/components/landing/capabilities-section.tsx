@@ -1,113 +1,162 @@
 import {
-  Tags,
   AlertTriangle,
-  Route,
   BookOpen,
-  MessageSquareText,
+  Check,
   ClipboardCheck,
+  MessageSquareText,
+  Tags,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
-
-const capabilities: {
-  number: string;
-  icon: LucideIcon;
-  title: string;
-  description: string;
-}[] = [
-  {
-    number: "01",
-    icon: Tags,
-    title: "Consistent ticket triage",
-    description:
-      "Classify incoming requests by topic, intent and sentiment so operators can understand what needs attention.",
-  },
-  {
-    number: "02",
-    icon: AlertTriangle,
-    title: "Priority recommendations",
-    description:
-      "Highlight urgency and customer impact to help your team focus on the tickets that matter most.",
-  },
-  {
-    number: "03",
-    icon: Route,
-    title: "Smarter routing",
-    description:
-      "Recommend the right support queue or team based on the ticket context and its category.",
-  },
-  {
-    number: "04",
-    icon: BookOpen,
-    title: "Relevant knowledge",
-    description:
-      "Retrieve useful help-center articles and company guidance to ground every suggested response.",
-  },
-  {
-    number: "05",
-    icon: MessageSquareText,
-    title: "Resolution drafts",
-    description:
-      "Prepare clear, context-aware reply drafts that operators can edit before responding to customers.",
-  },
-  {
-    number: "06",
-    icon: ClipboardCheck,
-    title: "Human review",
-    description:
-      "Keep operators in control with an explicit review step before a response or action is approved.",
-  },
-];
 
 export function CapabilitiesSection() {
   return (
     <section
       id="capabilities"
-      className="scroll-mt-24 bg-white py-24 dark:bg-[#11101a] sm:py-32"
+      className="sc-section sc-capabilities scroll-mt-24"
     >
-      <div className="mx-auto max-w-[1440px] px-5 sm:px-8 lg:px-14">
-        <div className="grid gap-8 border-b border-[#e9e7f2] pb-12 dark:border-white/10 md:grid-cols-[0.8fr_1.2fr] md:items-end">
+      <div className="mx-auto max-w-[1280px] px-5 sm:px-8 lg:px-14">
+        <div className="grid gap-8 border-b border-[#e9e7f2] pb-12 dark:border-white/10 md:grid-cols-[.9fr_1.1fr] md:items-end">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#5340FE]">
-              Built for support teams
+            <p className="sc-kicker">
+              <span /> Built for support teams
             </p>
-            <h2 className="mt-5 max-w-md text-4xl font-semibold leading-[1.08] tracking-[-0.055em] text-[#191827] sm:text-5xl dark:text-white">
+            <h2 className="sc-heading mt-5 max-w-[520px]">
               Less time sorting.
-              <br />
-              <span className="text-[#5340FE]">More time resolving.</span>
+              <span className="sc-gradient-text block">
+                More time resolving.
+              </span>
             </h2>
           </div>
-          <p className="max-w-xl text-sm leading-8 text-[#777587] md:justify-self-end dark:text-[#aaa7bd]">
-            A focused set of AI-assisted capabilities that helps operators move
-            from a new ticket to a well-informed response, without handing
-            control away.
+          <p className="max-w-[520px] text-sm leading-8 text-[#777587] dark:text-[#aaa7bd] md:justify-self-end">
+            Give every request the context it needs—from the first look to the
+            response your team chooses to send.
           </p>
         </div>
-        <div className="mt-4 grid md:grid-cols-2 lg:grid-cols-3">
-          {capabilities.map(
-            ({ number, icon: Icon, title, description }, index) => (
-              <article
-                key={number}
-                className={`min-h-[220px] border-b border-[#e9e7f2] py-8 dark:border-white/10 md:px-7 ${index % 3 !== 0 ? "md:border-l md:border-[#e9e7f2] dark:md:border-white/10" : "md:pl-0"} ${index % 3 === 2 ? "md:pr-0" : ""}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium tabular-nums text-[#a09bad]">
-                    /{number}
-                  </span>
-                  <Icon
-                    size={19}
-                    strokeWidth={1.6}
-                    className="text-[#5340FE]"
-                  />
+
+        <div className="mt-10 grid gap-4 lg:grid-cols-2">
+          <article className="sc-capability-feature">
+            <div className="relative z-10 max-w-[420px]">
+              <span className="sc-capability-index">
+                01 / TRIAGE & PRIORITY
+              </span>
+              <h3 className="mt-4 text-2xl font-semibold tracking-[-.05em] text-[#252338] dark:text-white sm:text-3xl">
+                Know what needs attention.
+              </h3>
+              <p className="mt-3 text-sm leading-7 text-[#777587] dark:text-[#aaa7bd]">
+                Understand ticket intent, category and urgency so your team can
+                focus on the right requests.
+              </p>
+            </div>
+            <div
+              className="sc-triage-visual"
+              aria-label="Illustrative ticket triage preview"
+            >
+              <div className="sc-mini-window">
+                <div className="sc-mini-window-top">
+                  <span />
+                  <span />
+                  <span />
+                  <small>Ticket intelligence</small>
                 </div>
-                <h3 className="mt-8 text-[17px] font-semibold tracking-[-0.025em] text-[#252338] dark:text-white">
-                  {title}
-                </h3>
-                <p className="mt-3 max-w-[330px] text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
-                  {description}
-                </p>
-              </article>
-            ),
-          )}
+                <div className="p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <strong className="text-xs text-[#252338] dark:text-white">
+                      Unable to access my account
+                    </strong>
+                    <span className="sc-priority-high">
+                      <AlertTriangle size={10} /> High
+                    </span>
+                  </div>
+                  <p className="mt-2 text-[10px] text-[#858296]">
+                    TKT-2048 · Account access
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <div className="sc-mini-metric">
+                      <small>Category</small>
+                      <strong>
+                        <Tags size={11} /> Account access
+                      </strong>
+                    </div>
+                    <div className="sc-mini-metric">
+                      <small>Sentiment</small>
+                      <strong>Needs attention</strong>
+                    </div>
+                  </div>
+                  <div className="mt-3 rounded-lg bg-[#f0eeff] p-3 text-[10px] leading-5 text-[#5d50b5] dark:bg-[#5340FE]/10 dark:text-[#c4bcff]">
+                    Suggested priority based on customer impact and ticket
+                    context.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article className="sc-capability-knowledge">
+            <div>
+              <span className="sc-capability-index">
+                02 / BUSINESS KNOWLEDGE
+              </span>
+              <h3 className="mt-4 text-xl font-semibold tracking-[-.045em] text-[#252338] dark:text-white">
+                Answers grounded in your knowledge.
+              </h3>
+              <p className="mt-2 text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
+                Retrieve relevant guidance from your support documentation.
+              </p>
+            </div>
+            <div className="sc-knowledge-stack">
+              <div className="sc-knowledge-sheet">
+                <span className="sc-doc-icon">
+                  <BookOpen size={15} />
+                </span>
+                <span>
+                  <strong>Account recovery guide</strong>
+                  <small>Help center · Relevant passage</small>
+                </span>
+                <Check size={14} className="ml-auto text-emerald-500" />
+              </div>
+              <div className="sc-knowledge-sheet sc-knowledge-sheet-offset">
+                <span className="sc-doc-icon">
+                  <BookOpen size={15} />
+                </span>
+                <span>
+                  <strong>Billing & access policy</strong>
+                  <small>Company knowledge</small>
+                </span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <article className="sc-capability-small">
+            <div className="sc-capability-small-icon">
+              <MessageSquareText size={19} />
+            </div>
+            <div>
+              <span className="sc-capability-index">03 / RESPONSE DRAFTS</span>
+              <h3 className="mt-3 text-lg font-semibold text-[#252338] dark:text-white">
+                A useful starting point for every reply.
+              </h3>
+              <p className="mt-2 text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
+                Prepare context-aware drafts that operators can inspect and
+                edit.
+              </p>
+            </div>
+          </article>
+          <article className="sc-capability-small">
+            <div className="sc-capability-small-icon">
+              <ClipboardCheck size={19} />
+            </div>
+            <div>
+              <span className="sc-capability-index">04 / HUMAN REVIEW</span>
+              <h3 className="mt-3 text-lg font-semibold text-[#252338] dark:text-white">
+                Your team makes the call.
+              </h3>
+              <p className="mt-2 text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
+                Keep approval explicit before customer-facing responses or
+                supported actions.
+              </p>
+            </div>
+          </article>
         </div>
       </div>
     </section>
