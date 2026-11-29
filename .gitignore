@@ -1,2 +1,37 @@
 *.zip
 *.sh
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+next_frontend/.env.local
+python_backend/.env
+
+# Dependencies and generated files
+node_modules/
+.next/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Local data and editor files
+.chroma/
+chroma_data/
+*.sqlite3
+*.db
+*.log
+logs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: ai_workspace_copilot
       POSTGRES_USER: awc_user
-      POSTGRES_PASSWORD: ${POSTGRES_DB_PASSWORD:?Set POSTGRES_DB_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_DB_PASSWORD:?Set POSTGRES_DB_PASSWORD in the root .env file}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -43,6 +43,92 @@ services:
       timeout: 3s
       retries: 10
 
+  api:
+    build:
+      context: ./python_backend
+      dockerfile: Dockerfile
+    container_name: awc-api
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ./python_backend/.env
+    environment:
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    stop_grace_period: 30s
+
+  celery-worker:
+    build:
+      context: ./python_backend
+      dockerfile: Dockerfile
+    container_name: awc-celery-worker
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ./python_backend/.env
+    environment:
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
+      REDIS_URL: redis://redis:6379/0
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app.celery_app
+      - worker
+      - --loglevel=info
+      - --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 60s
+
+  celery-beat:
+    build:
+      context: ./python_backend
+      dockerfile: Dockerfile
+    container_name: awc-celery-beat
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ./python_backend/.env
+    environment:
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
+      REDIS_URL: redis://redis:6379/0
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app.celery_app
+      - beat
+      - --loglevel=info
+      - --schedule=/var/run/celery/celerybeat-schedule
+    volumes:
+      - celerybeat_data:/var/run/celery
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 30s
+
 volumes:
   postgres_data:
   redis_data:
+  celerybeat_data:
