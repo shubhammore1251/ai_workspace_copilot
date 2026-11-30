@@ -98,7 +98,8 @@ export function IntegrationsSection() {
       className="sc-section sc-integrations scroll-mt-24"
       aria-labelledby="integrations-heading"
     >
-      <div className="sc-integrations-layout mx-auto grid max-w-[1440px] items-center gap-16 px-5 sm:px-8 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)] lg:gap-24 lg:px-14 xl:gap-28">
+      <div className="sc-integrations-background" aria-hidden="true" />
+      <div className="sc-integrations-layout relative z-10 mx-auto grid max-w-[1440px] items-center gap-16 px-5 sm:px-8 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)] lg:gap-24 lg:px-14 xl:gap-28">
         <div
           className="sc-integrations-visual"
           role="img"

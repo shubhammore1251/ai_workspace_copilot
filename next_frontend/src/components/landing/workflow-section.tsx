@@ -1,34 +1,183 @@
+import React from "react";
+
 import {
-  ArrowRight,
-  BrainCircuit,
+  Check,
   CheckCircle2,
-  Inbox,
-  UserRoundCheck,
+  FileText,
+  MessageSquare,
+  Sparkle,
+  Tag,
 } from "lucide-react";
 
 const steps = [
   {
     number: "01",
-    icon: Inbox,
-    title: "A ticket comes in",
-    detail: "One place to review incoming requests",
-    tag: "INBOX",
+    title: "Ticket comes in",
+    detail: "One place to review incoming requests.",
+    tag: "INTAKE",
+    status: "New ticket",
   },
   {
     number: "02",
-    icon: BrainCircuit,
     title: "AI adds context",
-    detail: "Triage, priority and relevant knowledge",
+    detail: "Triage, priority and relevant knowledge.",
     tag: "AI-ASSISTED",
+    status: "Context gathered",
   },
   {
     number: "03",
-    icon: UserRoundCheck,
     title: "Your team reviews",
-    detail: "Edit, approve and own the response",
+    detail: "Edit, approve and own the response.",
     tag: "HUMAN REVIEW",
+    status: "Awaiting your approval",
   },
 ];
+
+function TicketIntakeIllustration() {
+  return (
+    <div className="sc-workflow-art sc-workflow-art-intake" aria-hidden="true">
+      <div className="sc-workflow-ticket sc-workflow-ticket-back">
+        <span className="sc-workflow-avatar" />
+        <span className="sc-workflow-skeleton">
+          <i className="w-1/2" />
+          <i className="w-4/5" />
+        </span>
+      </div>
+      <div className="sc-workflow-ticket sc-workflow-ticket-front">
+        <span className="sc-workflow-avatar" />
+        <span className="sc-workflow-skeleton">
+          <i className="w-3/5" />
+          <i className="w-full" />
+          <i className="w-2/3" />
+        </span>
+        <svg
+          className="sc-workflow-mail-mark"
+          viewBox="0 0 24 24"
+          aria-label="Email"
+          role="img"
+        >
+          <path
+            d="M3.5 18V6.5l8.5 6.2 8.5-6.2V18"
+            fill="none"
+            stroke="#EA4335"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M3.5 7v11"
+            stroke="#4285F4"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <path
+            d="M20.5 7v11"
+            stroke="#34A853"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
+      <span className="sc-workflow-art-glint" />
+    </div>
+  );
+}
+
+function ContextIllustration() {
+  return (
+    <div className="sc-workflow-art sc-workflow-art-context" aria-hidden="true">
+      <svg className="sc-workflow-art-connectors" viewBox="0 0 280 180">
+        <path d="M140 90 54 35M140 90 226 35M140 90v72" />
+      </svg>
+      <span className="sc-workflow-context-chip sc-workflow-context-chip-left">
+        <Tag size={17} />
+      </span>
+      <span className="sc-workflow-context-chip sc-workflow-context-chip-right">
+        <FileText size={17} />
+      </span>
+      <span className="sc-workflow-context-chip sc-workflow-context-chip-bottom">
+        <MessageSquare size={17} />
+      </span>
+      <span className="sc-workflow-ai-core">
+        <Sparkle size={38} fill="currentColor" />
+      </span>
+    </div>
+  );
+}
+
+function ReviewIllustration() {
+  return (
+    <div className="sc-workflow-art sc-workflow-art-review" aria-hidden="true">
+      <div className="sc-workflow-draft">
+        <div className="flex items-center gap-3">
+          <span className="sc-workflow-avatar" />
+          <span className="sc-workflow-skeleton flex-1">
+            <i className="w-2/5" />
+          </span>
+          <span className="sc-workflow-draft-label">Draft</span>
+        </div>
+        <span className="sc-workflow-skeleton mt-5 block">
+          <i className="w-full" />
+          <i className="w-11/12" />
+          <i className="w-3/5" />
+        </span>
+        <span className="sc-workflow-approved">
+          <Check size={19} strokeWidth={3} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function StepIllustration({ index }: { index: number }) {
+  if (index === 0) return <TicketIntakeIllustration />;
+  if (index === 1) return <ContextIllustration />;
+  return <ReviewIllustration />;
+}
+
+function WorkflowConnector({ direction }: { direction: "down" | "up" }) {
+  const path =
+    direction === "down"
+      ? "M0 150 C54 150 66 265 120 265"
+      : "M0 265 C54 265 66 150 120 150";
+
+  return (
+    <div className={`sc-journey-connector is-${direction}`} aria-hidden="true">
+      <svg viewBox="0 0 120 420" preserveAspectRatio="none">
+        <defs>
+          <marker
+            id={`workflow-arrow-${direction}`}
+            markerWidth="7"
+            markerHeight="7"
+            refX="5.5"
+            refY="3.5"
+            orient="auto"
+            markerUnits="userSpaceOnUse"
+          >
+            <path d="M0 0L7 3.5L0 7Z" fill="#A99BFF" />
+          </marker>
+        </defs>
+        <path
+          className="sc-journey-connector-path"
+          d={path}
+          markerEnd={`url(#workflow-arrow-${direction})`}
+        />
+        <circle
+          className="sc-journey-connector-start"
+          cx="3"
+          cy={direction === "down" ? "150" : "265"}
+          r="4.5"
+        />
+        <circle
+          className="sc-journey-connector-end"
+          cx="116"
+          cy={direction === "down" ? "265" : "150"}
+          r="5"
+        />
+      </svg>
+    </div>
+  );
+}
 
 export function WorkflowSection() {
   return (
@@ -49,36 +198,49 @@ export function WorkflowSection() {
             operators stay responsible for the customer conversation.
           </p>
         </div>
-        <div className="sc-journey mt-12">
-          {steps.map(({ number, icon: Icon, title, detail, tag }, index) => (
-            <article key={number} className="sc-journey-step">
-              <div className="flex items-center justify-between">
-                <span className="sc-journey-number">{number}</span>
-                <span className="sc-journey-icon">
-                  <Icon size={21} />
-                </span>
-              </div>
-              <span className="sc-journey-tag">{tag}</span>
-              <h3 className="mt-3 text-xl font-semibold tracking-[-.04em] text-[#252338] dark:text-white">
-                {title}
-              </h3>
-              <p className="mt-2 max-w-[270px] text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
-                {detail}
-              </p>
-              {index === 1 && (
-                <div className="sc-journey-context">
-                  <span className="sc-context-dot" />
-                  <span>Context gathered</span>
-                  <CheckCircle2
-                    size={13}
-                    className="ml-auto text-emerald-500"
-                  />
+
+        <div className="sc-journey sc-journey-grid mt-12">
+          {steps.map(({ number, title, detail, tag, status }, index) => (
+            <React.Fragment key={number}>
+              <article
+                className={`sc-journey-step${index === 1 ? " sc-journey-step-featured" : ""}`}
+              >
+                <StepIllustration index={index} />
+                <div className="sc-journey-copy">
+                  <div className="flex items-center justify-between">
+                    <span className="sc-capability-index">
+                      {number} · {tag}
+                    </span>
+                    {index === 1 && (
+                      <span className="sc-workflow-ai-badge">AI</span>
+                    )}
+                  </div>
+                  <h3 className="mt-3 text-xl font-semibold tracking-[-.04em] text-[#252338] dark:text-white">
+                    {title}
+                  </h3>
+                  <p className="mt-2 max-w-[270px] text-[13px] leading-7 text-[#858296] dark:text-[#aaa7bd]">
+                    {detail}
+                  </p>
+                  <div
+                    className={`sc-journey-context ${index === 2 ? "is-review" : ""}`}
+                  >
+                    <span
+                      className={`sc-context-dot ${index === 2 ? "is-pending" : ""}`}
+                    />
+                    <span>{status}</span>
+                    {index === 1 && (
+                      <CheckCircle2
+                        size={13}
+                        className="ml-auto text-emerald-400"
+                      />
+                    )}
+                  </div>
                 </div>
-              )}
+              </article>
               {index < 2 && (
-                <ArrowRight className="sc-journey-arrow" size={18} />
+                <WorkflowConnector direction={index === 0 ? "down" : "up"} />
               )}
-            </article>
+            </React.Fragment>
           ))}
         </div>
       </div>

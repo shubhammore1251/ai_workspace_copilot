@@ -51,6 +51,17 @@ export function FAQSection() {
             How Support Copilot helps your team work through tickets while
             keeping customer-facing decisions in human hands.
           </p>
+          <div className="sc-faq-visual" aria-hidden="true">
+            <div className="sc-faq-message sc-faq-message-incoming">
+              <i className="w-[88%]" />
+              <i className="w-[54%]" />
+            </div>
+            <div className="sc-faq-message sc-faq-message-outgoing">
+              <i className="w-[92%]" />
+              <i className="w-[76%]" />
+              <i className="w-[42%]" />
+            </div>
+          </div>
         </div>
 
         <Accordion

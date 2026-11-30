@@ -7,6 +7,67 @@ export function HeroSection() {
     <section className="sc-hero relative isolate overflow-hidden bg-[#fbfaff] dark:bg-[#11101a]">
       <div className="sc-hero-glow sc-hero-glow-one" aria-hidden="true" />
       <div className="sc-hero-glow sc-hero-glow-two" aria-hidden="true" />
+      <div className="sc-hero-ticket-layer" aria-hidden="true">
+        {[
+          {
+            id: "TKT-2041",
+            title: "Order hasn’t arrived",
+            priority: "Urgent",
+            tone: "urgent",
+            position: "one",
+          },
+          {
+            id: "TKT-2042",
+            title: "Duplicate charge",
+            priority: "High",
+            tone: "high",
+            position: "two",
+          },
+          {
+            id: "TKT-2043",
+            title: "Reset my password",
+            priority: "Normal",
+            tone: "normal",
+            position: "three",
+          },
+          {
+            id: "TKT-2044",
+            title: "Refund not received",
+            priority: "High",
+            tone: "high",
+            position: "four",
+          },
+          {
+            id: "TKT-2045",
+            title: "Change subscription",
+            priority: "Normal",
+            tone: "normal",
+            position: "five",
+          },
+          {
+            id: "TKT-2046",
+            title: "Can’t sign in",
+            priority: "Urgent",
+            tone: "urgent",
+            position: "six",
+          },
+        ].map((ticket) => (
+          <div
+            key={ticket.id}
+            className={`sc-hero-ticket sc-hero-ticket-${ticket.position}`}
+          >
+            <div className="sc-hero-ticket-meta">
+              <span>{ticket.id}</span>
+              <span className={`sc-hero-ticket-priority is-${ticket.tone}`}>
+                <i /> {ticket.priority}
+              </span>
+            </div>
+            <strong>{ticket.title}</strong>
+            <span className="sc-hero-ticket-line w-[82%]" />
+            <span className="sc-hero-ticket-line w-[56%]" />
+          </div>
+        ))}
+      </div>
       <div className="relative mx-auto max-w-[1440px] px-5 pb-20 pt-16 sm:px-8 sm:pb-24 sm:pt-20 lg:px-14 lg:pt-24">
         <div className="mx-auto max-w-[900px] text-center">
           <div className="sc-eyebrow mx-auto">

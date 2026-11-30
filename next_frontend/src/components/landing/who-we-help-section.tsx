@@ -27,7 +27,48 @@ export function WhoWeHelpSection() {
       id="who-we-help"
       className="sc-section sc-audience sc-about-chapter scroll-mt-24"
     >
-      <div className="mx-auto max-w-[1280px] px-5 sm:px-8 lg:px-14">
+      <div className="sc-about-grid" aria-hidden="true" />
+      <svg
+        className="sc-about-waves"
+        viewBox="0 0 760 460"
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient
+            id="about-wave-gradient"
+            x1="0"
+            y1="0"
+            x2="760"
+            y2="0"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0" stopColor="#7968ff" stopOpacity="0" />
+            <stop offset=".52" stopColor="#8b7cff" stopOpacity=".5" />
+            <stop offset="1" stopColor="#c4b8ff" stopOpacity=".18" />
+          </linearGradient>
+        </defs>
+        <g stroke="url(#about-wave-gradient)" strokeWidth="1.2">
+          <path d="M0 330C160 330 200 110 380 140S600 300 760 90" />
+          <path
+            d="M0 346C160 346 200 126 380 156S600 316 760 106"
+            opacity=".8"
+          />
+          <path
+            d="M0 362C160 362 200 142 380 172S600 332 760 122"
+            opacity=".62"
+          />
+          <path
+            d="M0 378C160 378 200 158 380 188S600 348 760 138"
+            opacity=".46"
+          />
+          <path
+            d="M0 394C160 394 200 174 380 204S600 364 760 154"
+            opacity=".32"
+          />
+        </g>
+      </svg>
+      <div className="relative z-10 mx-auto max-w-[1280px] px-5 sm:px-8 lg:px-14">
         <div className="grid gap-8 border-b border-[#e9e7f2] pb-12 dark:border-white/10 lg:grid-cols-[.95fr_1.05fr] lg:items-end">
           <div>
             <p className="sc-kicker">

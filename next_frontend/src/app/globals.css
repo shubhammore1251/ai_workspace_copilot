@@ -1226,7 +1226,7 @@
     ),
     #090811;
 }
-.sc-landing .sc-hero::before {
+.sc-landing .sc-hero:before {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -1236,7 +1236,7 @@
     transparent 1.15px
   );
   background-size: 24px 24px;
-  opacity: 0.58;
+  opacity: 0.70;
   mask-image: linear-gradient(to bottom, #000, transparent 80%);
   content: "";
 }
@@ -2026,4 +2026,1057 @@
   .sc-landing .sc-navbar {
     transition: none;
   }
+}
+
+/* Reference-led refinements: keep the existing Geist typography and violet palette. */
+
+/* Hero: low-contrast floating ticket context around the unchanged product preview. */
+.sc-landing .sc-hero-ticket-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 66%,
+    transparent 94%
+  );
+  mask-image: linear-gradient(to bottom, #000 0%, #000 66%, transparent 94%);
+}
+.sc-landing .sc-hero-ticket {
+  position: absolute;
+  display: flex;
+  width: 196px;
+  flex-direction: column;
+  gap: 9px;
+  border: 1px solid rgba(218, 213, 255, 0.12);
+  border-radius: 14px;
+  background: linear-gradient(
+    145deg,
+    rgba(25, 23, 42, 0.78),
+    rgba(15, 14, 26, 0.64)
+  );
+  padding: 12px 14px;
+  box-shadow:
+    0 18px 42px -24px rgba(0, 0, 0, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  opacity: 0.62;
+  backdrop-filter: blur(5px);
+}
+.sc-landing .sc-hero-ticket-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #88839f;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+.sc-landing .sc-hero-ticket-priority {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+.sc-landing .sc-hero-ticket-priority i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sc-landing .sc-hero-ticket-priority.is-urgent {
+  color: #f59aab;
+}
+.sc-landing .sc-hero-ticket-priority.is-high {
+  color: #e9c36f;
+}
+.sc-landing .sc-hero-ticket-priority.is-normal {
+  color: #a9a5bc;
+}
+.sc-landing .sc-hero-ticket strong {
+  overflow: hidden;
+  color: #c6c2d8;
+  font-size: 11px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-landing .sc-hero-ticket-line {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(197, 190, 226, 0.13);
+}
+.sc-landing .sc-hero-ticket-one {
+  top: 165px;
+  left: max(24px, calc((100vw - 1440px) / 2 + 42px));
+  transform: rotate(-4deg);
+}
+.sc-landing .sc-hero-ticket-two {
+  top: 305px;
+  left: max(42px, calc((100vw - 1440px) / 2 + 64px));
+  transform: rotate(3deg);
+}
+.sc-landing .sc-hero-ticket-three {
+  top: 455px;
+  left: max(24px, calc((100vw - 1440px) / 2 + 34px));
+  transform: rotate(-2deg);
+}
+.sc-landing .sc-hero-ticket-four {
+  top: 180px;
+  right: max(24px, calc((100vw - 1440px) / 2 + 42px));
+  transform: rotate(4deg);
+}
+.sc-landing .sc-hero-ticket-five {
+  top: 325px;
+  right: max(42px, calc((100vw - 1440px) / 2 + 64px));
+  transform: rotate(-3deg);
+}
+.sc-landing .sc-hero-ticket-six {
+  top: 475px;
+  right: max(24px, calc((100vw - 1440px) / 2 + 34px));
+  transform: rotate(2deg);
+}
+@media (min-width: 1440px) {
+  .sc-landing .sc-hero-ticket-layer {
+    display: block;
+  }
+}
+@media (max-width: 1439px) {
+  .sc-landing .sc-hero-ticket-layer {
+    display: none;
+  }
+}
+
+/* About: horizontal guide lines and the soft contour-wave graphic sit behind content. */
+.sc-landing .sc-about-chapter {
+  isolation: isolate;
+  background:
+    radial-gradient(
+      circle at 88% 0%,
+      rgba(139, 92, 246, 0.14),
+      transparent 42%
+    ),
+    radial-gradient(circle at 5% 100%, rgba(91, 75, 255, 0.1), transparent 40%),
+    #0b0a13;
+}
+.sc-landing .sc-about-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.026) 0,
+    rgba(255, 255, 255, 0.026) 1px,
+    transparent 1px,
+    transparent 64px
+  );
+}
+.sc-landing .sc-about-waves {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(58vw, 760px);
+  height: 460px;
+  opacity: 0.72;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 42%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 42%);
+}
+@media (max-width: 767px) {
+  .sc-landing .sc-about-waves {
+    top: 2rem;
+    width: 100%;
+    height: 300px;
+    opacity: 0.38;
+  }
+}
+
+/* Integrations: stronger ambient purple wash and a restrained dot field behind the orbit. */
+.sc-landing .sc-integrations {
+  isolation: isolate;
+  background:
+    radial-gradient(
+      ellipse 58% 90% at 24% 48%,
+      rgba(91, 75, 255, 0.22),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 38% 70% at 94% 100%,
+      rgba(139, 92, 246, 0.13),
+      transparent 72%
+    ),
+    #0d0b19;
+}
+.sc-landing .sc-integrations-background {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: radial-gradient(
+    rgba(207, 199, 255, 0.14) 0.8px,
+    transparent 0.9px
+  );
+  background-size: 28px 28px;
+  opacity: 0.32;
+  -webkit-mask-image: radial-gradient(
+    ellipse 68% 90% at 27% 50%,
+    #000 0%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 68% 90% at 27% 50%,
+    #000 0%,
+    transparent 100%
+  );
+}
+.sc-landing .sc-integrations::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(124, 108, 255, 0.42),
+    transparent
+  );
+  content: "";
+  pointer-events: none;
+}
+
+/* Ticket resolution path: three illustrated panels, not just text cards. */
+.sc-landing .sc-journey {
+  --journey-gap: 1.25rem;
+  align-items: stretch;
+}
+.sc-landing .sc-journey-step {
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+  border-radius: 20px;
+}
+.sc-landing .sc-journey-step:nth-of-type(2) {
+  border-color: rgba(133, 111, 255, 0.42);
+  background: linear-gradient(
+    155deg,
+    rgba(48, 39, 91, 0.52),
+    rgba(22, 20, 37, 0.94) 56%
+  );
+  box-shadow:
+    0 0 48px rgba(93, 70, 255, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.sc-landing .sc-workflow-art {
+  position: relative;
+  display: flex;
+  height: 190px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 19px 19px 0 0;
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.09) 0.8px, transparent 0.9px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 110%,
+      rgba(109, 92, 255, 0.22),
+      transparent 72%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+.sc-landing .sc-workflow-art::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.025);
+  border-bottom: 0;
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+.sc-landing .sc-workflow-ticket,
+.sc-landing .sc-workflow-draft {
+  position: relative;
+  display: flex;
+  width: min(74%, 270px);
+  align-items: center;
+  gap: 12px;
+  border: 1px solid rgba(218, 213, 255, 0.14);
+  border-radius: 15px;
+  background: rgba(21, 20, 36, 0.94);
+  padding: 15px;
+  box-shadow:
+    0 22px 44px -22px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.sc-landing .sc-workflow-ticket-back {
+  position: absolute;
+  width: min(70%, 250px);
+  transform: translate(15px, 13px) rotate(5deg);
+  opacity: 0.38;
+}
+.sc-landing .sc-workflow-ticket-front {
+  z-index: 1;
+  transform: rotate(-3deg);
+}
+.sc-landing .sc-workflow-avatar {
+  display: block;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #5b4bff, #a78bfa);
+  box-shadow: 0 0 18px rgba(109, 92, 255, 0.2);
+}
+.sc-landing .sc-workflow-skeleton {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-landing .sc-workflow-skeleton i {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(207, 201, 232, 0.16);
+}
+.sc-landing .sc-workflow-skeleton i:first-child {
+  background: rgba(225, 220, 245, 0.32);
+}
+.sc-landing .sc-workflow-mail-mark {
+  color: #ef777c;
+  font-size: 19px;
+  font-weight: 750;
+}
+.sc-landing .sc-workflow-art-glint {
+  position: absolute;
+  right: 18%;
+  bottom: 24%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b9adff;
+  box-shadow:
+    0 0 0 6px rgba(185, 173, 255, 0.08),
+    0 0 18px rgba(185, 173, 255, 0.55);
+}
+.sc-landing .sc-workflow-art-context {
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.09) 0.8px, transparent 0.9px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 55%,
+      rgba(109, 92, 255, 0.24),
+      transparent 68%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+.sc-landing .sc-workflow-art-connectors {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.sc-landing .sc-workflow-art-connectors path {
+  fill: none;
+  stroke: rgba(160, 145, 255, 0.62);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+  stroke-linecap: round;
+}
+.sc-landing .sc-workflow-context-chip {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid rgba(218, 213, 255, 0.15);
+  border-radius: 12px;
+  background: rgba(33, 30, 55, 0.92);
+  color: #d5ccff;
+  box-shadow: 0 12px 24px -12px #000;
+}
+.sc-landing .sc-workflow-context-chip-left {
+  top: 22px;
+  left: calc(50% - 125px);
+}
+.sc-landing .sc-workflow-context-chip-right {
+  top: 22px;
+  right: calc(50% - 125px);
+}
+.sc-landing .sc-workflow-context-chip-bottom {
+  bottom: 12px;
+  left: calc(50% - 21px);
+}
+.sc-landing .sc-workflow-ai-core {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  width: 76px;
+  height: 76px;
+  place-items: center;
+  border: 1px solid rgba(219, 211, 255, 0.26);
+  border-radius: 23px;
+  background: linear-gradient(145deg, #5b4bff, #8a63f5);
+  color: white;
+  box-shadow:
+    0 0 0 9px rgba(109, 92, 255, 0.13),
+    0 0 42px rgba(109, 92, 255, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.sc-landing .sc-workflow-art-review {
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.09) 0.8px, transparent 0.9px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 110%,
+      rgba(109, 92, 255, 0.2),
+      transparent 72%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+.sc-landing .sc-workflow-draft {
+  display: block;
+  width: min(76%, 280px);
+  padding: 17px;
+  transform: rotate(2deg);
+}
+.sc-landing .sc-workflow-draft-label {
+  border: 1px solid rgba(169, 154, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(109, 92, 255, 0.14);
+  padding: 4px 8px;
+  color: #c6bcff;
+  font-size: 9px;
+  font-weight: 600;
+}
+.sc-landing .sc-workflow-approved {
+  position: absolute;
+  right: -13px;
+  bottom: -13px;
+  display: grid;
+  width: 39px;
+  height: 39px;
+  place-items: center;
+  border: 4px solid rgba(20, 19, 34, 0.95);
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10b981, #34d399);
+  color: white;
+  box-shadow: 0 8px 24px rgba(16, 185, 129, 0.35);
+}
+.sc-landing .sc-journey-copy {
+  padding: 23px 24px 25px;
+}
+.sc-landing .sc-journey-copy h3 {
+  margin-top: 13px;
+}
+.sc-landing .sc-journey-context {
+  margin-top: 19px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding-top: 13px;
+  font-size: 11px;
+}
+.sc-landing .sc-journey-context.is-review {
+  color: #e6c778;
+}
+.sc-landing .sc-context-dot.is-pending {
+  background: #e6c778;
+}
+.sc-landing .sc-workflow-ai-badge {
+  border: 1px solid rgba(169, 154, 255, 0.22);
+  border-radius: 6px;
+  background: rgba(109, 92, 255, 0.14);
+  padding: 4px 7px;
+  color: #c5baff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.sc-landing .sc-journey-step:not(:last-child)::after {
+  top: 32px;
+}
+.sc-landing .sc-journey-step:not(:last-child)::before {
+  top: 28.5px;
+}
+.sc-landing .sc-journey-arrow {
+  top: 24px;
+  right: -18px;
+}
+@media (max-width: 767px) {
+  .sc-landing .sc-workflow-art {
+    height: 165px;
+  }
+  .sc-landing .sc-journey-copy {
+    padding: 20px;
+  }
+}
+
+/* FAQ: maintain the existing accordion behaviour, add a small visual anchor and depth. */
+.sc-landing #faq {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      ellipse 48% 85% at 4% 65%,
+      rgba(91, 75, 255, 0.105),
+      transparent 75%
+    ),
+    radial-gradient(
+      ellipse 38% 65% at 96% 0%,
+      rgba(139, 92, 246, 0.07),
+      transparent 75%
+    ),
+    #0b0a13;
+}
+.sc-landing #faq::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(
+    rgba(207, 199, 255, 0.09) 0.7px,
+    transparent 0.8px
+  );
+  background-size: 28px 28px;
+  opacity: 0.18;
+  -webkit-mask-image: linear-gradient(90deg, #000, transparent 62%);
+  mask-image: linear-gradient(90deg, #000, transparent 62%);
+  content: "";
+  pointer-events: none;
+}
+.sc-landing .sc-faq-visual {
+  display: flex;
+  max-width: 340px;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 44px;
+  opacity: 0.82;
+}
+.sc-landing .sc-faq-message {
+  display: flex;
+  width: 78%;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+  padding: 13px 15px;
+  box-shadow: 0 18px 38px -28px #000;
+}
+.sc-landing .sc-faq-message i {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(197, 190, 226, 0.17);
+}
+.sc-landing .sc-faq-message-outgoing {
+  align-self: flex-end;
+  width: 88%;
+  border-color: rgba(124, 108, 255, 0.32);
+  border-radius: 15px 15px 4px 15px;
+  background: linear-gradient(
+    135deg,
+    rgba(91, 75, 255, 0.2),
+    rgba(139, 92, 246, 0.09)
+  );
+}
+.sc-landing .sc-faq-message-incoming {
+  border-radius: 15px 15px 15px 4px;
+}
+@media (max-width: 1023px) {
+  .sc-landing .sc-faq-visual {
+    display: none;
+  }
+}
+
+/* Match the reference artwork proportions and keep connectors centered between cards. */
+.sc-landing .sc-workflow-art-intake {
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.12) 0.8px, transparent 0.95px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 110%,
+      rgba(109, 92, 255, 0.25),
+      transparent 72%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+.sc-landing .sc-workflow-ticket-front {
+  width: min(82%, 310px);
+  min-height: 92px;
+  gap: 13px;
+  padding: 16px;
+  transform: translate(-2px, -1px) rotate(-3deg);
+}
+.sc-landing .sc-workflow-ticket-back {
+  width: min(78%, 292px);
+  min-height: 88px;
+  transform: translate(15px, 13px) rotate(4deg);
+}
+.sc-landing .sc-workflow-mail-mark {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+.sc-landing .sc-workflow-art-context {
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.13) 0.8px, transparent 0.95px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 55%,
+      rgba(109, 92, 255, 0.29),
+      transparent 68%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+.sc-landing .sc-workflow-art-review {
+  background:
+    radial-gradient(rgba(210, 202, 255, 0.12) 0.8px, transparent 0.95px) 0 0 /
+      18px 18px,
+    radial-gradient(
+      ellipse at 50% 110%,
+      rgba(109, 92, 255, 0.25),
+      transparent 72%
+    ),
+    rgba(255, 255, 255, 0.018);
+}
+@media (min-width: 768px) {
+  .sc-landing .sc-journey-step:not(:last-child)::after {
+    top: 50%;
+    right: calc(var(--journey-gap) * -1);
+  }
+  .sc-landing .sc-journey-step:not(:last-child)::before {
+    top: calc(50% - 3.5px);
+    right: calc(var(--journey-gap) * -1 + 7px);
+  }
+  .sc-landing .sc-journey-arrow {
+    top: calc(50% - 9px);
+    right: -18px;
+  }
+}
+
+/* Small, discrete plus/star marks — not a square grid — behind the capabilities section. */
+.sc-landing .sc-capabilities {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(
+      ellipse 45% 75% at 88% 48%,
+      rgba(89, 67, 214, 0.09),
+      transparent 75%
+    ),
+    #0b0a13;
+}
+.sc-landing .sc-capabilities:before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  content: "";
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M16 12.5v7M12.5 16h7' fill='none' stroke='%23cfc7ff' stroke-opacity='.34' stroke-width='.9' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-size: 32px 32px;
+  background-position: 0 0;
+  background-repeat: repeat;
+  opacity: 0.40;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    rgba(0, 0, 0, 0.88) 72%,
+    rgba(0, 0, 0, 0.55) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    rgba(0, 0, 0, 0.88) 72%,
+    rgba(0, 0, 0, 0.55) 100%
+  );
+}
+.sc-landing .sc-capabilities > div {
+  position: relative;
+  z-index: 1;
+}
+
+/* Make integration background dots clearly visible instead of being lost in the glow. */
+.sc-landing .sc-integrations-background {
+  background-image: radial-gradient(
+    rgba(211, 204, 255, 0.2) 0.9px,
+    transparent 1.05px
+  );
+  background-size: 28px 28px;
+  opacity: 0.62;
+  -webkit-mask-image: radial-gradient(
+    ellipse 72% 92% at 27% 50%,
+    #000 0%,
+    rgba(0, 0, 0, 0.8) 54%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 72% 92% at 27% 50%,
+    #000 0%,
+    rgba(0, 0, 0, 0.8) 54%,
+    transparent 100%
+  );
+}
+.sc-landing .sc-integrations {
+  background:
+    radial-gradient(
+      ellipse 58% 90% at 24% 48%,
+      rgba(91, 75, 255, 0.24),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 38% 70% at 94% 100%,
+      rgba(139, 92, 246, 0.14),
+      transparent 72%
+    ),
+    #0d0b19;
+}
+
+.sc-landing .sc-capabilities > .mx-auto {
+  position: relative;
+  z-index: 1;
+}
+
+/* Lightweight hover feedback for the floating hero ticket previews. */
+.sc-landing .sc-hero-ticket {
+  pointer-events: auto;
+  transform-origin: center;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    opacity 180ms ease,
+    background-color 180ms ease;
+}
+.sc-landing .sc-hero-ticket-one {
+  transform: rotate(-4deg);
+}
+.sc-landing .sc-hero-ticket-two {
+  transform: rotate(3deg);
+}
+.sc-landing .sc-hero-ticket-three {
+  transform: rotate(-2deg);
+}
+.sc-landing .sc-hero-ticket-four {
+  transform: rotate(4deg);
+}
+.sc-landing .sc-hero-ticket-five {
+  transform: rotate(-3deg);
+}
+.sc-landing .sc-hero-ticket-six {
+  transform: rotate(2deg);
+}
+.sc-landing .sc-hero-ticket-one:hover {
+  transform: translateY(-7px) scale(1.035) rotate(-2deg);
+}
+.sc-landing .sc-hero-ticket-two:hover {
+  transform: translateY(-7px) scale(1.035) rotate(1deg);
+}
+.sc-landing .sc-hero-ticket-three:hover {
+  transform: translateY(-7px) scale(1.035) rotate(0deg);
+}
+.sc-landing .sc-hero-ticket-four:hover {
+  transform: translateY(-7px) scale(1.035) rotate(2deg);
+}
+.sc-landing .sc-hero-ticket-five:hover {
+  transform: translateY(-7px) scale(1.035) rotate(-1deg);
+}
+.sc-landing .sc-hero-ticket-six:hover {
+  transform: translateY(-7px) scale(1.035) rotate(0deg);
+}
+.sc-landing .sc-hero-ticket:hover {
+  z-index: 3;
+  border-color: rgba(169, 155, 255, 0.42);
+  background: linear-gradient(
+    145deg,
+    rgba(34, 30, 58, 0.94),
+    rgba(19, 17, 34, 0.9)
+  );
+  box-shadow:
+    0 22px 48px -22px rgba(0, 0, 0, 0.9),
+    0 0 24px rgba(109, 92, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  opacity: 0.96;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-landing .sc-hero-ticket {
+    transition: none;
+  }
+}
+
+/* Curved, animated dotted connectors between the three workflow cards. */
+.sc-landing .sc-journey-grid {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+}
+.sc-landing .sc-journey-grid > .sc-journey-step {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+.sc-landing .sc-journey-connector {
+  display: none;
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.sc-landing .sc-journey-connector svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sc-landing .sc-journey-connector-path {
+  fill: none;
+  stroke: #a99bff;
+  stroke-width: 2;
+  stroke-dasharray: 2 9;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  animation: sc-journey-dash-flow 1.4s linear infinite;
+  filter: drop-shadow(0 0 3px rgba(169, 155, 255, 0.22));
+}
+.sc-landing .sc-journey-connector-start {
+  fill: #0a0a12;
+  stroke: #a99bff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.sc-landing .sc-journey-connector-end {
+  fill: #a99bff;
+  stroke: rgba(169, 155, 255, 0.2);
+  stroke-width: 5;
+  paint-order: stroke fill;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 5px rgba(169, 155, 255, 0.65));
+}
+@keyframes sc-journey-dash-flow {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+@media (min-width: 1100px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr) 104px minmax(
+        0,
+        1fr
+      );
+    column-gap: 0;
+    row-gap: 0;
+  }
+  .sc-landing .sc-journey-connector {
+    display: block;
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 88px;
+  }
+}
+@media (min-width: 768px) and (max-width: 1099px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 1rem;
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 52px;
+  }
+}
+@media (max-width: 767px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-landing .sc-journey-connector-path {
+    animation: none;
+  }
+}
+
+/* The new SVG connectors replace the previous short, straight card arrows. */
+.sc-landing .sc-journey-step::before,
+.sc-landing .sc-journey-step::after {
+  display: none !important;
+}
+.sc-landing .sc-journey-arrow {
+  display: none !important;
+}
+
+/* Lightweight hover feedback for the floating hero ticket previews. */
+.sc-landing .sc-hero-ticket {
+  pointer-events: auto;
+  transform-origin: center;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    opacity 180ms ease,
+    background-color 180ms ease;
+}
+.sc-landing .sc-hero-ticket-one {
+  transform: rotate(-4deg);
+}
+.sc-landing .sc-hero-ticket-two {
+  transform: rotate(3deg);
+}
+.sc-landing .sc-hero-ticket-three {
+  transform: rotate(-2deg);
+}
+.sc-landing .sc-hero-ticket-four {
+  transform: rotate(4deg);
+}
+.sc-landing .sc-hero-ticket-five {
+  transform: rotate(-3deg);
+}
+.sc-landing .sc-hero-ticket-six {
+  transform: rotate(2deg);
+}
+.sc-landing .sc-hero-ticket-one:hover {
+  transform: translateY(-7px) scale(1.035) rotate(-2deg);
+}
+.sc-landing .sc-hero-ticket-two:hover {
+  transform: translateY(-7px) scale(1.035) rotate(1deg);
+}
+.sc-landing .sc-hero-ticket-three:hover {
+  transform: translateY(-7px) scale(1.035) rotate(0deg);
+}
+.sc-landing .sc-hero-ticket-four:hover {
+  transform: translateY(-7px) scale(1.035) rotate(2deg);
+}
+.sc-landing .sc-hero-ticket-five:hover {
+  transform: translateY(-7px) scale(1.035) rotate(-1deg);
+}
+.sc-landing .sc-hero-ticket-six:hover {
+  transform: translateY(-7px) scale(1.035) rotate(0deg);
+}
+.sc-landing .sc-hero-ticket:hover {
+  z-index: 3;
+  border-color: rgba(169, 155, 255, 0.42);
+  background: linear-gradient(
+    145deg,
+    rgba(34, 30, 58, 0.94),
+    rgba(19, 17, 34, 0.9)
+  );
+  box-shadow:
+    0 22px 48px -22px rgba(0, 0, 0, 0.9),
+    0 0 24px rgba(109, 92, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  opacity: 0.96;
+}
+
+/* Curved, animated dotted connectors between the three workflow cards. */
+.sc-landing .sc-journey-grid {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+}
+.sc-landing .sc-journey-grid > .sc-journey-step {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+.sc-landing .sc-journey-connector {
+  display: none;
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.sc-landing .sc-journey-connector svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sc-landing .sc-journey-connector-path {
+  fill: none;
+  stroke: #a99bff;
+  stroke-width: 2;
+  stroke-dasharray: 2 9;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  animation: sc-journey-dash-flow 1.4s linear infinite;
+  filter: drop-shadow(0 0 3px rgba(169, 155, 255, 0.22));
+}
+.sc-landing .sc-journey-connector-start {
+  fill: #0a0a12;
+  stroke: #a99bff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.sc-landing .sc-journey-connector-end {
+  fill: #a99bff;
+  stroke: rgba(169, 155, 255, 0.2);
+  stroke-width: 5;
+  paint-order: stroke fill;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 5px rgba(169, 155, 255, 0.65));
+}
+@keyframes sc-journey-dash-flow {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+@media (min-width: 1100px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr) 104px minmax(
+        0,
+        1fr
+      );
+    column-gap: 0;
+    row-gap: 0;
+  }
+  .sc-landing .sc-journey-connector {
+    display: block;
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 88px;
+  }
+}
+@media (min-width: 768px) and (max-width: 1099px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 1rem;
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 52px;
+  }
+}
+@media (max-width: 767px) {
+  .sc-landing .sc-journey-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-landing .sc-journey-step-featured {
+    margin-top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-landing .sc-hero-ticket,
+  .sc-landing .sc-journey-connector-path {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* The SVG connectors replace the previous short, straight card arrows. */
+.sc-landing .sc-journey-step::before,
+.sc-landing .sc-journey-step::after {
+  display: none !important;
+}
+.sc-landing .sc-journey-arrow {
+  display: none !important;
 }
