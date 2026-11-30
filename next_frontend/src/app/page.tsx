@@ -47,7 +47,7 @@ const structuredData = {
 
 export default function HomePage() {
   return (
-    <main className="sc-landing dark min-h-screen overflow-x-clip text-white">
+    <main className="sc-landing min-h-screen overflow-x-clip text-[#191827] dark:text-white">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{

@@ -2,56 +2,22 @@ import Link from "next/link";
 import { ArrowUpRight, Check, Headset, Sparkles } from "lucide-react";
 import { ProductPreview } from "./product-preview";
 
+const HERO_TICKETS = [
+{ id: "TKT-2041", title: "Order hasn’t arrived", priority: "Urgent", tone: "urgent", position: "one" },
+{ id: "TKT-2042", title: "Duplicate charge", priority: "High", tone: "high", position: "two" },
+{ id: "TKT-2043", title: "Reset my password", priority: "Normal", tone: "normal", position: "three" },
+{ id: "TKT-2044", title: "Refund not received", priority: "High", tone: "high", position: "four" },
+{ id: "TKT-2045", title: "Change subscription", priority: "Normal", tone: "normal", position: "five" },
+{ id: "TKT-2046", title: "Can’t sign in", priority: "Urgent", tone: "urgent", position: "six" },
+] as const;
+
 export function HeroSection() {
   return (
     <section className="sc-hero relative isolate overflow-hidden bg-[#fbfaff] dark:bg-[#11101a]">
       <div className="sc-hero-glow sc-hero-glow-one" aria-hidden="true" />
       <div className="sc-hero-glow sc-hero-glow-two" aria-hidden="true" />
       <div className="sc-hero-ticket-layer" aria-hidden="true">
-        {[
-          {
-            id: "TKT-2041",
-            title: "Order hasn’t arrived",
-            priority: "Urgent",
-            tone: "urgent",
-            position: "one",
-          },
-          {
-            id: "TKT-2042",
-            title: "Duplicate charge",
-            priority: "High",
-            tone: "high",
-            position: "two",
-          },
-          {
-            id: "TKT-2043",
-            title: "Reset my password",
-            priority: "Normal",
-            tone: "normal",
-            position: "three",
-          },
-          {
-            id: "TKT-2044",
-            title: "Refund not received",
-            priority: "High",
-            tone: "high",
-            position: "four",
-          },
-          {
-            id: "TKT-2045",
-            title: "Change subscription",
-            priority: "Normal",
-            tone: "normal",
-            position: "five",
-          },
-          {
-            id: "TKT-2046",
-            title: "Can’t sign in",
-            priority: "Urgent",
-            tone: "urgent",
-            position: "six",
-          },
-        ].map((ticket) => (
+        {HERO_TICKETS.map((ticket) => (
           <div
             key={ticket.id}
             className={`sc-hero-ticket sc-hero-ticket-${ticket.position}`}
@@ -89,11 +55,7 @@ export function HeroSection() {
               href="/signup"
               className="group inline-flex h-12 items-center gap-3 rounded-lg bg-[#5340FE] px-6 text-sm font-semibold text-white shadow-[0_12px_34px_-16px_rgba(83,64,254,.8)] transition-all hover:-translate-y-0.5 hover:bg-[#4431e8]"
             >
-              Get started{" "}
-              <ArrowUpRight
-                size={16}
-                className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              />
+              Get started <ArrowUpRight size={16} className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
             </Link>
             <a
               href="#workflow"
@@ -103,11 +65,7 @@ export function HeroSection() {
             </a>
           </div>
           <div className="mt-7 flex flex-wrap justify-center gap-x-6 gap-y-2 text-xs text-[#777587] dark:text-[#aaa7bd]">
-            {[
-              "Grounded response drafts",
-              "Human-reviewed decisions",
-              "Connected support tools",
-            ].map((item) => (
+            {["Grounded response drafts", "Human-reviewed decisions", "Connected support tools"].map((item) => (
               <span key={item} className="inline-flex items-center gap-2">
                 <Check size={13} className="text-[#5340FE]" /> {item}
               </span>
@@ -120,20 +78,12 @@ export function HeroSection() {
             <ProductPreview />
           </div>
           <div className="sc-float-note sc-float-note-left hidden md:flex">
-            <span className="grid size-8 place-items-center rounded-lg bg-[#f0eeff] text-[#5340FE] dark:bg-[#5340FE]/15">
-              <Sparkles size={15} />
-            </span>
-            <span>
-              <strong>AI-assisted triage</strong>
-              <small>Context before action</small>
-            </span>
+            <span className="grid size-8 place-items-center rounded-lg bg-[#f0eeff] text-[#5340FE] dark:bg-[#5340FE]/15"><Sparkles size={15} /></span>
+            <span><strong>AI-assisted triage</strong><small>Context before action</small></span>
           </div>
           <div className="sc-float-note sc-float-note-right hidden md:flex">
             <span className="sc-status-dot" />
-            <span>
-              <strong>Human review</strong>
-              <small>Approval stays with your team</small>
-            </span>
+            <span><strong>Human review</strong><small>Approval stays with your team</small></span>
           </div>
         </div>
       </div>
