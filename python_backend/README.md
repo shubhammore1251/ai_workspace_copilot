@@ -16,21 +16,63 @@ README](../next_frontend/README.md).
 -   SQLAlchemy 2.x and PostgreSQL
 -   Redis, Celery, Celery Beat
 -   LangGraph / LangChain
--   Chroma and SQLite FTS5/BM25 retrieval
+-   Qdrant vector search and SQLite FTS5/BM25 lexical retrieval
 -   OpenAI models and embeddings when configured
 -   Composio-connected services
 -   Backblaze B2 object storage and Tavily when configured
+
+## Infrastructure and deployment
+
+This project uses the same application code across local development and
+production. Configure service connection URLs through environment variables.
+
+### Local development
+
+The root `docker-compose.yml` runs the local infrastructure in Docker:
+
+- PostgreSQL for relational data (`DATABASE_URL`).
+- Redis for Celery, caching, and rate limiting (`REDIS_URL`).
+- Qdrant for vector search (`QDRANT_URL`).
+
+Start the infrastructure from the repository root with the project's
+Docker Compose configuration. The backend API, Celery Worker, and Celery
+Beat use these Docker service names when they run inside the Compose network.
+For example, the Redis URL inside that network is
+`redis://redis:6379/0`; do not use `localhost` from another container.
+
+### Production providers used by this project
+
+Our current managed production setup uses:
+
+| Component | Provider | Configuration |
+| --- | --- | --- |
+| Frontend | Vercel | Frontend deployment settings |
+| Backend API and background processes | Voroa | Container image from GHCR and service environment variables |
+| PostgreSQL | Neon | `DATABASE_URL` |
+| Redis | Upstash Redis | `REDIS_URL` |
+| Vector database | Qdrant Cloud | `QDRANT_URL`, `QDRANT_API_KEY` |
+| Object storage | Backblaze B2 | `B2_*` settings |
+| Container registry | GitHub Container Registry (GHCR) | Published backend image |
+
+The providers' free or paid plans can be selected independently. Use the
+provider's connection URL and credentials in the deployment environment;
+do not commit production secrets to the repository.
+
+### Other deployment choices
+
+When self-hosting on a VPS or cloud VM (for example, AWS EC2), you can run
+PostgreSQL, Redis, and Qdrant in Docker on that machine, or use managed
+providers such as Neon, Upstash, or Qdrant Cloud. You can mix managed and
+self-hosted services. The application only needs valid connection settings.
 
 ## Requirements
 
 -   Python 3.11+
 -   PostgreSQL
 -   Redis
+-   Qdrant
 -   Provider credentials for the AI, email, integration, and storage
     features you enable.
-
-The root `docker-compose.yml` starts PostgreSQL and Redis for local
-development.
 
 ## Setup
 
@@ -277,3 +319,13 @@ Before testing new database models, columns, or tables introduced by
 application changes, run the development schema synchronization script
 and review its output. Apply the changes using the documented
 schema-management workflow above.
+
+## Vector database configuration
+
+The backend uses Qdrant for dense vector storage. Configure `QDRANT_URL` and, for Qdrant Cloud, `QDRANT_API_KEY`. The default local URL is `http://localhost:6333`; Docker Compose services should use `http://qdrant:6333`. `QDRANT_VECTOR_SIZE` defaults to 1536 for `text-embedding-3-small`.
+
+The SQLite FTS5/BM25 lexical index is stored at `BM25_PERSIST_DIRECTORY/awc_bm25.sqlite3` (default `.data/awc_bm25.sqlite3`). This directory must be backed by persistent storage in deployments; an ephemeral filesystem can lose lexical indexes on restart.
+
+### Moving an existing local BM25 index
+
+If you need to retain the previous local lexical index, stop the backend and copy `.chroma/awc_bm25.sqlite3` to `.data/awc_bm25.sqlite3` before starting this version. Existing Chroma vectors are not automatically migrated; re-run document ingestion to populate the Qdrant collections. The old `.chroma` directory is intentionally excluded from the updated source archive.

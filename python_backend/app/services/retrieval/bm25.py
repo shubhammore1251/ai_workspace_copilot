@@ -9,11 +9,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Iterable
 
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from app.core.config import settings
 from app.services.retrieval.base import RetrievalHit
+from app.services.retrieval.qdrant_store import QdrantVectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +26,8 @@ def tokenize(text: str) -> list[str]:
 
 
 def get_bm25_db_path() -> Path:
-    """Keep the persistent lexical index alongside Chroma's persisted data."""
-    return Path(settings.chroma_persist_directory) / "awc_bm25.sqlite3"
+    """Keep the persistent lexical index in its own data directory."""
+    return Path(settings.bm25_persist_directory) / "awc_bm25.sqlite3"
 
 
 @contextmanager
@@ -204,7 +204,7 @@ def _build_match_query(query: str) -> str:
 
 
 def retrieve_bm25(
-    store: Chroma,
+    store: QdrantVectorStore | None,
     query: str,
     user_id: str,
     conversation_id: str,

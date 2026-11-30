@@ -14,6 +14,15 @@ from app.core.config import settings
 from app.models.integration_credential import IntegrationEvent
 from app.models.support_ticket import SupportTicket
 from app.models.ticket_intelligence import TicketExternalIdentifier, TicketIntelligence
+from app.llm import UsageContext
+from app.llm.embeddings import TrackedOpenAIEmbeddings
+from app.services.retrieval.qdrant_store import (
+    TICKET_INTELLIGENCE_COLLECTION,
+    delete_by_metadata,
+    get_qdrant_vector_store,
+    stable_point_id,
+    to_qdrant_filter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -385,20 +394,11 @@ def index_ticket_intelligence(
 ) -> bool:
     if not settings.openai_api_key.strip():
         return False
-    from langchain_chroma import Chroma
     from langchain_core.documents import Document
-    from app.llm import UsageContext
-    from app.llm.embeddings import TrackedOpenAIEmbeddings
-    from pathlib import Path
 
-    persist = Path(settings.chroma_persist_directory)
-    if not persist.is_absolute():
-        persist = Path.cwd() / persist
-    persist.mkdir(parents=True, exist_ok=True)
-    store = Chroma(
-        collection_name="awc_ticket_intelligence",
-        persist_directory=str(persist),
-        embedding_function=TrackedOpenAIEmbeddings(
+    store = get_qdrant_vector_store(
+        collection_name=TICKET_INTELLIGENCE_COLLECTION,
+        embeddings=TrackedOpenAIEmbeddings(
             model=settings.openai_embedding_model,
             api_key=settings.openai_api_key,
             context=UsageContext(
@@ -410,7 +410,7 @@ def index_ticket_intelligence(
             ),
         ),
     )
-    store.delete(where={"ticket_id": str(ticket.id)})
+    delete_by_metadata(store, {"ticket_id": str(ticket.id)})
     facts = record.facts or {}
     docs = [
         Document(
@@ -461,7 +461,8 @@ def index_ticket_intelligence(
             )
         )
     store.add_documents(
-        docs, ids=[f"{ticket.id}:{doc.metadata['kind']}" for doc in docs]
+        docs,
+        ids=[stable_point_id(f"{ticket.id}:{doc.metadata['kind']}") for doc in docs],
     )
     return True
 
@@ -486,18 +487,12 @@ def retrieve_ticket_context(
     vector_context: list[str] = []
     if settings.openai_api_key.strip():
         try:
-            from langchain_chroma import Chroma
             from app.llm import UsageContext
             from app.llm.embeddings import TrackedOpenAIEmbeddings
-            from pathlib import Path
 
-            persist = Path(settings.chroma_persist_directory)
-            if not persist.is_absolute():
-                persist = Path.cwd() / persist
-            store = Chroma(
-                collection_name="awc_ticket_intelligence",
-                persist_directory=str(persist),
-                embedding_function=TrackedOpenAIEmbeddings(
+            store = get_qdrant_vector_store(
+                collection_name=TICKET_INTELLIGENCE_COLLECTION,
+                embeddings=TrackedOpenAIEmbeddings(
                     model=settings.openai_embedding_model,
                     api_key=settings.openai_api_key,
                     context=UsageContext(
@@ -512,21 +507,21 @@ def retrieve_ticket_context(
             docs = store.similarity_search(
                 query,
                 k=5,
-                filter={
-                    "$and": [{"ticket_id": str(ticket.id)}, {"user_id": str(user_id)}]
-                },
+                filter=to_qdrant_filter({"$and": [{"ticket_id": str(ticket.id)}, {"user_id": str(user_id)}]}),
             )
             vector_context = [doc.page_content[:5000] for doc in docs]
             if ticket.customer_email:
                 customer_docs = store.similarity_search(
                     query,
                     k=5,
-                    filter={
-                        "$and": [
-                            {"customer_email": ticket.customer_email},
-                            {"user_id": str(user_id)},
-                        ]
-                    },
+                    filter=to_qdrant_filter(
+                        {
+                            "$and": [
+                                {"customer_email": ticket.customer_email},
+                                {"user_id": str(user_id)},
+                            ]
+                        }
+                    ),
                 )
                 vector_context.extend(
                     f"Related customer ticket evidence: {doc.page_content[:3500]}"

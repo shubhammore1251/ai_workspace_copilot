@@ -16,6 +16,7 @@ from app.services.retrieval.context import assemble_context
 from app.services.retrieval.hybrid import retrieve_hybrid
 from app.services.retrieval.reranking import rerank_hits
 from app.services.retrieval.vector import retrieve_vector
+from app.services.retrieval.qdrant_store import scroll_documents
 
 
 def _hit_diagnostics(hits: list[RetrievalHit], *, limit: int = 32) -> list[dict]:
@@ -365,30 +366,25 @@ def retrieve(
             conversation_id="__workspace__",
         )
         summary_index_source = "bm25_index"
-        # If the lexical index is absent or stale, inspect Chroma directly. This
+        # If the lexical index is absent or stale, inspect Qdrant directly. This
         # both recovers valid indexed documents and distinguishes an index-sync
         # problem from an ingestion/eligibility problem in the diagnostics.
         if not summary_hits:
             if store_holder["store"] is None:
                 store_holder["store"] = get_vector_store()
-            stored = store_holder["store"].get(
-                where={
+            stored = scroll_documents(
+                store_holder["store"],
+                {
                     "$and": [
                         {"user_id": str(user_id)},
                         {"conversation_id": "__workspace__"},
                         {"file_id": {"$in": workspace_files}},
                     ]
                 },
-                include=["documents", "metadatas"],
             )
-            ids = stored.get("ids", [])
-            contents = stored.get("documents", [])
-            metadatas = stored.get("metadatas", [])
             eligible_set = set(workspace_files)
-            for index, chunk_id in enumerate(ids):
-                metadata = (metadatas[index] or {}) if index < len(metadatas) else {}
+            for chunk_id, content, metadata in stored:
                 file_id = str(metadata.get("file_id", ""))
-                content = contents[index] if index < len(contents) else None
                 if (
                     str(metadata.get("user_id")) != str(user_id)
                     or str(metadata.get("conversation_id")) != "__workspace__"
@@ -400,7 +396,7 @@ def retrieve(
                     RetrievalHit(
                         document=Document(page_content=content, metadata=metadata),
                         score=1.0,
-                        source_method="chroma_index_scan",
+                        source_method="qdrant_index_scan",
                         rank=len(summary_hits) + 1,
                         debug={"chunk_id": chunk_id},
                     )
@@ -411,7 +407,7 @@ def retrieve(
                     int(hit.document.metadata.get("chunk_index", 0) or 0),
                 )
             )
-            summary_index_source = "chroma_index_scan"
+            summary_index_source = "qdrant_index_scan"
         if summary_hits:
             assembled = assemble_context(summary_hits, max_chars=max_context_chars * 2)
             return {

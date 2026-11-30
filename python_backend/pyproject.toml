@@ -22,11 +22,11 @@ dependencies = [
     "langchain-core",
     "langgraph",
     "langchain-openai",
-    "langchain-chroma",
+    "langchain-qdrant",
     "langgraph-checkpoint-postgres",
     "openai",
     "huggingface-hub>=0.27,<2",
-    "chromadb",
+    "qdrant-client",
 
     "composio",
     "composio-langchain",

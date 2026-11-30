@@ -28,7 +28,12 @@ class Settings(BaseSettings):
     secure_cookies: bool = False
 
     csrf_secret_key: str = ""
-    chroma_mode: str = "local"
+    # chroma_mode: str = "local"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
+    qdrant_vector_size: int = 1536
+
+    bm25_persist_directory: str = "/app/data/bm25"
     
     composio_api_key: str = ""
     tavily_api_key: str = ""

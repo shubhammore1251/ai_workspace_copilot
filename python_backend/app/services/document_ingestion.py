@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 import pandas as pd
 from pathlib import Path
 
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from app.llm import UsageContext
 from app.llm.embeddings import TrackedOpenAIEmbeddings
@@ -23,6 +22,12 @@ from app.core.config import settings
 from app.models.file_record import FileRecord
 from app.services.b2_storage import download_file
 
+from app.services.retrieval.qdrant_store import (
+    DOCUMENTS_COLLECTION,
+    delete_by_metadata,
+    get_qdrant_vector_store,
+    scroll_documents,
+)
 from app.services.retrieval.bm25 import (
     activate_file_generation,
     delete_file_bm25,
@@ -51,7 +56,7 @@ CHUNK_OVERLAP = 320
 
 def get_vector_store(
     usage_context: UsageContext | None = None,
-) -> Chroma:
+) -> object:
     if not settings.openai_api_key.strip():
         raise RuntimeError("OpenAI API key is not configured")
 
@@ -66,16 +71,9 @@ def get_vector_store(
         api_key=settings.openai_api_key,
     )
 
-    persist_directory = Path(settings.chroma_persist_directory)
-    if not persist_directory.is_absolute():
-        persist_directory = Path.cwd() / persist_directory
-
-    persist_directory.mkdir(parents=True, exist_ok=True)
-
-    return Chroma(
-        collection_name=COLLECTION_NAME,
-        persist_directory=str(persist_directory),
-        embedding_function=embeddings,
+    return get_qdrant_vector_store(
+        collection_name=DOCUMENTS_COLLECTION,
+        embeddings=embeddings,
     )
 
 
@@ -527,7 +525,7 @@ def build_documents(
 def delete_file_vectors(file_id: uuid.UUID) -> None:
     """Delete dense and lexical chunks associated with a file."""
     store = get_vector_store()
-    store.delete(where={"file_id": str(file_id)})
+    delete_by_metadata(store, {"file_id": str(file_id)})
     # Only remove lexical chunks after dense-vector deletion succeeds.
     delete_file_bm25(str(file_id))
 
@@ -751,7 +749,7 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
             )
         )
 
-        # Every Chroma/BM25 document carries workspace or conversation scope.
+        # Every Qdrant/BM25 document carries workspace or conversation scope.
         for document in documents:
             document.metadata["index_version"] = generation
 
@@ -761,11 +759,8 @@ def ingest_file(db: Session, file_record: FileRecord) -> int:
         ]
 
         # Capture old vectors before adding the replacement generation.
-        existing = store.get(
-            where={"file_id": str(file_id)},
-            include=["metadatas"],
-        )
-        old_ids = existing["ids"]
+        existing = scroll_documents(store, {"file_id": str(file_id)})
+        old_ids = [item_id for item_id, _content, _metadata in existing]
 
         # Add new vectors. The old generation remains until the new one
         # has been staged and committed successfully.

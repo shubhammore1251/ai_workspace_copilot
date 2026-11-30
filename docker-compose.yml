@@ -43,6 +43,16 @@ services:
       timeout: 3s
       retries: 10
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: awc-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
   api:
     build:
       context: ./python_backend
@@ -54,7 +64,9 @@ services:
       - ./python_backend/.env
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -62,6 +74,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
+    volumes:
+      - bm25_data:/app/data/bm25
     healthcheck:
       test:
         - CMD
@@ -85,7 +101,9 @@ services:
       - ./python_backend/.env
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     command:
       - celery
       - -A
@@ -93,11 +111,15 @@ services:
       - worker
       - --loglevel=info
       - --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
+    volumes:
+      - bm25_data:/app/data/bm25
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     stop_grace_period: 60s
 
   celery-beat:
@@ -111,7 +133,9 @@ services:
       - ./python_backend/.env
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     command:
       - celery
       - -A
@@ -126,9 +150,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     stop_grace_period: 30s
 
 volumes:
   postgres_data:
   redis_data:
+  qdrant_data:
   celerybeat_data:
+  bm25_data:

@@ -802,7 +802,7 @@ def process_ticket_chat_execution(
                 # Ticket Assistant turn. This avoids requiring operators to say
                 # "search the document" or "look up the policy" explicitly.
                 # The retrieval service enforces user ownership, active-file status,
-                # and ticket/conversation scope before querying Chroma or BM25.
+                # and ticket/conversation scope before querying Qdrant or BM25.
                 document_focused_request = is_document_focused_query(question)
 
                 from app.services.retrieval_service import (

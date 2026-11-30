@@ -3,6 +3,8 @@ from celery import Celery
 from app.core.logging_config import configure_logging
 from app.core.config import settings
 
+import ssl
+
 configure_logging()
 
 # Register structured task lifecycle signal handlers before workers start.
@@ -40,5 +42,11 @@ celery_app.conf.update(
             "task": "awc.schedule_support_insights_refreshes",
             "schedule": max(60, settings.support_insights_refresh_interval_seconds),
         },
+    },
+    broker_use_ssl={
+        "ssl_cert_reqs": ssl.CERT_REQUIRED,
+    },
+    redis_backend_use_ssl={
+        "ssl_cert_reqs": ssl.CERT_REQUIRED,
     },
 )

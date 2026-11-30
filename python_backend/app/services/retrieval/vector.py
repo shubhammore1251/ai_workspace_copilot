@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.services.retrieval.base import RetrievalHit, normalize_filter
+from app.services.retrieval.qdrant_store import to_qdrant_filter
 
 
 def retrieve_vector(
@@ -16,23 +17,18 @@ def retrieve_vector(
 
     eligible_ids = set(eligible_file_ids)
 
-    # Chroma returns distances here. LangChain's relevance-score helper can emit
-    # a large warning block when its distance-to-relevance conversion produces
-    # values outside [0, 1]. Convert distances to a bounded monotonic score
-    # locally instead; ranking order is preserved and no warning is printed.
+    # Qdrant cosine scores are similarities (higher is better), not distances.
     results = store.similarity_search_with_score(
         query,
         k=k,
-        filter=normalize_filter(
-            user_id,
-            conversation_id,
-            eligible_file_ids,
+        filter=to_qdrant_filter(
+            normalize_filter(user_id, conversation_id, eligible_file_ids)
         ),
     )
 
     hits = []
 
-    for rank, (document, distance) in enumerate(results, start=1):
+    for rank, (document, similarity) in enumerate(results, start=1):
         metadata = document.metadata or {}
 
         if str(metadata.get("user_id")) != user_id:
@@ -47,7 +43,7 @@ def retrieve_vector(
         hits.append(
             RetrievalHit(
                 document=document,
-                score=1.0 / (1.0 + max(float(distance), 0.0)),
+                score=max(0.0, min(1.0, float(similarity))),
                 source_method="vector",
                 rank=rank,
             )

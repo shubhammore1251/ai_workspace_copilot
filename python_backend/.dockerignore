@@ -21,6 +21,8 @@ dist/
 
 # Local data, logs, and editor files
 .chroma/
+.data/
+qdrant_data/
 chroma_data/
 *.sqlite3
 *.db
