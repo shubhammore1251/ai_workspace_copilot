@@ -16,7 +16,7 @@ README](../next_frontend/README.md).
 -   SQLAlchemy 2.x and PostgreSQL
 -   Redis, Celery, Celery Beat
 -   LangGraph / LangChain
--   Qdrant vector search and SQLite FTS5/BM25 lexical retrieval
+-   Qdrant vector search and native Qdrant BM25 full-text retrieval
 -   OpenAI models and embeddings when configured
 -   Composio-connected services
 -   Backblaze B2 object storage and Tavily when configured
@@ -324,8 +324,14 @@ schema-management workflow above.
 
 The backend uses Qdrant for dense vector storage. Configure `QDRANT_URL` and, for Qdrant Cloud, `QDRANT_API_KEY`. The default local URL is `http://localhost:6333`; Docker Compose services should use `http://qdrant:6333`. `QDRANT_VECTOR_SIZE` defaults to 1536 for `text-embedding-3-small`.
 
-The SQLite FTS5/BM25 lexical index is stored at `BM25_PERSIST_DIRECTORY/awc_bm25.sqlite3` (default `.data/awc_bm25.sqlite3`). This directory must be backed by persistent storage in deployments; an ephemeral filesystem can lose lexical indexes on restart.
+### Qdrant-native BM25
 
-### Moving an existing local BM25 index
+Lexical retrieval uses Qdrant's BM25 scoring on the `page_content` payload field. The full-text index is created automatically when the document collection is initialized. Existing Qdrant points require a one-time activation migration:
 
-If you need to retain the previous local lexical index, stop the backend and copy `.chroma/awc_bm25.sqlite3` to `.data/awc_bm25.sqlite3` before starting this version. Existing Chroma vectors are not automatically migrated; re-run document ingestion to populate the Qdrant collections. The old `.chroma` directory is intentionally excluded from the updated source archive.
+```bash
+python tools/migrate_qdrant_bm25.py
+```
+
+Run this once against the target Qdrant collection before enabling the new retrieval code. The migration creates the BM25-scored text index and marks existing document points as searchable. New ingestion generations are staged and activated through Qdrant payload updates. No local SQLite BM25 database or shared filesystem volume is required.
+
+Qdrant Server 1.20.0 or newer and `qdrant-client` 1.20.0 or newer are required.

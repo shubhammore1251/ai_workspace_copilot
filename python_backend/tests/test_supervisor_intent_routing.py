@@ -60,8 +60,10 @@ def test_tools_agent_never_discovers_or_executes_write_tools(monkeypatch):
     from types import SimpleNamespace
 
     from app.agents.tools_agent import agent as action_agent
-    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
 
+    monkeypatch.setattr(
+        action_agent, "get_connected_providers", lambda db, user_id: ["gmail"]
+    )
 
     class FakeTool:
         name = "GMAIL_FETCH_EMAILS"
@@ -165,10 +167,7 @@ def test_tools_agent_reports_model_initialization_errors(monkeypatch):
 
     assert result["status"] == "failed"
     assert result["error"] == "tools_agent_initialization_failed"
-    assert (
-        "simulated model initialization failure"
-        in result["data"]["reason"]
-    )
+    assert "simulated model initialization failure" in result["data"]["reason"]
 
 
 def test_gmail_fetch_emails_null_query_is_normalized_to_empty_string():
@@ -188,10 +187,13 @@ def test_tool_argument_normalization_does_not_change_other_tools_or_fields():
 
     arguments = {"query": None, "other": None}
 
-    assert _normalize_tool_arguments(
-        "SLACK_SEARCH_MESSAGES",
-        arguments,
-    ) == arguments
+    assert (
+        _normalize_tool_arguments(
+            "SLACK_SEARCH_MESSAGES",
+            arguments,
+        )
+        == arguments
+    )
 
     assert _normalize_tool_arguments(
         "GMAIL_FETCH_EMAILS",
@@ -205,8 +207,10 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     from types import SimpleNamespace
 
     from app.agents.tools_agent import agent as action_agent
-    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
 
+    monkeypatch.setattr(
+        action_agent, "get_connected_providers", lambda db, user_id: ["gmail"]
+    )
 
     class FakeTool:
         name = "GMAIL_SEND_EMAIL"
@@ -235,15 +239,17 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
         def invoke(self, messages):
             return SimpleNamespace(
                 content="",
-                tool_calls=[{
-                    "name": "GMAIL_SEND_EMAIL",
-                    "args": {
-                        "to": "alice@example.com",
-                        "subject": "Test",
-                        "body": "Hello",
-                    },
-                    "id": "call-1",
-                }],
+                tool_calls=[
+                    {
+                        "name": "GMAIL_SEND_EMAIL",
+                        "args": {
+                            "to": "alice@example.com",
+                            "subject": "Test",
+                            "body": "Hello",
+                        },
+                        "id": "call-1",
+                    }
+                ],
             )
 
     class FakeChatOpenAI:
@@ -263,15 +269,29 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     now = datetime.now(timezone.utc)
 
     def fake_create_pending_action(db, **kwargs):
+        import hashlib
+        import json
+
         created.update(kwargs)
+        canonical_arguments = json.dumps(
+            kwargs["arguments"],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
         return SimpleNamespace(
             id=action_id,
+            connector_connection_id=kwargs["connection_id"],
             conversation_id=kwargs["conversation_id"],
             provider=kwargs["provider"],
             tool_name=kwargs["tool_name"],
             operation_type=kwargs["operation_type"],
             summary="gmail · GMAIL_SEND_EMAIL — to: alice@example.com; subject: Test",
             arguments=kwargs["arguments"],
+            arguments_sha256=hashlib.sha256(
+                canonical_arguments.encode("utf-8")
+            ).hexdigest(),
             status="pending_approval",
             requested_at=now,
             expires_at=now + timedelta(minutes=15),
@@ -299,6 +319,7 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     assert created["arguments"]["recipient_email"] == "alice@example.com"
     assert "to" not in created["arguments"]
     assert write_tool.invoked is False
+
 
 def test_gmail_list_messages_null_query_is_omitted():
     from app.agents.tools_agent.agent import _normalize_tool_arguments
@@ -334,7 +355,9 @@ def test_gmail_read_request_limits_discovery_to_gmail(monkeypatch):
     from app.agents.tools_agent import agent as action_agent
 
     discovery_calls = []
-    read_tool = SimpleNamespace(name="GMAIL_FETCH_EMAILS", description="Fetch emails", args_schema=None)
+    read_tool = SimpleNamespace(
+        name="GMAIL_FETCH_EMAILS", description="Fetch emails", args_schema=None
+    )
 
     def fake_discover(db, user_id, *, providers=None, include_writes=False):
         discovery_calls.append((providers, include_writes))
@@ -357,7 +380,8 @@ def test_gmail_read_request_limits_discovery_to_gmail(monkeypatch):
     monkeypatch.setattr(action_agent, "create_chat_model", FakeChatOpenAI)
 
     action_agent.run_tools_actions_agent(
-        object(), uuid.uuid4(),
+        object(),
+        uuid.uuid4(),
         "Fetch the 3 most recent emails from my connected Gmail account",
     )
 
@@ -393,7 +417,9 @@ def test_generic_recent_email_request_is_forced_to_use_connected_read_tool(monke
 
     tool = FakeTool()
     discovery = {}
-    monkeypatch.setattr(action_agent, "get_connected_providers", lambda db, user_id: ["gmail"])
+    monkeypatch.setattr(
+        action_agent, "get_connected_providers", lambda db, user_id: ["gmail"]
+    )
 
     def fake_discover(db, user_id, *, providers=None, include_writes=False):
         discovery["providers"] = providers
@@ -436,19 +462,25 @@ def test_explicit_approval_request_allows_persisting_pending_gmail_action():
 def test_write_request_without_explicit_approval_or_execution_is_not_authorized():
     from app.agents.tools_agent.agent import _explicit_write_authorized
 
-    assert _explicit_write_authorized(
-        "Only show me a preview of an email; do not send it.",
-        "GMAIL_SEND_EMAIL",
-    ) is False
+    assert (
+        _explicit_write_authorized(
+            "Only show me a preview of an email; do not send it.",
+            "GMAIL_SEND_EMAIL",
+        )
+        is False
+    )
 
 
 def test_write_request_with_only_do_not_send_is_not_authorized():
     from app.agents.tools_agent.agent import _explicit_write_authorized
 
-    assert _explicit_write_authorized(
-        "Do not send an email.",
-        "GMAIL_SEND_EMAIL",
-    ) is False
+    assert (
+        _explicit_write_authorized(
+            "Do not send an email.",
+            "GMAIL_SEND_EMAIL",
+        )
+        is False
+    )
 
 
 def test_tools_agent_uses_generic_slack_read_intent_and_operation_matching():
@@ -457,12 +489,13 @@ def test_tools_agent_uses_generic_slack_read_intent_and_operation_matching():
     assert action_agent._requires_connected_read(
         "Fetch the channels from my Slack workspace"
     )
-    assert action_agent._requested_write_operation(
-        "Post this message to the Slack general channel", "slack"
-    ) == "POST"
-    assert action_agent._tool_matches_requested_operation(
-        "SLACK_SEND_MESSAGE", "POST"
+    assert (
+        action_agent._requested_write_operation(
+            "Post this message to the Slack general channel", "slack"
+        )
+        == "POST"
     )
+    assert action_agent._tool_matches_requested_operation("SLACK_SEND_MESSAGE", "POST")
     assert not action_agent._tool_matches_requested_operation(
         "SLACK_CREATE_CHANNEL", "POST"
     )

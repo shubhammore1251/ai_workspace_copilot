@@ -27,7 +27,7 @@ def _create_payload(name: str) -> dict:
     ],
 )
 def test_create_rejects_html_tags_in_rule_name(name):
-    with pytest.raises(ValidationError, match="HTML tags are not allowed"):
+    with pytest.raises(ValidationError, match="Rule name must not contain HTML markup"):
         AutomationRuleCreate.model_validate(_create_payload(name))
 
 
@@ -39,11 +39,13 @@ def test_create_rejects_html_tags_in_rule_name(name):
     ],
 )
 def test_update_rejects_html_tags_in_rule_name(name):
-    with pytest.raises(ValidationError, match="HTML tags are not allowed"):
+    with pytest.raises(ValidationError, match="Rule name must not contain HTML markup"):
         AutomationRuleUpdate.model_validate({"name": name})
 
 
-@pytest.mark.parametrize("name", ["New ticket alert", "Shubham's workflow", "R&D - urgent"])
+@pytest.mark.parametrize(
+    "name", ["New ticket alert", "Shubham's workflow", "R&D - urgent"]
+)
 def test_accepts_plain_text_rule_names(name):
     model = AutomationRuleCreate.model_validate(_create_payload(name))
     assert model.name == name

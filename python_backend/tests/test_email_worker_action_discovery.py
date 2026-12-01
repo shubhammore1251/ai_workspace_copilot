@@ -147,6 +147,12 @@ def test_malformed_message_does_not_block_email_pagination_checkpoint(monkeypatc
         def scalars(self, statement):
             return FakeRows()
 
+        def get(self, model, identity):
+            return None
+
+        def scalar(self, statement):
+            return None
+
         def commit(self):
             self.commits += 1
 

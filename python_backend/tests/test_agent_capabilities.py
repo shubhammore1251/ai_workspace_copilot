@@ -269,15 +269,29 @@ def test_tools_agent_persists_write_for_approval_without_invoking_tool(monkeypat
     now = datetime.now(timezone.utc)
 
     def fake_create_pending_action(db, **kwargs):
+        import hashlib
+        import json
+
         created.update(kwargs)
+        canonical_arguments = json.dumps(
+            kwargs["arguments"],
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
         return SimpleNamespace(
             id=action_id,
+            connector_connection_id=kwargs["connection_id"],
             conversation_id=kwargs["conversation_id"],
             provider=kwargs["provider"],
             tool_name=kwargs["tool_name"],
             operation_type=kwargs["operation_type"],
             summary="gmail · GMAIL_SEND_EMAIL — to: alice@example.com; subject: Test",
             arguments=kwargs["arguments"],
+            arguments_sha256=hashlib.sha256(
+                canonical_arguments.encode("utf-8")
+            ).hexdigest(),
             status="pending_approval",
             requested_at=now,
             expires_at=now + timedelta(minutes=15),

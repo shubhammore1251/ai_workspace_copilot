@@ -38,6 +38,9 @@ def get_qdrant_vector_store(*, collection_name: str, embeddings) -> QdrantVector
         "file_id",
         "ticket_id",
         "customer_email",
+        "index_version",
+        "github_repo_id",
+        "source_type",
     ):
         client.create_payload_index(
             collection_name=collection_name,
@@ -45,6 +48,33 @@ def get_qdrant_vector_store(*, collection_name: str, embeddings) -> QdrantVector
             field_schema=models.PayloadSchemaType.KEYWORD,
             wait=True,
         )
+
+    client.create_payload_index(
+        collection_name=collection_name,
+        field_name="bm25_active",
+        field_schema=models.PayloadSchemaType.BOOL,
+        wait=True,
+    )
+    client.create_payload_index(
+        collection_name=collection_name,
+        field_name="repository_key",
+        field_schema=models.PayloadSchemaType.KEYWORD,
+        wait=True,
+    )
+
+    # Qdrant 1.20+ computes BM25 directly from this indexed payload field.
+    # LangChain's QdrantVectorStore stores Document.page_content at the root.
+    client.create_payload_index(
+        collection_name=collection_name,
+        field_name="page_content",
+        field_schema=models.TextIndexParams(
+            type=models.TextIndexType.TEXT,
+            tokenizer=models.TokenizerType.WORD,
+            lowercase=True,
+            scoring=True,
+        ),
+        wait=True,
+    )
     return QdrantVectorStore(
         client=client,
         collection_name=collection_name,
@@ -112,9 +142,17 @@ def _conditions(item: dict[str, Any]) -> list[Any]:
     output: list[Any] = []
     for key, expected in item.items():
         if key == "$or":
-            output.append(models.Filter(should=[c for child in expected for c in _conditions(child)]))
+            output.append(
+                models.Filter(
+                    should=[c for child in expected for c in _conditions(child)]
+                )
+            )
         elif key == "$and":
-            output.append(models.Filter(must=[c for child in expected for c in _conditions(child)]))
+            output.append(
+                models.Filter(
+                    must=[c for child in expected for c in _conditions(child)]
+                )
+            )
         else:
             output.extend(_field_conditions(key, expected))
     return output
@@ -124,11 +162,17 @@ def _field_conditions(key: str, expected: Any) -> list[Any]:
     field = f"metadata.{key}"
     if isinstance(expected, dict):
         if "$in" in expected:
-            return [models.FieldCondition(key=field, match=models.MatchAny(any=list(expected["$in"]))) ]
+            return [
+                models.FieldCondition(
+                    key=field, match=models.MatchAny(any=list(expected["$in"]))
+                )
+            ]
         if "$eq" in expected:
             expected = expected["$eq"]
         else:
-            raise ValueError(f"Unsupported Qdrant filter operator for {key}: {expected}")
+            raise ValueError(
+                f"Unsupported Qdrant filter operator for {key}: {expected}"
+            )
     return [models.FieldCondition(key=field, match=models.MatchValue(value=expected))]
 
 

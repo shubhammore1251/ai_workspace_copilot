@@ -62,19 +62,19 @@ def test_slack_generation_returns_meaningful_content():
         def invoke(self, messages):
             return SimpleNamespace(content="The payment investigation is in progress.")
 
-    assert _generate_slack_message_content(
-        FakeModel(), "Post a status update"
-    ) == "The payment investigation is in progress."
-
+    assert (
+        _generate_slack_message_content(FakeModel(), "Post a status update")
+        == "The payment investigation is in progress."
+    )
 
 
 def test_revision_parser_uses_only_requested_changes_not_prefilled_snapshot():
     query = (
-        "CURRENT USER REQUEST (authoritative):\\n"
-        "Please revise this gmail action. Current proposed details:\\n"
-        "Subject: Old subject\\nBody: Old body\\n"
+        "CURRENT USER REQUEST (authoritative):\n"
+        "Please revise this gmail action. Current proposed details:\n"
+        "Subject: Old subject\nBody: Old body\n"
         "My requested changes: Change the subject to New subject."
-        "\\n\\nREVISION TARGET (trusted persisted action data):\\n"
+        "\n\nREVISION TARGET (trusted persisted action data):\n"
         "Current payload JSON follows."
     )
     assert _current_user_request(query) == "Change the subject to New subject."

@@ -33,8 +33,6 @@ class Settings(BaseSettings):
     qdrant_api_key: str = ""
     qdrant_vector_size: int = 1536
 
-    bm25_persist_directory: str = "/app/data/bm25"
-    
     composio_api_key: str = ""
     tavily_api_key: str = ""
 

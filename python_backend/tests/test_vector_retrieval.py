@@ -30,24 +30,39 @@ def test_vector_retrieval_filters_results_against_user_and_eligible_files():
         page_content="Private other conversation",
         metadata={"user_id": "u1", "conversation_id": "c2", "file_id": "f1"},
     )
-    store = FakeStore([
-        (good, 0.9), (wrong_user, 0.8), (stale_file, 0.7),
-        (wrong_conversation, 0.6),
-    ])
+    store = FakeStore(
+        [
+            (good, 0.9),
+            (wrong_user, 0.8),
+            (stale_file, 0.7),
+            (wrong_conversation, 0.6),
+        ]
+    )
 
     hits = retrieve_vector(store, "revenue", "u1", "c1", ["f1"], k=3)
 
     assert [hit.document.page_content for hit in hits] == ["Revenue report"]
-    assert store.kwargs["filter"]["$and"][0] == {"user_id": "u1"}
-    assert store.kwargs["filter"]["$and"][1] == {
-        "conversation_id": {"$in": ["__workspace__", "c1"]}
-    }
+    qdrant_filter = store.kwargs["filter"]
+    assert len(qdrant_filter.must) == 3
+
+    user_condition = qdrant_filter.must[0]
+    assert user_condition.key == "metadata.user_id"
+    assert user_condition.match.value == "u1"
+
+    conversation_condition = qdrant_filter.must[1]
+    assert conversation_condition.key == "metadata.conversation_id"
+    assert conversation_condition.match.any == ["__workspace__", "c1"]
+
+    file_condition = qdrant_filter.must[2]
+    assert file_condition.key == "metadata.file_id"
+    assert file_condition.match.any == ["f1"]
 
 
 def test_vector_retrieval_empty_query_or_file_list_returns_empty():
     store = FakeStore([])
     assert retrieve_vector(store, " ", "u1", "c1", ["f1"]) == []
     assert retrieve_vector(store, "query", "u1", "c1", []) == []
+
 
 def test_vector_retrieval_accepts_workspace_scope_for_same_owner():
     workspace_doc = Document(

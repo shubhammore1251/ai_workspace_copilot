@@ -127,13 +127,14 @@ def _current_user_request(query: str) -> str:
         text = text[marker.end() :]
 
     revision_instructions = re.search(
-        r"(?is)\\bMy requested changes\\s*:\\s*",
+        r"(?is)\bMy requested changes\s*:\s*",
         text,
     )
     if revision_instructions:
         text = text[revision_instructions.end() :]
 
     for boundary in (
+        r"(?im)^\s*REVISION TARGET\b",
         r"(?im)^\s*PRIOR CONVERSATION CONTEXT\b",
         r"(?im)^\s*PRIOR ASSISTANT DRAFT\b",
         r"(?im)^\s*TRUSTED APPLICATION TICKET CONTEXT\b",

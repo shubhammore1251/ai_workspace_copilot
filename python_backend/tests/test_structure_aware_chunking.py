@@ -10,12 +10,12 @@ def test_structure_aware_sections_keep_article_headings_and_page_metadata():
         [
             {
                 "text": (
-                    'Article: "Error code SYNC-409 when connecting Slack"\\n'
-                    "KB ID: ND-1077\\n"
-                    "Symptom: The workspace is already linked.\\n\\n"
-                    "Cause: Another Nimbusdesk account owns the connection.\\n\\n"
-                    "Fix:\\n"
-                    "- Ask a workspace admin to inspect other accounts.\\n"
+                    'Article: "Error code SYNC-409 when connecting Slack"\n'
+                    "KB ID: ND-1077\n"
+                    "Symptom: The workspace is already linked.\n\n"
+                    "Cause: Another Nimbusdesk account owns the connection.\n\n"
+                    "Fix:\n"
+                    "- Ask a workspace admin to inspect other accounts.\n"
                     "- Escalate to Billing Escalations if the owner is unavailable."
                 ),
                 "source": "page 1",
@@ -31,7 +31,7 @@ def test_structure_aware_sections_keep_article_headings_and_page_metadata():
 
 
 def test_split_text_respects_paragraph_boundaries_and_bounds_chunk_size():
-    text = "\\n\\n".join(
+    text = "\n\n".join(
         f"Section paragraph {index}. " + ("support troubleshooting details " * 35)
         for index in range(12)
     )
@@ -61,7 +61,7 @@ def test_document_metadata_contains_structure_strategy():
         file_record,
         [
             {
-                "text": "Article: Billing\\n\\nCause: Seat count uses a snapshot.",
+                "text": "Article: Billing\n\nCause: Seat count uses a snapshot.",
                 "source": "page 2",
                 "page": 2,
             }
