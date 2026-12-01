@@ -1,5 +1,5 @@
 *.zip
-*.sh
+start-dev.sh
 # Secrets and local environment files
 .env
 .env.*
