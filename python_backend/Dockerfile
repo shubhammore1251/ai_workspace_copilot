@@ -14,6 +14,7 @@ COPY pyproject.toml ./
 COPY app ./app
 COPY tools ./tools
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
+COPY process-supervisor.py ./process-supervisor.py
 
 RUN python -m pip install --upgrade pip \
     && python -m pip install . \
