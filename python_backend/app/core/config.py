@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -26,6 +28,7 @@ class Settings(BaseSettings):
     session_idle_minutes: int = 30
     session_absolute_hours: int = 168
     secure_cookies: bool = False
+    session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
 
     csrf_secret_key: str = ""
     # chroma_mode: str = "local"

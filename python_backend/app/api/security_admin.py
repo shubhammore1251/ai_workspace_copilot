@@ -213,7 +213,7 @@ def confirm_admin_password_reset(
         path="/",
         httponly=True,
         secure=settings.secure_cookies,
-        samesite="lax",
+        samesite=settings.session_cookie_samesite,
     )
     return {"message": "Password updated. Please sign in again."}
 
