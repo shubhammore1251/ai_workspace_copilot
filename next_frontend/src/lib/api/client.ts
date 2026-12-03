@@ -1,6 +1,7 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { clearCsrfToken, ensureCsrfToken, setCsrfToken } from "./csrf";
 import type { ApiResponse } from "./types";
+import { demoAxiosAdapter, isDemoMode } from "./demo-adapter";
 
 const baseURL =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "") ||
@@ -11,6 +12,7 @@ export const apiClient = axios.create({
   withCredentials: true,
   timeout: 30_000,
   headers: { Accept: "application/json" },
+  ...(isDemoMode ? { adapter: demoAxiosAdapter } : {}),
 });
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -64,7 +66,11 @@ apiClient.interceptors.request.use(
     const method = (config.method || "get").toUpperCase();
     const path = (config.url || "").split("?")[0].replace(/^\/api\/v1/, "");
 
-    if (!SAFE_METHODS.has(method) && !CSRF_EXEMPT_PATHS.has(path)) {
+    if (
+      !isDemoMode &&
+      !SAFE_METHODS.has(method) &&
+      !CSRF_EXEMPT_PATHS.has(path)
+    ) {
       const token = await ensureCsrfToken(apiClient);
       config.headers.set("X-CSRF-Token", token);
     }

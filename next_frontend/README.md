@@ -110,3 +110,15 @@ When working on API integrations:
 ## Usage limits
 
 Workspace Settings displays the current usage allowances. Administrators can configure defaults and per-user access from **Admin → Usage limits & access**. Daily allowances are calculated by the backend in UTC. See the repository-level `USAGE_LIMITS.md` for the initial defaults and verification procedure.
+
+
+## Demo Mode
+
+Set `NEXT_PUBLIC_DEMO_MODE=true` at build time to run the existing authenticated workspace UI against local mock API responses. The same pages, API service modules, request parameters, response envelopes, and UI components are used; only the Axios transport is switched to an in-memory demo adapter.
+
+- Demo fixtures cover dashboard, tickets, ticket conversations and tool actions, knowledge files, connector accounts, credentials, pending approvals, automations, insights, and workspace chat.
+- Mutations update in-memory demo state for the current browser session. They never reach FastAPI, Gmail, Slack, HubSpot, or Composio.
+- The workspace header displays a persistent Demo Mode banner.
+- Set the variable to `false` or omit it to restore the normal backend-connected transport.
+
+Use `.env.demo.example` for a showcase deployment. Never expose production secrets through `NEXT_PUBLIC_*` variables.

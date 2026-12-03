@@ -196,7 +196,7 @@ export default function TicketDetailClient() {
       await refreshTicketCounts(true);
       toast.success("Draft generation queued", {
         description:
-          "The background worker will update this ticket when it finishes.",
+          "Response generation in progress. Your suggested response will appear here shortly."
       });
     } catch (err) {
       toast.error(

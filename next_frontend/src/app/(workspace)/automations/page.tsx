@@ -241,11 +241,42 @@ export default function AutomationsPage() {
     };
   }, [connectionId]);
 
+  const selectedRuleConnection = connections.find(
+    (connection) => connection.id === connectionId,
+  );
+  const selectedActionSchema = availableActions.find(
+    (action) => action.name === toolName,
+  )?.input_schema;
+  const selectedActionProperties =
+    selectedActionSchema?.properties &&
+    typeof selectedActionSchema.properties === "object"
+      ? (selectedActionSchema.properties as Record<string, unknown>)
+      : null;
+  const selectedActionRequiredFields = Array.isArray(
+    selectedActionSchema?.required,
+  )
+    ? selectedActionSchema.required
+    : [];
+  const needsDestinationChannel =
+    selectedRuleConnection?.provider === "slack" &&
+    (selectedActionRequiredFields.includes("channel") ||
+      Boolean(
+        selectedActionProperties && "channel" in selectedActionProperties,
+      ));
+
   useEffect(() => {
-    if (!connectionId) {
+    if (!connectionId || !needsDestinationChannel) {
       setChannels([]);
+      setChannelsLoading(false);
+      setArgumentValues((current) => {
+        if (!("channel" in current)) return current;
+        const next = { ...current };
+        delete next.channel;
+        return next;
+      });
       return;
     }
+
     let active = true;
     setChannelsLoading(true);
     automationRulesApi
@@ -259,14 +290,12 @@ export default function AutomationsPage() {
       .finally(() => {
         if (active) setChannelsLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [connectionId]);
+  }, [connectionId, needsDestinationChannel]);
 
-  const selectedRuleConnection = connections.find(
-    (connection) => connection.id === connectionId,
-  );
   const isHubSpotAction =
     selectedRuleConnection?.provider === "hubspot" &&
     [
@@ -1412,7 +1441,7 @@ export default function AutomationsPage() {
                           </div>
                         ))}
                       </div>
-                      {channels.length > 0 && (
+                      {needsDestinationChannel && (
                         <label className="space-y-1.5 text-sm font-medium md:col-span-2">
                           Destination channel
                           <select

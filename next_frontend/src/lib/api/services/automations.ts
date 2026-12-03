@@ -1,10 +1,4 @@
-import {
-  apiGet,
-  apiGetPaginated,
-  apiDelete,
-  apiPatch,
-  apiPost,
-} from "../request";
+import { apiGet, apiDelete, apiPatch, apiPost } from "../request";
 import { API_URLS } from "../urls";
 import type { PaginatedResult } from "../types";
 
@@ -160,15 +154,29 @@ export const automationsApi = {
   runs: async (
     params: { limit?: number; offset?: number; status?: string } = {},
   ): Promise<PaginatedResult<WorkflowRun>> => {
-    const response = await apiGetPaginated<WorkflowRun>(
-      API_URLS.automations.runs,
-      params,
-    );
+    // FastAPI returns { items, total, limit, offset }; normalize for the UI.
+    const response = await apiGet<
+      | WorkflowRun[]
+      | { items: WorkflowRun[]; total: number; limit?: number; offset?: number }
+    >(API_URLS.automations.runs, { params });
 
-    const data = Array.isArray(response?.data) ? response.data : [];
+    const data = Array.isArray(response)
+      ? response
+      : Array.isArray(response?.items)
+        ? response.items
+        : [];
+    const total = Array.isArray(response)
+      ? data.length
+      : Number(response?.total ?? data.length);
+    const limit =
+      params.limit ??
+      (Array.isArray(response)
+        ? data.length
+        : (response?.limit ?? data.length));
+    const offset =
+      params.offset ?? (Array.isArray(response) ? 0 : (response?.offset ?? 0));
 
     return {
-      ...response,
       data: data
         .filter((run): run is WorkflowRun =>
           Boolean(run && typeof run === "object"),
@@ -177,7 +185,12 @@ export const automationsApi = {
           ...run,
           stages: Array.isArray(run.stages) ? run.stages : [],
         })),
-      pagination: response?.pagination ?? null,
+      pagination: {
+        total,
+        limit,
+        offset,
+        has_more: offset + data.length < total,
+      },
     };
   },
 
@@ -197,16 +210,25 @@ function normalizeDiscoveredActions(response: unknown) {
           }
           const item = asRecord(action);
           if (!item || typeof item.name !== "string") return [];
-          return [{
-            name: item.name,
-            user_action_id: typeof item.user_action_id === "string" ? item.user_action_id : undefined,
-            ticket_assistant: item.ticket_assistant === true,
-            access: item.access === "read" || item.access === "write" ? item.access : undefined,
-            requires_approval: item.requires_approval === true,
-            label: typeof item.label === "string" ? item.label : undefined,
-            description: typeof item.description === "string" ? item.description : "",
-            input_schema: asRecord(item.input_schema),
-          }];
+          return [
+            {
+              name: item.name,
+              user_action_id:
+                typeof item.user_action_id === "string"
+                  ? item.user_action_id
+                  : undefined,
+              ticket_assistant: item.ticket_assistant === true,
+              access:
+                item.access === "read" || item.access === "write"
+                  ? item.access
+                  : undefined,
+              requires_approval: item.requires_approval === true,
+              label: typeof item.label === "string" ? item.label : undefined,
+              description:
+                typeof item.description === "string" ? item.description : "",
+              input_schema: asRecord(item.input_schema),
+            },
+          ];
         })
       : [],
   };
@@ -263,8 +285,6 @@ export const automationRulesApi = {
 
     return normalizeDiscoveredActions(response);
   },
-
-
 
   list: async () => {
     const response = await apiGet<unknown>(API_URLS.automations.rules);

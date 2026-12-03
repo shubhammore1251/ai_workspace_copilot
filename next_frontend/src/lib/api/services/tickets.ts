@@ -1,10 +1,4 @@
-import {
-  apiDelete,
-  apiGet,
-  apiGetPaginated,
-  apiPatch,
-  apiPost,
-} from "../request";
+import { apiDelete, apiGet, apiPatch, apiPost } from "../request";
 import { API_URLS } from "../urls";
 import type { PaginatedResult } from "../types";
 
@@ -243,10 +237,38 @@ export const ticketsApi = {
       timeout: 120_000,
     }),
 
-  list: (
+  list: async (
     params: TicketListParams = {},
-  ): Promise<PaginatedResult<BackendTicket>> =>
-    apiGetPaginated<BackendTicket>(API_URLS.tickets.list, { ...params }),
+  ): Promise<PaginatedResult<BackendTicket>> => {
+    // FastAPI returns { items, total }; normalize it for the existing inbox UI.
+    const response = await apiGet<
+      BackendTicket[] | { items: BackendTicket[]; total: number }
+    >(API_URLS.tickets.list, { params: { ...params } });
+
+    if (Array.isArray(response)) {
+      return {
+        data: response,
+        pagination: {
+          total: response.length,
+          limit: params.limit ?? response.length,
+          offset: params.offset ?? 0,
+          has_more: false,
+        },
+      };
+    }
+
+    const items = Array.isArray(response?.items) ? response.items : [];
+    const total = Number(response?.total ?? items.length);
+    return {
+      data: items,
+      pagination: {
+        total,
+        limit: params.limit ?? items.length,
+        offset: params.offset ?? 0,
+        has_more: (params.offset ?? 0) + items.length < total,
+      },
+    };
+  },
 
   detail: (ticketId: string): Promise<BackendTicket> =>
     apiGet<BackendTicket>(API_URLS.tickets.detail(ticketId)),
