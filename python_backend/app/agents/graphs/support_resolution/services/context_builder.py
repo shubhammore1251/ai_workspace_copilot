@@ -20,8 +20,10 @@ _IDENTIFIER_LABELS = {
     "payment_reference": "Payment reference",
 }
 
+
 def _trace(node: str, status: str = "completed", **details: Any) -> dict[str, Any]:
     return {"node": node, "status": status, **details}
+
 
 def _extract_ticket_identifiers(ticket: dict[str, Any]) -> dict[str, str]:
     """Expose only explicit order/payment identifiers; never infer or fabricate IDs."""
@@ -35,15 +37,25 @@ def _extract_ticket_identifiers(ticket: dict[str, Any]) -> dict[str, str]:
 
     message = f"{ticket.get('subject', '')}\n{ticket.get('body', '')}"
     patterns = (
-        ("Order ID", r"\border\s*(?:id|number|no\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})"),
-        ("Payment ID", r"\bpayment\s*(?:id|reference)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})"),
-        ("Transaction ID", r"\btransaction\s*(?:id|reference)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})"),
+        (
+            "Order ID",
+            r"\border\s*(?:id|number|no\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})",
+        ),
+        (
+            "Payment ID",
+            r"\bpayment\s*(?:id|reference)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})",
+        ),
+        (
+            "Transaction ID",
+            r"\btransaction\s*(?:id|reference)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{3,})",
+        ),
     )
     for label, pattern in patterns:
         match = re.search(pattern, message, flags=re.IGNORECASE)
         if match and label not in found:
             found[label] = match.group(1)[:100]
     return found
+
 
 def prepare_resolution_context(state: ResolutionState) -> dict[str, Any]:
     ticket = state["ticket"]
@@ -115,6 +127,8 @@ def prepare_resolution_context(state: ResolutionState) -> dict[str, Any]:
     context = {
         "company_name": company_name,
         "operator_request": str(state.get("operator_query") or "")[:2000],
+        "recommended_action": action,
+        "action_reason": reason,
         "ticket": {
             "id": str(ticket.get("id", "")),
             "subject": str(ticket.get("subject", ""))[:300],
@@ -156,12 +170,15 @@ def prepare_resolution_context(state: ResolutionState) -> dict[str, Any]:
         ],
     }
 
+
 def estimate_tokens(text: str) -> int:
     """Conservative rough estimate; provider token counts remain authoritative."""
     return max(1, (len(text) + 3) // 4) if text else 0
 
 
-def build_knowledge_context(evidence: list[dict[str, Any]], *, max_tokens: int = 3500) -> tuple[str, dict[str, Any]]:
+def build_knowledge_context(
+    evidence: list[dict[str, Any]], *, max_tokens: int = 3500
+) -> tuple[str, dict[str, Any]]:
     """Build source-attributed evidence context under a conservative token budget."""
     budget_chars = max(0, max_tokens * 4)
     blocks: list[str] = []
@@ -169,7 +186,9 @@ def build_knowledge_context(evidence: list[dict[str, Any]], *, max_tokens: int =
     included = 0
     truncated = False
     for item in evidence:
-        block = f"{item.get('citation', '[Document]')}\n{item.get('content', '')}".strip()
+        block = (
+            f"{item.get('citation', '[Document]')}\n{item.get('content', '')}".strip()
+        )
         separator = "\n\n" if blocks else ""
         remaining = budget_chars - used_chars - len(separator)
         if remaining <= 0:
@@ -221,7 +240,9 @@ def _bound_operational_payload(value: Any) -> Any:
     if len(serialized) <= 5000:
         return bounded
     if isinstance(bounded, dict):
-        data_preview = json.dumps(bounded.get("data", {}), ensure_ascii=False, default=str)[:3500]
+        data_preview = json.dumps(
+            bounded.get("data", {}), ensure_ascii=False, default=str
+        )[:3500]
         return {
             "status": str(bounded.get("status") or "unknown")[:50],
             "summary": str(bounded.get("summary") or "")[:1000],
@@ -232,7 +253,9 @@ def _bound_operational_payload(value: Any) -> Any:
     return {"result_preview": serialized[:4500], "truncated": True}
 
 
-def build_generation_context(base: dict[str, Any], *, max_tokens: int = 5000) -> tuple[dict[str, Any], dict[str, Any]]:
+def build_generation_context(
+    base: dict[str, Any], *, max_tokens: int = 5000
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bound the complete serialized generation context, preserving ticket fields."""
     context = dict(base)
     ticket = dict(context.get("ticket") or {})
@@ -244,7 +267,9 @@ def build_generation_context(base: dict[str, Any], *, max_tokens: int = 5000) ->
     original_evidence = list(context.get("knowledge_evidence") or [])
     context["knowledge_evidence"] = []
     if context.get("operational_lookup") is not None:
-        context["operational_lookup"] = _bound_operational_payload(context["operational_lookup"])
+        context["operational_lookup"] = _bound_operational_payload(
+            context["operational_lookup"]
+        )
     budget_chars = max(0, max_tokens * 4)
     base_chars = len(json.dumps(context, ensure_ascii=False, default=str))
     remaining = max(0, budget_chars - base_chars - 2)
@@ -255,7 +280,9 @@ def build_generation_context(base: dict[str, Any], *, max_tokens: int = 5000) ->
             "citation": str(item.get("citation") or "[Workspace document]")[:500],
             "content": str(item.get("content") or "")[:2500],
         }
-        overhead = len(json.dumps({**candidate, "content": ""}, ensure_ascii=False, default=str))
+        overhead = len(
+            json.dumps({**candidate, "content": ""}, ensure_ascii=False, default=str)
+        )
         content_budget = remaining - overhead
         if content_budget <= 0:
             break
@@ -276,7 +303,8 @@ def build_generation_context(base: dict[str, Any], *, max_tokens: int = 5000) ->
         "operational_lookup_included": context.get("operational_lookup") is not None,
         "truncated": len(bounded) < len(original_evidence)
         or any(
-            str(bounded[index].get("content", "")) != str(original_evidence[index].get("content", ""))[:2500]
+            str(bounded[index].get("content", ""))
+            != str(original_evidence[index].get("content", ""))[:2500]
             for index in range(min(len(bounded), len(original_evidence)))
         ),
     }

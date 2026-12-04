@@ -167,7 +167,39 @@ def safe_customer_response_fallback(
         raw_message,
         flags=re.IGNORECASE,
     )
-    if transaction_match and any(
+    # Incident and service-access reports need a contextual acknowledgement, not
+    # a generic request for more information or technical troubleshooting.
+    incident_terms = (
+        "unable to log in",
+        "unable to login",
+        "can't log in",
+        "cannot log in",
+        "login api",
+        "sign in",
+        "sign-in",
+        "production application",
+        "multiple customers",
+        "service is down",
+        "app is down",
+        "application is unavailable",
+    )
+    if any(term in message for term in incident_terms):
+        if any(term in message for term in ("login", "log in", "sign in", "sign-in")):
+            body = (
+                "We’re sorry you’re having trouble signing in to Crave Cart. "
+                "We understand this may be affecting your ability to access the service, "
+                "and our support team will review the issue. If you can, please share "
+                "the approximate time you first noticed the problem and the message "
+                "shown on your screen."
+            )
+        else:
+            body = (
+                "Thank you for reporting this issue. We understand that the problem may "
+                "be affecting multiple customers and disrupting their use of Crave Cart. "
+                "Our support team will review the details and follow up with verified "
+                "information. If you can, please share when you first noticed the issue."
+            )
+    elif transaction_match and any(
         term in message
         for term in ("payment", "charged", "deducted", "transaction", "refund")
     ):

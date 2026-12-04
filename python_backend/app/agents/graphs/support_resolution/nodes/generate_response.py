@@ -128,20 +128,25 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
         )
 
     missing = context["triage"].get("missing_information") or []
-    if action == "escalate":
-        draft = "Thank you for reporting this. Our support team will review the issue and follow up with the next steps."
-        draft_status = "safe_fallback"
-    elif action == "review_possible_duplicate":
-        draft = "Thank you for contacting support. We’re reviewing this alongside your existing request and will follow up with the next steps."
-        draft_status = "safe_fallback"
-    elif not settings.openai_api_key.strip():
-        draft = (
-            "Thanks for contacting support. Could you please share "
-            + str(missing[0]).replace("_", " ")
-            + "?"
-            if missing
-            else "Thanks for contacting support. A support specialist will review the details and follow up."
-        )
+    if not settings.openai_api_key.strip():
+        if missing:
+            missing_labels = {
+                "invoice_or_transaction_reference": "an invoice or transaction reference",
+                "order_id": "your order ID",
+                "order_number": "your order number",
+                "transaction_reference": "your transaction reference",
+                "payment_reference": "your payment reference",
+            }
+            requested_detail = missing_labels.get(
+                str(missing[0]), str(missing[0]).replace("_", " ")
+            )
+            draft = (
+                f"Could you please share {requested_detail} so we can look into this?"
+            )
+        else:
+            draft = safe_customer_response_fallback(
+                context, company_name=str(context.get("company_name") or "Support")
+            )
         draft_status, error = "safe_fallback", "openai_api_key_missing"
     else:
         try:
@@ -319,12 +324,8 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
             logger.exception(
                 "Support Resolution Agent response generation/refinement failed"
             )
-            draft = (
-                "Thanks for contacting support. Could you please share "
-                + str(missing[0]).replace("_", " ")
-                + "?"
-                if missing
-                else "Thanks for contacting support. A support specialist will review the details and follow up."
+            draft = safe_customer_response_fallback(
+                context, company_name=str(context.get("company_name") or "Support")
             )
             draft_status, error = "safe_fallback", type(exc).__name__
 

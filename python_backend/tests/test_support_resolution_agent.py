@@ -14,24 +14,49 @@ def _ticket(priority="normal", category="bug"):
     )
 
 
-def test_urgent_ticket_is_escalated_without_llm(monkeypatch):
+def test_urgent_ticket_generates_contextual_customer_friendly_draft(monkeypatch):
     from app.agents.graphs.support_resolution import graph
 
     monkeypatch.setattr(graph.settings, "openai_api_key", "test-key")
+    captured = []
 
-    def unexpected_llm(*args, **kwargs):
-        raise AssertionError("Urgent ticket must not need a model call")
+    class FakeResponse:
+        def __init__(self, content):
+            self.content = content
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, *messages):
+            captured.append(messages)
+            if len(captured) == 1:
+                return FakeResponse(
+                    "Hi, we understand that multiple customers are unable to access "
+                    "the application. Our support team will review the reported issue "
+                    "and share an update when verified information is available."
+                )
+            return FakeResponse(
+                "Hi, we understand that multiple customers are unable to access "
+                "the application. Our support team will review the reported issue "
+                "and share an update when verified information is available."
+            )
 
     monkeypatch.setattr(
         "app.agents.graphs.support_resolution.nodes.generate_response.create_chat_model",
-        unexpected_llm,
+        FakeChatOpenAI,
     )
 
+    urgent_ticket = _ticket(priority="urgent")
+    urgent_ticket.subject = "Customers unable to sign in"
+    urgent_ticket.body = (
+        "Multiple customers are unable to log in to the production application."
+    )
     result = graph.run_support_resolution(
-        ticket=_ticket(priority="urgent"),
+        ticket=urgent_ticket,
         triage={
             "priority": "urgent",
-            "signals": ["data breach"],
+            "signals": ["production down"],
             "missing_information": [],
         },
         customer_history={"available": True, "tickets_seen": 1},
@@ -41,7 +66,10 @@ def test_urgent_ticket_is_escalated_without_llm(monkeypatch):
     assert result["review_status"] == "pending_human_review"
     assert result["requires_human_review"] is True
     assert result["external_action_executed"] is False
-    assert result["draft_response"]
+    assert result["draft_status"] == "generated"
+    assert len(captured) == 2
+    generation_context = captured[0][1].content
+    assert '"recommended_action": "escalate"' in generation_context
 
 
 def test_missing_information_uses_safe_fallback_without_api_key(monkeypatch):
@@ -138,6 +166,11 @@ def test_customer_draft_prompt_prioritizes_relevance_and_hides_internal_policy()
     assert "Ask only for information that is essential" in DRAFT_SYSTEM_PROMPT
     assert "Never expose internal policy codes" in DRAFT_SYSTEM_PROMPT
     assert "Do not mention document names, retrieval, citations" in DRAFT_SYSTEM_PROMPT
+    assert (
+        "Never ask an ordinary customer to inspect an API response"
+        in DRAFT_SYSTEM_PROMPT
+    )
+    assert "When no relevant knowledge document is found" in DRAFT_SYSTEM_PROMPT
 
 
 def test_draft_context_does_not_duplicate_retrieved_knowledge(monkeypatch):
@@ -461,3 +494,24 @@ def test_knowledge_agent_does_not_rerank_retrieval_service_results_again(monkeyp
         == 1
     )
     assert result["execution_trace"][1]["node"] == "build_knowledge_context"
+
+
+def test_login_incident_fallback_is_contextual_and_non_technical():
+    from app.services.customer_response_quality import safe_customer_response_fallback
+
+    response = safe_customer_response_fallback(
+        {
+            "company_name": "Crave Cart",
+            "ticket": {
+                "subject": "Customers unable to log in",
+                "body": "Multiple customers cannot log in to Crave Cart.",
+            },
+            "triage": {"missing_information": []},
+        },
+        company_name="Crave Cart",
+    )
+
+    assert "trouble signing in" in response.lower()
+    assert "approximate time" in response.lower()
+    assert "api" not in response.lower()
+    assert "cookie" not in response.lower()
