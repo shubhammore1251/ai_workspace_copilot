@@ -305,186 +305,148 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
     reject_on_worker_lost=True,
 )
 def resolve_support_ticket(
-    self, ticket_id: str, user_id: str, tool_query: str | None = None
+    self,
+    ticket_id: str,
+    user_id: str,
+    tool_query: str | None = None,
+    draft_instructions: str | None = None,
+    workflow_run_id: str | None = None,
 ) -> dict[str, str]:
-    """Generate a support draft and deliver it automatically only when the safety gate passes."""
+    """Generate one human-reviewable draft; sending is always a separate action."""
     from app.agents.graphs.supervisor.graph import run_support_ticket_workflow
+    from app.services.ticket_workflow_service import update_stage, latest_workflow_run
 
     ticket_uuid = uuid.UUID(ticket_id)
     user_uuid = uuid.UUID(user_id)
+    run_uuid = uuid.UUID(workflow_run_id) if workflow_run_id else None
+
     with SessionLocal() as db:
         ticket = db.scalar(
             select(SupportTicket)
-            .where(
-                SupportTicket.id == ticket_uuid,
-                SupportTicket.user_id == user_uuid,
-            )
+            .where(SupportTicket.id == ticket_uuid, SupportTicket.user_id == user_uuid)
             .with_for_update()
         )
         if ticket is None:
             return {"status": "missing", "ticket_id": ticket_id}
-        from app.services.ticket_workflow_service import (
-            update_stage,
-            latest_workflow_run,
+
+        workflow_run = (
+            db.scalar(
+                select(TicketWorkflowRun)
+                .where(
+                    TicketWorkflowRun.id == run_uuid,
+                    TicketWorkflowRun.ticket_id == ticket_uuid,
+                    TicketWorkflowRun.user_id == user_uuid,
+                )
+                .with_for_update()
+            )
+            if run_uuid
+            else latest_workflow_run(db, ticket_uuid)
         )
+        if workflow_run is None:
+            logger.error(
+                "No workflow run found for support draft: ticket_id=%s", ticket_id
+            )
+            ticket.resolution = {
+                **(ticket.resolution or {}),
+                "execution_status": "failed",
+                "draft_status": "failed",
+                "execution_error": "The workflow run could not be found. Please retry.",
+            }
+            db.commit()
+            return {"status": "failed", "ticket_id": ticket_id}
 
         resolution = dict(ticket.resolution or {})
-        if resolution.get("execution_status") == "completed":
+        # Idempotency applies to this exact run only. An older awaiting_review
+        # run must never short-circuit a newly requested regeneration.
+        if (
+            workflow_run.status in {"completed", "awaiting_review"}
+            and str(resolution.get("active_workflow_run_id") or "")
+            == str(workflow_run.id)
+            and resolution.get("execution_status") == "completed"
+        ):
             return {"status": "completed", "ticket_id": ticket_id}
-        workflow_run = latest_workflow_run(db, ticket_uuid)
-        if workflow_run is not None and workflow_run.status in {
-            "completed",
-            "awaiting_review",
-        }:
-            return {"status": workflow_run.status, "ticket_id": ticket_id}
-        if workflow_run is not None:
-            workflow_run.status = "running"
-            workflow_run.started_at = workflow_run.started_at or datetime.now(
-                timezone.utc
-            )
-            update_stage(
-                workflow_run,
-                "knowledge_retrieval",
-                "running",
-                "Retrieving relevant company knowledge.",
-            )
-            db.add(workflow_run)
-        resolution["execution_status"] = "running"
-        resolution["celery_task_id"] = self.request.id
+
+        workflow_run.status = "running"
+        workflow_run.started_at = workflow_run.started_at or datetime.now(timezone.utc)
+        workflow_run.error_message = None
+        update_stage(
+            workflow_run,
+            "knowledge_retrieval",
+            "running",
+            "Refreshing ticket context and retrieving workspace knowledge.",
+        )
+        resolution.update(
+            {
+                "execution_status": "running",
+                "draft_status": "generating",
+                "celery_task_id": self.request.id,
+                "active_workflow_run_id": str(workflow_run.id),
+                "execution_error": None,
+            }
+        )
         ticket.resolution = resolution
         db.commit()
+
         try:
             draft = run_support_ticket_workflow(
                 db=db,
                 user_id=user_uuid,
                 ticket=ticket,
                 tool_query=tool_query,
+                draft_instructions=draft_instructions,
             )
             ticket = db.get(SupportTicket, ticket_uuid)
-            if ticket is None:
+            workflow_run = db.get(TicketWorkflowRun, workflow_run.id)
+            if ticket is None or workflow_run is None:
                 return {"status": "missing", "ticket_id": ticket_id}
+
+            generated_at = datetime.now(timezone.utc).isoformat()
             ticket.resolution = {
+                **(ticket.resolution or {}),
                 **(draft or {}),
                 "execution_status": "completed",
+                "draft_status": "generated",
+                "execution_error": None,
                 "celery_task_id": self.request.id,
+                "active_workflow_run_id": str(workflow_run.id),
+                "generated_at": generated_at,
+                "draft_instructions": draft_instructions,
+                "requires_human_review": True,
+                "review_status": "pending_human_review",
             }
-            requires_human_review = (draft or {}).get("requires_human_review", True)
-            if ticket.status not in {"possible_duplicate", "escalated", "resolved"}:
-                ticket.status = (
-                    "awaiting_review" if requires_human_review else "auto_reply_pending"
-                )
-            if workflow_run is not None:
-                trace = (draft or {}).get("execution_trace") or []
-                knowledge_events = [
-                    item
-                    for item in trace
-                    if str(item.get("node", "")).lower()
-                    in {"knowledge", "knowledge_agent", "retrieve_knowledge"}
-                ]
-                if knowledge_events:
-                    update_stage(
-                        workflow_run,
-                        "knowledge_retrieval",
-                        "completed",
-                        "Knowledge retrieval completed.",
-                    )
-                else:
-                    update_stage(
-                        workflow_run,
-                        "knowledge_retrieval",
-                        "completed",
-                        "Knowledge retrieval stage completed.",
-                    )
-                update_stage(
-                    workflow_run,
-                    "draft_generation",
-                    "completed",
-                    "Suggested reply generated.",
-                )
-                if requires_human_review:
-                    update_stage(
-                        workflow_run,
-                        "human_review",
-                        "awaiting_review",
-                        "Awaiting reviewer decision.",
-                    )
-                    update_stage(
-                        workflow_run,
-                        "outcome_recorded",
-                        "pending",
-                        "Will be recorded after review.",
-                    )
-                    workflow_run.status = "awaiting_review"
-                else:
-                    update_stage(
-                        workflow_run,
-                        "human_review",
-                        "skipped",
-                        "Ticket passed the conservative automatic-send safety gate.",
-                    )
-                    update_stage(
-                        workflow_run,
-                        "outcome_recorded",
-                        "running",
-                        "Sending the evidence-backed response.",
-                    )
-                    workflow_run.status = "running"
-            db.commit()
-            if not requires_human_review:
-                from app.services.ticket_email_service import send_ticket_reply
+            # Draft generation never sends a customer-facing response. The
+            # operator must use the explicit send/approval action.
+            if ticket.status not in {"escalated", "resolved"}:
+                ticket.status = "awaiting_review"
 
-                try:
-                    send_ticket_reply(
-                        db,
-                        ticket_id=ticket_uuid,
-                        user_id=user_uuid,
-                        automatic=True,
-                    )
-                    if workflow_run is not None:
-                        workflow_run.status = "completed"
-                        workflow_run.completed_at = datetime.now(timezone.utc)
-                        update_stage(
-                            workflow_run,
-                            "outcome_recorded",
-                            "completed",
-                            "Automatic response sent successfully.",
-                        )
-                        db.commit()
-                except Exception as send_exc:
-                    logger.exception(
-                        "Automatic support reply failed for ticket %s", ticket_id
-                    )
-                    failed_ticket = db.get(SupportTicket, ticket_uuid)
-                    if failed_ticket is not None:
-                        failed_ticket.status = "awaiting_review"
-                        failed_ticket.resolution = {
-                            **(failed_ticket.resolution or {}),
-                            "requires_human_review": True,
-                            "auto_send_eligible": False,
-                            "review_status": "pending_human_review",
-                            "email_send_status": (
-                                (failed_ticket.resolution or {}).get(
-                                    "email_send_status"
-                                )
-                                or "not_sent"
-                            ),
-                            "email_send_retryable": (
-                                (failed_ticket.resolution or {}).get(
-                                    "email_send_retryable"
-                                )
-                                is True
-                            ),
-                            "email_send_error": str(send_exc)[:1000],
-                        }
-                    if workflow_run is not None:
-                        workflow_run.status = "failed"
-                        workflow_run.error_message = (
-                            "Automatic email reply could not be completed."
-                        )
-                        workflow_run.completed_at = datetime.now(timezone.utc)
-                    db.commit()
-            # Ticket-created/urgent automations run only after resolution processing
-            # has generated and persisted its outcome. The dispatcher is idempotent.
+            update_stage(
+                workflow_run,
+                "knowledge_retrieval",
+                "completed",
+                "Ticket context refreshed and workspace knowledge retrieval completed.",
+            )
+            update_stage(
+                workflow_run,
+                "draft_generation",
+                "completed",
+                "Suggested response generated and quality checks completed.",
+            )
+            update_stage(
+                workflow_run,
+                "human_review",
+                "awaiting_review",
+                "New draft is ready for operator review.",
+            )
+            update_stage(
+                workflow_run,
+                "outcome_recorded",
+                "pending",
+                "Waiting for the operator to send, resolve, or reject the draft.",
+            )
+            workflow_run.status = "awaiting_review"
+            workflow_run.completed_at = datetime.now(timezone.utc)
+            db.commit()
+
             try:
                 from app.services.automation_service import dispatch_ticket_event_safely
 
@@ -496,10 +458,10 @@ def resolve_support_ticket(
             except Exception:
                 db.rollback()
                 logger.exception(
-                    "Ticket automations could not be dispatched after resolution: ticket_id=%s",
+                    "Ticket automations could not be dispatched: ticket_id=%s",
                     ticket_id,
                 )
-            # Persist durable ticket intelligence after the final workflow state is known.
+
             try:
                 from app.services.ticket_intelligence_service import (
                     upsert_ticket_intelligence,
@@ -511,40 +473,45 @@ def resolve_support_ticket(
             except Exception:
                 db.rollback()
                 logger.exception(
-                    "Could not persist ticket intelligence for %s", ticket_id
+                    "Could not persist ticket intelligence: ticket_id=%s", ticket_id
                 )
-            return {"status": "completed", "ticket_id": ticket_id}
+
+            return {"status": "awaiting_review", "ticket_id": ticket_id}
         except Exception:
             db.rollback()
             logger.exception(
-                "Background support resolution failed for ticket %s", ticket_id
+                "Background support draft generation failed: ticket_id=%s", ticket_id
             )
             ticket = db.get(SupportTicket, ticket_uuid)
+            workflow_run = db.get(TicketWorkflowRun, workflow_run.id)
             if ticket is not None:
                 ticket.resolution = {
                     **(ticket.resolution or {}),
                     "execution_status": "failed",
-                    "execution_error": "Could not generate a resolution draft. No customer message was sent.",
+                    "draft_status": "failed",
+                    "execution_error": "Could not generate the response draft. No customer message was sent.",
                     "celery_task_id": self.request.id,
+                    "active_workflow_run_id": str(workflow_run.id)
+                    if workflow_run
+                    else None,
                 }
-                workflow_run = latest_workflow_run(db, ticket_uuid)
-                if workflow_run is not None:
-                    workflow_run.status = "failed"
-                    workflow_run.error_message = "Could not generate a resolution draft. No customer message was sent."
-                    update_stage(
-                        workflow_run,
-                        "draft_generation",
-                        "failed",
-                        workflow_run.error_message,
-                    )
-                    update_stage(
-                        workflow_run,
-                        "outcome_recorded",
-                        "failed",
-                        "Resolution workflow failed.",
-                    )
-                    workflow_run.completed_at = datetime.now(timezone.utc)
-                db.commit()
+            if workflow_run is not None:
+                workflow_run.status = "failed"
+                workflow_run.error_message = "Could not generate the response draft. No customer message was sent."
+                workflow_run.completed_at = datetime.now(timezone.utc)
+                update_stage(
+                    workflow_run,
+                    "draft_generation",
+                    "failed",
+                    workflow_run.error_message,
+                )
+                update_stage(
+                    workflow_run,
+                    "outcome_recorded",
+                    "failed",
+                    "Draft generation failed.",
+                )
+            db.commit()
             return {"status": "failed", "ticket_id": ticket_id}
 
 

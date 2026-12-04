@@ -29,7 +29,9 @@ from app.agents.graphs.support_resolution.nodes.retrieve_knowledge import (
 from app.agents.graphs.support_resolution.nodes.process_evidence import (
     run as process_evidence_node,
 )
-from app.agents.graphs.support_resolution.nodes.build_context import run as build_context_node
+from app.agents.graphs.support_resolution.nodes.build_context import (
+    run as build_context_node,
+)
 from app.agents.graphs.support_resolution.nodes.generate_response import (
     run as generate_response_node,
 )
@@ -197,6 +199,7 @@ def run_support_resolution(
     tool_query: str | None = None,
     conversation_id: Any = None,
     operator_query: str | None = None,
+    draft_instructions: str | None = None,
 ) -> dict[str, Any]:
     """Run supervisor -> triage -> customer context -> knowledge -> tools (opt-in) -> resolution -> human review."""
     ticket_data = {
@@ -223,6 +226,7 @@ def run_support_resolution(
                 "customer_history": customer_history or {},
                 "duplicate_of": str(duplicate_of) if duplicate_of else None,
                 "tool_query": None,
+                "draft_instructions": draft_instructions,
             }
         )
     else:
@@ -238,12 +242,14 @@ def run_support_resolution(
                 "customer_history": customer_history or {},
                 "duplicate_of": str(duplicate_of) if duplicate_of else None,
                 "tool_query": tool_query,
+                "draft_instructions": draft_instructions,
             }
         )
     resolution = dict(result["resolution"])
     trace = result.get("execution_trace", [])
     resolution["execution_trace"] = trace
     from app.services.resolution_insights import build_resolution_insights
+
     resolution["resolution_insights"] = build_resolution_insights(
         ticket=ticket_data,
         triage=dict(result.get("triage") or triage or {}),

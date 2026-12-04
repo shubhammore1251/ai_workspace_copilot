@@ -45,8 +45,8 @@ import type { Priority, TicketStatus } from "@/lib/mock-data";
 import { useTicketStore } from "@/store/ticket-store";
 import { cn } from "cn";
 
-function label(value: string | null | undefined) {
-  if (!value) return "—";
+function label(value: unknown) {
+  if (typeof value !== "string" || !value) return "—";
   return value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
@@ -60,9 +60,16 @@ export default function TicketDetailClient() {
   const [activeTab, setActiveTab] = useState("overview");
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const [draftInstructions, setDraftInstructions] = useState("");
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [activeGenerationRunId, setActiveGenerationRunId] = useState<
+    string | null
+  >(null);
+  const generationLockRef = useRef(false);
+  const editingRef = useRef(false);
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +89,18 @@ export default function TicketDetailClient() {
     try {
       const result = await ticketsApi.detail(ticketId);
       setTicket(result);
-      setDraft(String(result.resolution?.draft_response || ""));
+      if (!editingRef.current) {
+        setDraft(String(result.resolution?.draft_response || ""));
+      }
+      const status = String(
+        result.resolution?.execution_status || "",
+      ).toLowerCase();
+      if (["queued", "running"].includes(status)) {
+        const runId = String(result.resolution?.active_workflow_run_id || "");
+        generationLockRef.current = true;
+        setActiveGenerationRunId(runId || null);
+        setIsGenerating(true);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to load this ticket.",
@@ -97,13 +115,104 @@ export default function TicketDetailClient() {
   }, [loadTicket]);
 
   useEffect(() => {
-    const executionStatus = String(ticket?.resolution?.execution_status || "");
-    if (!["queued", "running"].includes(executionStatus)) return;
-    const timer = window.setInterval(() => {
-      void loadTicket();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [ticket?.resolution?.execution_status, loadTicket]);
+    editingRef.current = editing;
+  }, [editing]);
+
+  // Poll the exact run returned by POST /resolve. Never poll the ticket's
+  // previous execution status: it may still describe the last completed run.
+  useEffect(() => {
+    if (!isGenerating || !activeGenerationRunId) return;
+
+    let cancelled = false;
+    let requestInFlight = false;
+
+    const pollGeneration = async () => {
+      if (cancelled || requestInFlight) return;
+      requestInFlight = true;
+
+      try {
+        const workflow = await ticketsApi.workflowStatus(
+          ticketId,
+          activeGenerationRunId,
+        );
+        if (cancelled) return;
+
+        const workflowStatus = String(workflow.status || "").toLowerCase();
+        if (
+          !["awaiting_review", "completed", "failed", "succeeded"].includes(
+            workflowStatus,
+          )
+        ) {
+          return;
+        }
+
+        // The run itself is terminal. Fetch the latest ticket once, then
+        // replace only the suggested response and release the button lock.
+        const latest = await ticketsApi.detail(ticketId);
+        if (cancelled) return;
+
+        const latestDraft = String(latest.resolution?.draft_response || "");
+        const failed =
+          workflowStatus === "failed" ||
+          String(latest.resolution?.execution_status || "").toLowerCase() ===
+            "failed";
+
+        const isCurrentRun =
+          String(latest.resolution?.active_workflow_run_id || "") ===
+          activeGenerationRunId;
+        const draftApplied =
+          !failed &&
+          isCurrentRun &&
+          latestDraft.trim().length > 0 &&
+          !editingRef.current;
+
+        if (draftApplied) {
+          setDraft(latestDraft);
+          setTicket(latest);
+        }
+
+        generationLockRef.current = false;
+        setActiveGenerationRunId(null);
+        setIsGenerating(false);
+
+        if (failed) {
+          const message = String(
+            latest.resolution?.execution_error ||
+              workflow.error_message ||
+              "Draft generation failed.",
+          );
+          setActionError(message);
+          toast.error(message);
+        } else if (draftApplied) {
+          setActionError(null);
+          toast.success("Latest response has been updated.");
+        } else if (editingRef.current) {
+          setActionError(
+            "Generation finished. Your current edits were preserved; reload the generated draft when ready.",
+          );
+          toast.info("Generation finished. Your unsaved edits were preserved.");
+        } else {
+          setActionError(
+            "Generation finished, but the current workflow did not provide a new draft.",
+          );
+          toast.error(
+            "The generated draft could not be applied. Refresh the ticket before retrying.",
+          );
+        }
+      } catch {
+        // Keep polling this run after transient network errors.
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    void pollGeneration();
+    const timer = window.setInterval(() => void pollGeneration(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isGenerating, activeGenerationRunId, ticketId]);
 
   const perform = async (
     decision: "approve" | "edit" | "reject" | "escalate" | "resolve",
@@ -121,7 +230,22 @@ export default function TicketDetailClient() {
       );
       setTicket(updated);
       await refreshTicketCounts(true);
-      setDraft(String(updated.resolution?.draft_response || draft));
+      if (decision === "reject") {
+        const runId = String(
+          updated.resolution?.active_workflow_run_id || "",
+        ).trim();
+        if (!runId) {
+          throw new Error(
+            "The rejection was recorded, but no replacement workflow run was returned.",
+          );
+        }
+        generationLockRef.current = true;
+        setActiveGenerationRunId(runId);
+        setIsGenerating(true);
+        setDraft(String(updated.resolution?.draft_response || draft));
+      } else {
+        setDraft(String(updated.resolution?.draft_response || draft));
+      }
       setEditing(false);
       if (decision === "approve") {
         const sendStatus = String(updated.resolution?.email_send_status || "");
@@ -187,23 +311,107 @@ export default function TicketDetailClient() {
     }
   };
 
-  const generateDraft = async () => {
-    if (!ticket) return;
+  const generateDraft = async (instructions?: string) => {
+    const emailSendStatus = String(ticket?.resolution?.email_send_status || "");
+
+    if (
+      !ticket ||
+      saving ||
+      generationLockRef.current ||
+      isGenerating ||
+      ticket.status === "resolved" ||
+      ticket.status === "escalated" ||
+      emailSendStatus === "sent"
+    ) {
+      return;
+    }
+
+    const previousRunId = String(
+      ticket.resolution?.active_workflow_run_id || "",
+    ).trim();
+
+    generationLockRef.current = true;
+    setActiveGenerationRunId(null);
+    setIsGenerating(true);
     setSaving(true);
+    setActionError(null);
+    toast.info("Response generation started. Preparing your draft…");
+
+    const findNewRunId = async () => {
+      // A timed-out HTTP response does not mean the server rejected the
+      // request. The API persists the new run ID before enqueueing Celery.
+      // Reconcile quietly without touching visible ticket/page state.
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        try {
+          const persisted = await ticketsApi.detail(ticket.id, 10_000);
+          const candidate = String(
+            persisted.resolution?.active_workflow_run_id || "",
+          ).trim();
+
+          if (candidate && candidate !== previousRunId) {
+            return candidate;
+          }
+        } catch {
+          // A transient read timeout is expected to be recoverable.
+        }
+
+        if (attempt < 11) {
+          await new Promise((resolve) => window.setTimeout(resolve, 5_000));
+        }
+      }
+
+      return "";
+    };
+
     try {
-      const updated = await ticketsApi.resolve(ticket.id);
-      setTicket(updated);
-      await refreshTicketCounts(true);
-      toast.success("Draft generation queued", {
-        description:
-          "Response generation in progress. Your suggested response will appear here shortly."
-      });
+      const normalizedInstructions = instructions?.trim() || undefined;
+      let runId = "";
+
+      try {
+        const accepted = await ticketsApi.resolve(
+          ticket.id,
+          undefined,
+          normalizedInstructions,
+        );
+        runId = String(
+          accepted.resolution?.active_workflow_run_id || "",
+        ).trim();
+      } catch (requestError) {
+        const message =
+          requestError instanceof Error ? requestError.message : "";
+        const isAmbiguousRequestFailure =
+          /timeout|network|temporar|already in progress/i.test(message);
+
+        if (!isAmbiguousRequestFailure) {
+          throw requestError;
+        }
+      }
+
+      if (!runId || runId === previousRunId) {
+        runId = await findNewRunId();
+      }
+
+      if (!runId) {
+        throw new Error(
+          "Could not confirm the new generation run. Check the ticket API logs before retrying.",
+        );
+      }
+
+      setDraftInstructions("");
+      setActiveGenerationRunId(runId);
+      // Poll only this run. The page and ticket details remain untouched until
+      // the final draft is fetched and applied to the suggested-response field.
     } catch (err) {
-      toast.error(
+      const message =
         err instanceof Error
           ? err.message
-          : "Could not queue draft generation.",
-      );
+          : "Could not start response generation.";
+
+      generationLockRef.current = false;
+      setActiveGenerationRunId(null);
+      setIsGenerating(false);
+      setActionError(message);
+      toast.error(message);
     } finally {
       setSaving(false);
     }
@@ -236,6 +444,7 @@ export default function TicketDetailClient() {
     void perform("resolve", "Ticket marked as resolved");
 
   const handleGenerateDraft = () => void generateDraft();
+  const handleRegenerateDraft = () => void generateDraft(draftInstructions);
 
   const handleRetrySend = () => void retrySend();
 
@@ -584,84 +793,138 @@ export default function TicketDetailClient() {
                       size="sm"
                       className="mt-4"
                       onClick={handleGenerateDraft}
-                      disabled={
-                        saving ||
-                        ["queued", "running"].includes(executionStatus)
-                      }
+                      disabled={saving || isGenerating}
                     >
-                      <RefreshCw className="mr-2 h-4 w-4" />
-                      {executionStatus === "queued" ||
-                      executionStatus === "running"
+                      {saving || isGenerating ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                      )}
+                      {saving || isGenerating
                         ? "Generating…"
                         : "Generate response"}
                     </Button>
                   </div>
                 )}
                 {draftAvailable && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <Button
-                      onClick={handleApproveDraft}
-                      disabled={
-                        saving ||
-                        editing ||
-                        ticket.status === "approved_for_manual_send" ||
-                        resolution.email_send_status === "sent" ||
-                        !delivery?.available
-                      }
-                    >
-                      {activeAction === "approve" ? (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      ) : (
-                        <Send className="mr-2 h-4 w-4" />
-                      )}
-                      {activeAction === "approve"
-                        ? "Sending..."
-                        : resolution.email_send_status === "sent"
-                          ? "Sent"
-                          : ticket.status === "approved_for_manual_send"
-                            ? "Approved"
-                            : delivery?.channel === "webhook_callback"
-                              ? "Approve & Send via Callback"
-                              : delivery?.channel === "gmail_thread"
-                                ? "Approve & Reply"
-                                : ticket.source.toLowerCase() === "hubspot"
-                                  ? "Customer Reply Unavailable"
-                                  : "Delivery Not Configured"}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={handleEditDraft}
-                      disabled={saving}
-                    >
-                      <PenLine className="mr-2 h-4 w-4" />
-                      {editing ? "Save changes" : "Edit reply"}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={handleRejectDraft}
-                      disabled={saving}
-                    >
-                      <ThumbsDown className="mr-2 h-4 w-4" />
-                      Reject
-                    </Button>
-                    {delivery?.available &&
-                      resolution.email_send_status === "failed" &&
-                      resolution.email_send_retryable === true && (
+                  <div className="mt-4 space-y-3">
+                    <div className="rounded-xl border bg-muted/10 p-3">
+                      <p className="text-sm font-medium">
+                        Improve this response
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Ask the AI to add detail, clarify steps, adjust tone, or
+                        address something missing. It will re-check the ticket
+                        and workspace knowledge before drafting again.
+                      </p>
+                      <Textarea
+                        aria-label="Additional instructions for response regeneration"
+                        value={draftInstructions}
+                        onChange={(event) =>
+                          setDraftInstructions(
+                            event.target.value.slice(0, 2000),
+                          )
+                        }
+                        placeholder="Optional instructions, e.g. Explain the troubleshooting steps in more detail and include the relevant policy timeline."
+                        maxLength={2000}
+                        rows={3}
+                        disabled={saving || editing}
+                        className="mt-3 resize-y bg-background text-sm"
+                      />
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">
+                          {draftInstructions.length}/2000 characters
+                        </span>
                         <Button
+                          type="button"
                           variant="outline"
-                          onClick={handleRetrySend}
-                          disabled={saving}
+                          size="sm"
+                          onClick={handleRegenerateDraft}
+                          disabled={
+                            saving ||
+                            isGenerating ||
+                            editing ||
+                            resolution.email_send_status === "sent"
+                          }
                         >
-                          {activeAction === "send" ? (
+                          {saving || isGenerating ? (
                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                           ) : (
                             <RefreshCw className="mr-2 h-4 w-4" />
                           )}
-                          {activeAction === "send"
-                            ? "Sending..."
-                            : "Retry sending"}
+                          {isGenerating
+                            ? "Generating…"
+                            : draftInstructions.trim()
+                              ? "Regenerate with instructions"
+                              : "Regenerate response"}
                         </Button>
-                      )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        onClick={handleApproveDraft}
+                        disabled={
+                          saving ||
+                          editing ||
+                          ticket.status === "approved_for_manual_send" ||
+                          resolution.email_send_status === "sent" ||
+                          !delivery?.available
+                        }
+                      >
+                        {activeAction === "approve" ? (
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        ) : (
+                          <Send className="mr-2 h-4 w-4" />
+                        )}
+                        {activeAction === "approve"
+                          ? "Sending..."
+                          : resolution.email_send_status === "sent"
+                            ? "Sent"
+                            : ticket.status === "approved_for_manual_send"
+                              ? "Approved"
+                              : delivery?.channel === "webhook_callback"
+                                ? "Approve & Send via Callback"
+                                : delivery?.channel === "gmail_thread"
+                                  ? "Approve & Reply"
+                                  : ticket.source.toLowerCase() === "hubspot"
+                                    ? "Customer Reply Unavailable"
+                                    : "Delivery Not Configured"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={handleEditDraft}
+                        disabled={saving}
+                      >
+                        <PenLine className="mr-2 h-4 w-4" />
+                        {editing ? "Save changes" : "Edit reply"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={handleRejectDraft}
+                        disabled={saving}
+                      >
+                        <ThumbsDown className="mr-2 h-4 w-4" />
+                        Reject
+                      </Button>
+                      {delivery?.available &&
+                        resolution.email_send_status === "failed" &&
+                        resolution.email_send_retryable === true && (
+                          <Button
+                            variant="outline"
+                            onClick={handleRetrySend}
+                            disabled={saving}
+                          >
+                            {activeAction === "send" ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <RefreshCw className="mr-2 h-4 w-4" />
+                            )}
+                            {activeAction === "send"
+                              ? "Sending..."
+                              : "Retry sending"}
+                          </Button>
+                        )}{" "}
+                    </div>
                   </div>
                 )}
                 {actionError && (

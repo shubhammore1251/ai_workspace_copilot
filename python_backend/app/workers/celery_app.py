@@ -1,19 +1,24 @@
+from urllib.parse import urlparse
+import ssl
+
 from celery import Celery
 
 from app.core.logging_config import configure_logging
 from app.core.config import settings
-
-import ssl
 
 configure_logging()
 
 # Register structured task lifecycle signal handlers before workers start.
 from app.workers import celery_logging as _celery_logging  # noqa: F401
 
+
+redis_url = settings.redis_url
+redis_scheme = urlparse(redis_url).scheme
+
 celery_app = Celery(
     "ai_workspace_copilot",
-    broker=settings.redis_url,
-    backend=settings.redis_url,
+    broker=redis_url,
+    backend=redis_url,
     include=["app.workers.tasks"],
 )
 
@@ -43,10 +48,16 @@ celery_app.conf.update(
             "schedule": max(60, settings.support_insights_refresh_interval_seconds),
         },
     },
-    broker_use_ssl={
-        "ssl_cert_reqs": ssl.CERT_REQUIRED,
-    },
-    redis_backend_use_ssl={
-        "ssl_cert_reqs": ssl.CERT_REQUIRED,
-    },
 )
+
+# Enable TLS only when connecting to a Redis endpoint using rediss://.
+# Local Docker Redis uses redis:// and does not support TLS.
+if redis_scheme == "rediss":
+    redis_ssl_options = {
+        "ssl_cert_reqs": ssl.CERT_REQUIRED,
+    }
+
+    celery_app.conf.update(
+        broker_use_ssl=redis_ssl_options,
+        redis_backend_use_ssl=redis_ssl_options,
+    )

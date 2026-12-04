@@ -27,7 +27,7 @@ def test_rejects_internal_policy_identifiers():
 
 
 def test_rejects_overlong_response():
-    assert customer_response_quality_issues("x" * 601)
+    assert customer_response_quality_issues("x" * 1201)
 
 
 def test_accepts_concise_customer_reply():
@@ -47,14 +47,13 @@ def test_accepts_concise_customer_reply():
     ],
 )
 def test_safe_fallback_asks_for_one_relevant_identifier(subject, body, expected):
-    response = safe_customer_response_fallback({
-        "ticket": {"subject": subject, "body": body}
-    })
+    response = safe_customer_response_fallback(
+        {"ticket": {"subject": subject, "body": body}}
+    )
     assert expected in response
     assert len(response) <= 600
     assert response.startswith("Hi,")
     assert response.endswith("Regards,\nSupport Team")
-
 
 
 def test_safe_fallback_uses_workspace_company_name():
@@ -65,7 +64,6 @@ def test_safe_fallback_uses_workspace_company_name():
     assert response.endswith("Regards,\nCooperSpace Support Team")
 
 
-
 def test_rejects_generic_review_message_when_refund_policy_and_timeline_are_retrieved():
     response = (
         "Hi,\\n\\nThanks for contacting support. A support specialist will review the details and follow up.\\n\\n"
@@ -74,7 +72,9 @@ def test_rejects_generic_review_message_when_refund_policy_and_timeline_are_retr
     issues = customer_response_quality_issues(
         response,
         customer_message="Could you explain your refund policy and the applicable refund timelines?",
-        knowledge_evidence=[{"content": "Eligible refunds are processed within 5 to 7 business days."}],
+        knowledge_evidence=[
+            {"content": "Eligible refunds are processed within 5 to 7 business days."}
+        ],
     )
     assert issues
     assert "answer both" in issues[0]
@@ -85,11 +85,18 @@ def test_accepts_short_policy_answer_when_it_covers_rule_and_timeline():
         "Hi,\\n\\nEligible refunds are processed within 5 to 7 business days.\\n\\n"
         "Regards,\\nCooperSpace Support Team"
     )
-    assert customer_response_quality_issues(
-        response,
-        customer_message="Could you explain your refund policy and the applicable refund timelines?",
-        knowledge_evidence=[{"content": "Eligible refunds are processed within 5 to 7 business days."}],
-    ) == []
+    assert (
+        customer_response_quality_issues(
+            response,
+            customer_message="Could you explain your refund policy and the applicable refund timelines?",
+            knowledge_evidence=[
+                {
+                    "content": "Eligible refunds are processed within 5 to 7 business days."
+                }
+            ],
+        )
+        == []
+    )
 
 
 def test_accepts_ticket_specific_order_identifier_without_requesting_it_again():

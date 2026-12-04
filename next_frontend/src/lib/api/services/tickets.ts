@@ -270,8 +270,10 @@ export const ticketsApi = {
     };
   },
 
-  detail: (ticketId: string): Promise<BackendTicket> =>
-    apiGet<BackendTicket>(API_URLS.tickets.detail(ticketId)),
+  detail: (ticketId: string, timeoutMs?: number): Promise<BackendTicket> =>
+    apiGet<BackendTicket>(API_URLS.tickets.detail(ticketId), {
+      ...(timeoutMs ? { timeout: timeoutMs } : {}),
+    }),
 
   updateSubject: (ticketId: string, subject: string) =>
     apiPatch<BackendTicket>(API_URLS.tickets.detail(ticketId), { subject }),
@@ -443,9 +445,34 @@ export const ticketsApi = {
       `${API_URLS.tickets.conversation(ticketId, conversationId)}/messages`,
     ),
 
-  resolve: (ticketId: string, toolQuery?: string): Promise<BackendTicket> =>
+  workflowStatus: (
+    ticketId: string,
+    runId: string,
+  ): Promise<{
+    run_id: string;
+    status: string;
+    stages: Array<{
+      key: string;
+      label: string;
+      status: string;
+      description?: string;
+    }>;
+    error_message: string | null;
+    execution_status: string | null;
+    generated_at: string | null;
+    draft_available: boolean;
+  }> => apiGet(`${API_URLS.tickets.detail(ticketId)}/workflow-runs/${runId}`),
+
+  resolve: (
+    ticketId: string,
+    toolQuery?: string,
+    draftInstructions?: string,
+  ): Promise<BackendTicket> =>
     apiPost<BackendTicket>(API_URLS.tickets.resolve(ticketId), undefined, {
-      params: toolQuery ? { tool_query: toolQuery } : undefined,
+      params: {
+        ...(toolQuery ? { tool_query: toolQuery } : {}),
+        ...(draftInstructions ? { draft_instructions: draftInstructions } : {}),
+      },
     }),
 
   send: (ticketId: string): Promise<BackendTicket> =>

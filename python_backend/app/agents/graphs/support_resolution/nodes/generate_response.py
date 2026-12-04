@@ -26,7 +26,7 @@ def _trace(node: str, status: str = "completed", **details: Any) -> dict[str, An
     return {"node": node, "status": status, **details}
 
 
-MAX_CUSTOMER_RESPONSE_CHARS = 600
+MAX_CUSTOMER_RESPONSE_CHARS = 1200
 
 
 def _enforce_customer_response_limit(
@@ -73,6 +73,15 @@ def _enforce_customer_response_limit(
 
 def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
     action, context = state["recommended_action"], state["prepared_context"]
+    additional_instructions = str(state.get("draft_instructions") or "").strip()
+    max_response_characters = (
+        1800 if additional_instructions else MAX_CUSTOMER_RESPONSE_CHARS
+    )
+    if additional_instructions:
+        context = {
+            **context,
+            "additional_draft_instructions": additional_instructions[:2000],
+        }
     tool_result = state.get("tool_result")
     if tool_result is not None and context.get("operational_lookup") is None:
         from app.agents.graphs.support_resolution.services.context_builder import (
@@ -83,6 +92,9 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
             **context,
             "operational_lookup": _bound_operational_payload(tool_result),
         }
+    refinement_system_prompt = REFINEMENT_SYSTEM_PROMPT.replace(
+        "{max_characters}", str(max_response_characters)
+    )
     draft: str | None = None
     draft_status, error = "not_generated", None
     generation_status = "skipped"
@@ -199,7 +211,8 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                 "verified_knowledge": context.get("knowledge_evidence", []),
                 "operational_lookup": context.get("operational_lookup"),
                 "initial_draft": generated.strip()[:6000],
-                "maximum_characters": MAX_CUSTOMER_RESPONSE_CHARS,
+                "maximum_characters": max_response_characters,
+                "additional_instructions": additional_instructions[:2000],
             }
             refined = ""
             quality_issues: list[str] = []
@@ -220,7 +233,15 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                         "the customer asks for both a policy and its timeline, include both when "
                         "supported. Reuse identifiers already present in the ticket. Do not invent "
                         "live order/payment status or ask for information already supplied. Remove "
-                        "only irrelevant details and internal procedures."
+                        "only irrelevant details and internal procedures. "
+                        + (
+                            "Follow the operator's additional drafting instructions below when they are "
+                            "consistent with verified ticket facts, retrieved evidence, and safety rules. "
+                            "Provide the requested level of detail without adding unsupported claims. "
+                            + additional_instructions[:2000]
+                            if additional_instructions
+                            else "Keep the response concise while answering the customer's complete question."
+                        )
                     ),
                 }
                 refinement_input_text = json.dumps(
@@ -228,11 +249,11 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                 )[:16000]
                 record_prompt(
                     f"refinement_attempt_{refinement_attempt + 1}",
-                    REFINEMENT_SYSTEM_PROMPT + "\n" + refinement_input_text,
+                    refinement_system_prompt + "\n" + refinement_input_text,
                 )
                 refined_response = llm.invoke(
                     [
-                        SystemMessage(content=REFINEMENT_SYSTEM_PROMPT),
+                        SystemMessage(content=refinement_system_prompt),
                         HumanMessage(content=refinement_input_text),
                     ]
                 )
@@ -245,7 +266,7 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
                 else:
                     quality_issues = customer_response_quality_issues(
                         refined,
-                        max_characters=MAX_CUSTOMER_RESPONSE_CHARS,
+                        max_characters=max_response_characters,
                         customer_message=str(context.get("ticket", {}).get("body", "")),
                         knowledge_evidence=context.get("knowledge_evidence", []),
                     )
@@ -322,18 +343,19 @@ def generate_customer_response(state: ResolutionState) -> dict[str, Any]:
         error = error or "response_formatter_validation_failed"
 
     # The hard cap applies after greeting and signature have been added.
-    draft = _enforce_customer_response_limit(draft, MAX_CUSTOMER_RESPONSE_CHARS)
+    draft = _enforce_customer_response_limit(draft, max_response_characters)
     return {
         "draft_response": draft,
         "draft_status": draft_status,
         "draft_error": error,
+        "draft_max_characters": max_response_characters,
         "execution_trace": [
             _trace(
                 "resolution_agent",
                 status="completed" if draft_status == "generated" else draft_status,
                 generation_status=generation_status,
                 refinement_status=refinement_status,
-                max_characters=MAX_CUSTOMER_RESPONSE_CHARS,
+                max_characters=max_response_characters,
                 character_count=len(draft),
                 validation=(
                     "passed" if draft_status == "generated" else "failed_or_unavailable"

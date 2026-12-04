@@ -24,6 +24,7 @@ class SupervisorState(TypedDict, total=False):
     execution_id: uuid.UUID
     ticket: Any
     tool_query: str | None
+    draft_instructions: str | None
     resolution: dict[str, Any]
     execution_trace: list[dict[str, Any]]
 
@@ -43,6 +44,7 @@ def _run_support_resolution(state: SupervisorState) -> dict[str, Any]:
         tool_query=state.get("tool_query"),
         conversation_id=None,
         operator_query=None,
+        draft_instructions=state.get("draft_instructions"),
     )
     trace = list(resolution.pop("execution_trace", []) or [])
     return {"resolution": resolution, "execution_trace": trace}
@@ -65,6 +67,7 @@ def run_support_ticket_workflow(
     user_id: uuid.UUID,
     ticket: Any,
     tool_query: str | None = None,
+    draft_instructions: str | None = None,
 ) -> dict[str, Any]:
     """Run ticket ingestion through Supervisor → Support Resolution."""
     started = perf_counter()
@@ -93,6 +96,7 @@ def run_support_ticket_workflow(
                     "execution_id": execution_id,
                     "ticket": ticket,
                     "tool_query": tool_query,
+                    "draft_instructions": draft_instructions,
                     "execution_trace": [],
                 }
             )

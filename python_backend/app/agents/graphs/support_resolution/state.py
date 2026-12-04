@@ -21,6 +21,7 @@ class ResolutionState(TypedDict, total=False):
     evidence: list[dict[str, Any]]
     evidence_diagnostics: dict[str, Any]
     tool_query: str | None
+    draft_instructions: str | None
     tool_result: dict[str, Any] | None
     resolution: dict[str, Any]
     prepared_context: dict[str, Any]
@@ -29,5 +30,6 @@ class ResolutionState(TypedDict, total=False):
     draft_response: str | None
     draft_status: str
     draft_error: str | None
+    draft_max_characters: int
     response_evaluation: dict[str, Any]
     execution_trace: Annotated[list[dict[str, Any]], operator.add]

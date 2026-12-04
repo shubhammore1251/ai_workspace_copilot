@@ -36,7 +36,7 @@ _INTERNAL_RESPONSE_PATTERNS = (
 def customer_response_quality_issues(
     value: str,
     *,
-    max_characters: int = 600,
+    max_characters: int = 1200,
     customer_message: str = "",
     knowledge_evidence: list[dict[str, Any]] | None = None,
 ) -> list[str]:

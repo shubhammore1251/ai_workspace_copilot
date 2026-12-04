@@ -10,10 +10,12 @@ def evaluate_customer_response(
     *,
     customer_message: str,
     evidence: list[dict[str, Any]],
+    max_characters: int = 1200,
 ) -> dict[str, Any]:
     """Run deterministic safety/completeness checks; do not claim semantic fact verification."""
     issues = customer_response_quality_issues(
         response,
+        max_characters=max_characters,
         customer_message=customer_message,
         knowledge_evidence=evidence,
     )
@@ -21,9 +23,14 @@ def evaluate_customer_response(
         "passed": not issues,
         "issues": issues,
         "checks": {
-            "non_empty_and_length": bool(response and len(response) <= 600),
-            "internal_policy_leakage": not any("internal" in issue.lower() or "approval" in issue.lower() for issue in issues),
-            "question_completeness": not any("answer both" in issue.lower() for issue in issues),
+            "non_empty_and_length": bool(response and len(response) <= max_characters),
+            "internal_policy_leakage": not any(
+                "internal" in issue.lower() or "approval" in issue.lower()
+                for issue in issues
+            ),
+            "question_completeness": not any(
+                "answer both" in issue.lower() for issue in issues
+            ),
             "evidence_available": bool(evidence),
         },
         "limitations": [

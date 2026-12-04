@@ -357,7 +357,101 @@ def get_ticket(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
     )
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
+
+    # Repair legacy runs where the draft was persisted and the workflow reached
+    # review, but the old worker left execution_status queued/running.
+    resolution = dict(ticket.resolution or {})
+    if (
+        resolution.get("execution_status") in {"queued", "running"}
+        and resolution.get("draft_status") == "generated"
+        and str(resolution.get("draft_response") or "").strip()
+    ):
+        from app.services.ticket_workflow_service import latest_workflow_run
+
+        run = latest_workflow_run(db, ticket.id)
+        if run is not None and run.status in {"awaiting_review", "completed"}:
+            resolution["execution_status"] = "completed"
+            resolution["active_workflow_run_id"] = str(run.id)
+            resolution["generated_at"] = (
+                run.completed_at or run.updated_at or run.created_at
+            ).isoformat()
+            resolution["execution_error"] = None
+            ticket.resolution = resolution
+            db.commit()
+            db.refresh(ticket)
     return ticket
+
+
+@router.get("/{ticket_id}/workflow-runs/{run_id}")
+def get_ticket_workflow_status(
+    ticket_id: uuid.UUID,
+    run_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Return lightweight progress for one ticket workflow run."""
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id,
+            SupportTicket.user_id == user.id,
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+
+    run = db.scalar(
+        select(TicketWorkflowRun).where(
+            TicketWorkflowRun.id == run_id,
+            TicketWorkflowRun.ticket_id == ticket_id,
+            TicketWorkflowRun.user_id == user.id,
+        )
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+
+    resolution = dict(ticket.resolution or {})
+    is_active_run = str(resolution.get("active_workflow_run_id") or "") == str(run.id)
+
+    # The workflow run is the source of truth for its own terminal state.
+    # Reconcile legacy/stale ticket metadata so the UI cannot remain stuck
+    # in queued/running after the worker has completed or failed this run.
+    if is_active_run and run.status in {"awaiting_review", "completed", "failed"}:
+        terminal_execution_status = "failed" if run.status == "failed" else "completed"
+        changed = resolution.get("execution_status") != terminal_execution_status
+        if changed:
+            resolution["execution_status"] = terminal_execution_status
+            if terminal_execution_status == "completed":
+                resolution["draft_status"] = "generated"
+                resolution["execution_error"] = None
+                if run.completed_at:
+                    resolution["generated_at"] = run.completed_at.isoformat()
+            else:
+                resolution["draft_status"] = "failed"
+                resolution["execution_error"] = (
+                    run.error_message or "Draft generation failed."
+                )
+                if not run.completed_at:
+                    run.completed_at = datetime.now(timezone.utc)
+            ticket.resolution = resolution
+            db.commit()
+            db.refresh(ticket)
+            resolution = dict(ticket.resolution or {})
+
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "stages": run.stages or [],
+        "error_message": run.error_message,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+        "execution_status": resolution.get("execution_status")
+        if is_active_run
+        else run.status,
+        "generated_at": resolution.get("generated_at") if is_active_run else None,
+        "draft_available": bool(resolution.get("draft_response"))
+        if is_active_run
+        else False,
+    }
 
 
 @router.post(
@@ -371,32 +465,148 @@ def generate_ticket_resolution(
     db: DbSession,
     user: CurrentUser,
     tool_query: str | None = Query(None, max_length=2000),
+    draft_instructions: str | None = Query(None, max_length=2000),
 ):
-    """Generate a human-reviewable support response draft; never send it."""
+    """Generate or regenerate a human-reviewable support response draft; never send it."""
     ticket = db.scalar(
-        select(SupportTicket).where(
-            SupportTicket.id == ticket_id, SupportTicket.user_id == user.id
+        select(SupportTicket)
+        .where(
+            SupportTicket.id == ticket_id,
+            SupportTicket.user_id == user.id,
         )
+        .with_for_update()
     )
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
-    if ticket.status in {"possible_duplicate", "escalated", "resolved"}:
+    current_resolution = dict(ticket.resolution or {})
+    if (
+        ticket.status in {"escalated", "resolved"}
+        or current_resolution.get("email_send_status") == "sent"
+    ):
         raise HTTPException(
-            409, "This ticket is not eligible for automatic draft generation"
+            409,
+            "A response cannot be generated for an escalated, resolved, or already-sent ticket",
         )
+
+    instructions = str(draft_instructions or "").strip() or None
+    if instructions and len(instructions) > 2000:
+        raise HTTPException(422, "Draft instructions must be 2,000 characters or fewer")
+
+    # Ticket execution metadata can outlive its workflow run (for example,
+    # after a worker completed but an older request left execution_status=running).
+    # The persisted run is authoritative: block only while that exact active run
+    # is genuinely queued/running, otherwise reconcile and allow regeneration.
+    active_run_id = str(current_resolution.get("active_workflow_run_id") or "").strip()
+    if (
+        current_resolution.get("execution_status") in {"queued", "running"}
+        and active_run_id
+    ):
+        try:
+            active_run_uuid = uuid.UUID(active_run_id)
+        except (TypeError, ValueError, AttributeError):
+            active_run_uuid = None
+
+        active_run = (
+            db.scalar(
+                select(TicketWorkflowRun)
+                .where(
+                    TicketWorkflowRun.id == active_run_uuid,
+                    TicketWorkflowRun.ticket_id == ticket.id,
+                    TicketWorkflowRun.user_id == user.id,
+                )
+                .with_for_update()
+            )
+            if active_run_uuid is not None
+            else None
+        )
+        if active_run is not None and active_run.status in {"queued", "running"}:
+            raise HTTPException(409, "Response generation is already in progress")
+
+        if active_run is not None and active_run.status in {
+            "awaiting_review",
+            "completed",
+        }:
+            current_resolution["execution_status"] = "completed"
+            current_resolution["draft_status"] = "generated"
+            current_resolution["execution_error"] = None
+            current_resolution["generated_at"] = (
+                active_run.completed_at
+                or active_run.updated_at
+                or active_run.created_at
+            ).isoformat()
+        elif active_run is not None and active_run.status == "failed":
+            current_resolution["execution_status"] = "failed"
+            current_resolution["draft_status"] = "failed"
+            current_resolution["execution_error"] = (
+                active_run.error_message or "Draft generation failed."
+            )
+        else:
+            # A stale queued/running marker with no corresponding active run
+            # must not permanently prevent the operator from retrying.
+            current_resolution["execution_status"] = "failed"
+            current_resolution["execution_error"] = None
+    elif current_resolution.get("execution_status") in {"queued", "running"}:
+        # Legacy records may not have an active run ID. Do not leave the UI
+        # permanently locked by metadata that cannot be tied to a live run.
+        current_resolution["execution_status"] = "failed"
+        current_resolution["execution_error"] = None
+
+    previous_draft = str(current_resolution.get("draft_response") or "").strip()
+    is_regeneration = bool(previous_draft) or current_resolution.get(
+        "execution_status"
+    ) in {"completed", "failed"}
+
+    if previous_draft:
+        history = list(current_resolution.get("draft_history") or [])
+        history.append(
+            {
+                "draft_response": previous_draft,
+                "draft_status": current_resolution.get("draft_status"),
+                "generated_at": current_resolution.get("generated_at"),
+                "superseded_at": datetime.now(timezone.utc).isoformat(),
+                "instructions": current_resolution.get("draft_instructions"),
+            }
+        )
+        current_resolution["draft_history"] = history[-10:]
+
+    current_resolution.update(
+        {
+            # Keep the last successful draft visible while a replacement is being
+            # generated. The worker replaces it only after the new draft succeeds.
+            "draft_status": "regeneration_queued" if is_regeneration else "queued",
+            "draft_instructions": instructions,
+            "execution_status": "queued",
+            "execution_error": None,
+            "review_status": "pending_human_review",
+            "review_decision": None,
+            "safety_note": "A support response is being generated for human review. No customer-facing message is sent.",
+        }
+    )
+    ticket.resolution = current_resolution
+
+    from app.services.ticket_workflow_service import initial_stages
+
+    # Every generation gets an immutable run identity. Never reuse an older
+    # awaiting_review/completed run for a new draft generation.
+    run = TicketWorkflowRun(
+        user_id=ticket.user_id,
+        ticket_id=ticket.id,
+        status="queued",
+        stages=initial_stages(ticket),
+    )
+    db.add(run)
+    db.flush()
     ticket.resolution = {
         **(ticket.resolution or {}),
-        "execution_status": "queued",
-        "execution_error": None,
-        "safety_note": "Draft generation runs in the background. No customer-facing message is sent.",
+        "active_workflow_run_id": str(run.id),
     }
     db.commit()
     db.refresh(ticket)
     try:
         resolve_support_ticket.apply_async(
             args=[str(ticket.id), str(user.id), tool_query],
-            task_id=f"ticket-{ticket.id}",
+            task_id=f"ticket-draft-{ticket.id}-{run.id}",
         )
     except Exception as exc:
         db.rollback()
@@ -409,10 +619,14 @@ def generate_ticket_resolution(
             ticket.resolution = {
                 **(ticket.resolution or {}),
                 "execution_status": "failed",
-                "execution_error": "Background worker is unavailable. Please retry.",
+                "draft_status": "failed",
+                "execution_error": "Response generation could not be started. Please try again.",
             }
             db.commit()
-        raise HTTPException(503, "Background worker is unavailable") from exc
+        run.status = "failed"
+        run.error_message = "Response generation could not be started."
+        db.commit()
+        raise HTTPException(503, "Response generation could not be started") from exc
     return ticket
 
 
@@ -557,6 +771,11 @@ def review_ticket(
             stages=initial_stages(ticket),
         )
         db.add(run)
+        db.flush()
+        ticket.resolution = {
+            **(ticket.resolution or {}),
+            "active_workflow_run_id": str(run.id),
+        }
         db.commit()
         try:
             resolve_support_ticket.apply_async(
