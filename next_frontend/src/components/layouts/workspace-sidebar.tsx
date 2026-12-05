@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Settings,
   Ticket,
+  Workflow,
 } from "lucide-react";
 
 import {
@@ -40,6 +41,7 @@ import { useWorkspaceSession } from "@/components/providers/workspace-session-pr
 import { useLogout } from "@/hooks/use-logout";
 import { useTicketStore } from "@/store/ticket-store";
 import { BrandMark } from "../shared/brand-mark";
+import { isDemoMode } from "@/lib/api/demo-adapter";
 
 const primaryNavigation = [
   { title: "Overview", href: "/dashboard", icon: LayoutDashboard },
@@ -48,6 +50,9 @@ const primaryNavigation = [
   { title: "Insights", href: "/insights", icon: ChartNoAxesCombined },
   { title: "Automations", href: "/automations", icon: Activity },
   { title: "Connections", href: "/connections", icon: Link2 },
+  ...(isDemoMode
+    ? [{ title: "Agent Studio", href: "/agent-studio", icon: Workflow }]
+    : []),
 ];
 
 export function getInitials(name?: string | null) {

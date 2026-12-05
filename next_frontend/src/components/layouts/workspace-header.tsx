@@ -1,4 +1,3 @@
-
 "use client";
 
 import { Bell, ChevronDown, Search } from "lucide-react";
@@ -27,7 +26,6 @@ const GITHUB_REPOSITORY_URL =
 
 export function WorkspaceHeader() {
   const { handleLogout, isLoggingOut } = useLogout();
-
   const { session } = useWorkspaceSession();
 
   const userName =
@@ -37,7 +35,7 @@ export function WorkspaceHeader() {
   return (
     <div className="sticky top-0 z-20">
       {isDemoMode ? (
-        <div className="flex min-h-8 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-blue-500/20 bg-blue-500/10 px-4 py-1.5 text-center text-xs text-blue-700 dark:text-blue-300">
+        <div className="flex min-h-8 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-center text-xs text-blue-700 dark:border-blue-900 dark:bg-[#111b32] dark:text-blue-300">
           <span
             className="size-1.5 rounded-full bg-blue-500"
             aria-hidden="true"
