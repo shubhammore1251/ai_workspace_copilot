@@ -1,49 +1,117 @@
 # Support Copilot — Frontend
 
-Next.js application for Support Copilot, an AI-assisted support operations workspace for ticket triage, knowledge retrieval, response drafting, and human-reviewed actions.
+The frontend is the operator-facing workspace for Support Copilot. It presents ticket operations, ticket conversations, company knowledge, connected integrations, automations, insights, settings, and administration.
 
-For product scope and repository setup, see the [root README](../README.md). For API behavior and background services, see the [backend README](../python_backend/README.md).
+For the product overview and cross-service architecture, see the [root README](../README.md) and [system architecture](../docs/SYSTEM_ARCHITECTURE.md). For the Python API and background services, see the [backend README](../python_backend/README.md).
 
-## Stack
+## Technology
 
-- Next.js App Router
-- React and TypeScript
-- Tailwind CSS
-- shadcn/ui and Radix UI
-- Axios and React state utilities
+- Next.js 16 App Router
+- React 19 and TypeScript
+- Tailwind CSS 4
+- shadcn/ui and Radix UI primitives
+- Axios for API transport
+- React Hook Form and Zod for form state and validation
+- Zustand for shared client state where needed
+- Recharts for data visualization
+- Lucide React and Iconify for icons
 
-The exact dependency versions are defined in `package.json` and the lockfile.
+The exact dependency versions are defined in `package.json` and `package-lock.json`.
+
+## Application structure
+
+```text
+src/
+├── app/
+│   ├── (auth)/                 # Sign-in, sign-up, verification, recovery
+│   ├── (onboarding)/           # Knowledge setup
+│   ├── (workspace)/            # Main support workspace
+│   ├── (admin)/                # Platform administration
+│   ├── layout.tsx              # Root layout and providers
+│   ├── page.tsx                # Public landing page
+│   ├── robots.ts
+│   └── sitemap.ts
+├── components/
+│   ├── landing/                # Public product website
+│   ├── layouts/                # Workspace and auth shells
+│   ├── tickets/                # Ticket assistant and action review UI
+│   ├── knowledge/
+│   ├── automations/
+│   ├── connections/
+│   ├── insights/
+│   ├── shared/
+│   └── ui/                     # Shared UI primitives
+├── hooks/
+├── lib/
+│   └── api/
+│       ├── services/           # Feature-oriented API modules
+│       ├── client.ts
+│       ├── request.ts
+│       ├── csrf.ts
+│       ├── errors.ts
+│       └── demo-adapter.ts
+└── store/
+```
+
+## Main workspace areas
+
+| Area | Responsibility |
+|---|---|
+| Dashboard | Workspace overview and support activity |
+| Inbox | Ticket listing, filters, and ticket detail |
+| Ticket assistant | Ticket-scoped conversations, evidence, attachments, drafts, connected actions, and approval status |
+| Knowledge | Workspace knowledge sources and ingestion status |
+| Chat | Workspace conversations and file-based knowledge assistance |
+| Connections | Connected providers and support inbox configuration |
+| Automations | Automation rules and execution history |
+| Insights / Analytics | Support metrics and insight views |
+| Settings | Workspace configuration and usage limits |
+| Admin | Platform administration, security, MFA, and LLM usage views |
+| Agent Studio | Illustrative workflow diagrams; not a live backend execution viewer |
+
+## API integration
+
+Feature-oriented API modules live under `src/lib/api/services/`, including authentication, tickets, chat, files, connectors, integrations, pending actions, automations, insights, dashboard, and administration.
+
+Components should use these service modules rather than building ad hoc HTTP calls. The shared request layer unwraps API envelopes, normalizes errors, and provides common GET/POST/PATCH/PUT/DELETE helpers.
+
+The frontend is a client of the backend, not an authority for application data or permissions. Resource ownership, role checks, workflow transitions, and external action validation must be enforced by the backend.
+
+## Authentication and request security
+
+The application uses the backend's database-backed session model with HttpOnly cookies. The frontend API client sends credentials as required by the backend and bootstraps a CSRF token for state-changing requests.
+
+When adding API behavior:
+
+- Preserve the shared credential and CSRF behavior.
+- Handle `401` and authorization failures explicitly; do not silently convert them into empty data.
+- Do not store session secrets or provider credentials in browser storage.
+- Do not trust client-provided resource IDs as proof of ownership.
+- Keep draft generation, pending approval, and completed external execution visually distinct.
 
 ## Requirements
 
-- Node.js compatible with the Next.js version in `package.json`.
+- Node.js compatible with the installed Next.js version.
 - npm.
-- A running Support Copilot backend for authenticated application features.
+- A reachable backend for authenticated features.
 
-## Setup
+## Environment
 
-From this directory:
-
-```bash
-npm install
-```
-
-Create `.env.local` and configure the backend API root:
+Create `.env.local` in this directory:
 
 ```dotenv
 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000/api/v1
-NEXT_PUBLIC_SITE_URL=https://support-copilot.shubhammoredev.com
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
 ```
 
-`NEXT_PUBLIC_API_BASE_URL` is browser-visible configuration, not a secret. Never put API keys, OAuth client secrets, database credentials, or other private values in `NEXT_PUBLIC_*` variables.
+For production, set `NEXT_PUBLIC_API_BASE_URL` to the deployed API root including `/api/v1`, and set `NEXT_PUBLIC_SITE_URL` to the public frontend origin. The site URL is used for canonical metadata, Open Graph URLs, sitemap output, and the robots sitemap reference.
 
-If the variable is omitted, the API client has a development fallback. Set it explicitly for deployments so the browser calls the intended backend.
+`NEXT_PUBLIC_*` values are exposed to the browser. Never put API keys, OAuth secrets, database credentials, or other private configuration in them.
 
-Set `NEXT_PUBLIC_SITE_URL` to `https://support-copilot.shubhammoredev.com` for the production deployment. Keep it set in Vercel's Production environment so canonical metadata, Open Graph URLs, the XML sitemap, and the robots sitemap reference use the final public origin. It is used for canonical metadata, the XML sitemap, and the robots sitemap reference. Do not leave the example value in production.
-
-## Development
+## Local development
 
 ```bash
+npm install
 npm run dev
 ```
 
@@ -56,69 +124,32 @@ npm run lint
 npm run build
 ```
 
-Run both checks before creating a production release. The build requires the application's normal environment configuration.
+Run both checks before a release. A production build requires the application's normal environment configuration and a reachable/configured backend is needed for end-to-end validation.
 
-## Application areas
+## Demo mode
 
-The frontend includes the workspace experience for:
+Set `NEXT_PUBLIC_DEMO_MODE=true` at build time to use the in-memory demo adapter.
 
-- Overview and support-ticket activity.
-- Ticket inbox, ticket details, review decisions, and ticket assistant.
-- Company knowledge sources and ingestion.
-- Conversational knowledge assistance.
-- Connected integrations and support inbox configuration.
-- Automation rules and execution history.
-- Support insights.
-- Platform administration, security monitoring, MFA, and LLM usage analytics.
+- The same pages, service modules, request parameters, response envelopes, and UI components remain in use.
+- Demo fixtures cover dashboard, tickets, ticket conversations and tool actions, knowledge files, connector accounts, credentials, pending approvals, automations, insights, and workspace chat.
+- Mutations update in-memory demo state for the current browser session.
+- Demo mode does not call FastAPI, Gmail, Slack, HubSpot, or Composio.
+- The workspace header displays a persistent Demo Mode banner.
 
-The backend remains the authority for data, permissions, workflow status, and external actions. A hidden or disabled frontend control is not a substitute for backend authorization.
+Unset the variable or set it to `false` to use the normal backend-connected transport.
 
-## Authentication and API requests
+## Production considerations
 
-The application uses the backend's session-based authentication model. The backend issues an HttpOnly session cookie and applies CSRF protection to state-changing requests.
-
-When working on API integrations:
-
-- Keep browser requests configured to send credentials as required by the shared API client.
-- Use the CSRF bootstrap/token behavior implemented by the backend API client; do not invent a separate token mechanism.
-- Handle expired sessions and authorization failures explicitly.
-- Do not treat a `401` response as an empty result.
-- Do not store provider credentials or session secrets in browser storage.
-- Do not bypass backend ownership checks by trusting client-supplied resource IDs.
-
-## UI conventions
-
-- Prefer existing shared components and established design tokens.
-- Keep page-specific styling in Tailwind utilities and reusable components.
-- Preserve responsive layouts, keyboard access, and visible loading, empty, error, and success states.
-- Use backend-returned values as the source of truth.
-- Keep customer-facing actions explicit and accurately distinguish draft generation, approval, and sending.
-
-## Production notes
-
-- Configure `NEXT_PUBLIC_API_BASE_URL` to the deployed API root, including `/api/v1`.
 - Serve the frontend over HTTPS.
-- Configure the backend's allowed frontend origins to the exact deployed frontend origin(s).
-- Ensure cookies can be sent correctly across the deployed frontend/API origin arrangement; validate `Secure`, `SameSite`, domain, and CORS behavior in the actual hosting topology.
-- Do not expose backend secrets through client-side environment variables or logs.
+- Configure the backend's allowed frontend origins to the exact deployed origin(s).
+- Validate cookie `Secure`, `SameSite`, and domain behavior against the actual frontend/API hosting topology.
+- Keep secrets out of client-side environment variables and browser logs.
+- Validate loading, empty, error, and success states for API-backed screens.
+- Confirm that customer-facing actions accurately distinguish generated drafts, approval requests, and completed provider operations.
 
 ## Related documentation
 
-- [Project overview and local infrastructure](../README.md)
-- [Backend setup, API, migrations, and workers](../python_backend/README.md)
-
-## Usage limits
-
-Workspace Settings displays the current usage allowances. Administrators can configure defaults and per-user access from **Admin → Usage limits & access**. Daily allowances are calculated by the backend in UTC. See the repository-level `USAGE_LIMITS.md` for the initial defaults and verification procedure.
-
-
-## Demo Mode
-
-Set `NEXT_PUBLIC_DEMO_MODE=true` at build time to run the existing authenticated workspace UI against local mock API responses. The same pages, API service modules, request parameters, response envelopes, and UI components are used; only the Axios transport is switched to an in-memory demo adapter.
-
-- Demo fixtures cover dashboard, tickets, ticket conversations and tool actions, knowledge files, connector accounts, credentials, pending approvals, automations, insights, and workspace chat.
-- Mutations update in-memory demo state for the current browser session. They never reach FastAPI, Gmail, Slack, HubSpot, or Composio.
-- The workspace header displays a persistent Demo Mode banner.
-- Set the variable to `false` or omit it to restore the normal backend-connected transport.
-
-Use `.env.demo.example` for a showcase deployment. Never expose production secrets through `NEXT_PUBLIC_*` variables.
+- [Project overview](../README.md)
+- [System architecture](../docs/SYSTEM_ARCHITECTURE.md)
+- [AI engineering design](../docs/AI_ENGINEERING_DESIGN.md)
+- [Backend README](../python_backend/README.md)
