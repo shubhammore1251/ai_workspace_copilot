@@ -1,6 +1,14 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+  type ReactNode,
+} from "react";
 import { Icon } from "@iconify/react";
 import {
   Bot,
@@ -61,6 +69,7 @@ type NodeItem = {
   tone: Tone;
   tag?: string;
   circle?: boolean;
+  model?: PortItem;
   ports?: PortItem[];
 };
 type EdgeItem = {
@@ -133,6 +142,15 @@ function CanvasNode({ node }: { node: NodeItem }) {
           </span>
         )}
       </div>
+      {node.model && (
+        <div className="absolute left-1/2 top-[-70px] flex -translate-x-1/2 flex-col items-center">
+          <span className="flex h-12 min-w-[140px] items-center justify-center gap-3 rounded-xl border border-violet-400/70 bg-[#20212a] px-4 text-[13px] font-semibold tracking-wide text-violet-100 shadow-[0_5px_18px_rgba(0,0,0,.4)]">
+            {node.model.logo ? <Logo name={node.model.logo} size={22} /> : null}
+            {node.model.label}
+          </span>
+          <span className="h-[22px] border-l-2 border-dashed border-violet-300/80" />
+        </div>
+      )}
       {node.ports && (
         <>
           <svg
@@ -309,24 +327,117 @@ function CanvasShell({
   notes?: NoteItem[];
   children?: ReactNode;
 }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    x: number;
+    y: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(100);
-  const zoomClass = {
-    75: "scale-75",
-    90: "scale-90",
-    100: "scale-100",
-    110: "scale-110",
-    125: "scale-125",
-  }[zoom];
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const nodeMap = Object.fromEntries(
     nodes.map((node) => [node.id, node]),
   ) as Record<string, NodeItem>;
+  const fitScale =
+    viewport.width && viewport.height
+      ? Math.min((viewport.width - 48) / width, (viewport.height - 48) / height)
+      : 1;
+  const scale = fitScale * (zoom / 100);
+
+  const fitToScreen = useCallback(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const bounds = element.getBoundingClientRect();
+    const nextScale = Math.min(
+      (bounds.width - 48) / width,
+      (bounds.height - 48) / height,
+    );
+    setViewport({ width: bounds.width, height: bounds.height });
+    setZoom(100);
+    setOffset({
+      x: Math.max(0, (bounds.width - width * nextScale) / 2),
+      y: Math.max(0, (bounds.height - height * nextScale) / 2),
+    });
+  }, [height, width]);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      const bounds = element.getBoundingClientRect();
+      const nextScale = Math.min(
+        (bounds.width - 48) / width,
+        (bounds.height - 48) / height,
+      );
+      setViewport({ width: bounds.width, height: bounds.height });
+      setZoom(100);
+      setOffset({
+        x: Math.max(0, (bounds.width - width * nextScale) / 2),
+        y: Math.max(0, (bounds.height - height * nextScale) / 2),
+      });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [height, width]);
+
+  const startPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (
+      event.target !== event.currentTarget &&
+      event.target !== stageRef.current
+    )
+      return;
+    dragRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      offsetX: offset.x,
+      offsetY: offset.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const movePan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    setOffset({
+      x: dragRef.current.offsetX + event.clientX - dragRef.current.x,
+      y: dragRef.current.offsetY + event.clientY - dragRef.current.y,
+    });
+  };
+  const stopPan = () => {
+    dragRef.current = null;
+  };
+
+  const handleWheelZoom = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (!viewport.width || !viewport.height) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const cursorX = event.clientX - bounds.left;
+    const cursorY = event.clientY - bounds.top;
+    const direction = event.deltaY < 0 ? 1 : -1;
+
+    const nextZoom = Math.min(250, Math.max(35, zoom + direction * 8));
+    if (nextZoom === zoom) return;
+
+    const currentScale = fitScale * (zoom / 100);
+    const nextScale = fitScale * (nextZoom / 100);
+    const ratio = nextScale / currentScale;
+
+    setZoom(nextZoom);
+    setOffset((currentOffset) => ({
+      x: cursorX - (cursorX - currentOffset.x) * ratio,
+      y: cursorY - (cursorY - currentOffset.y) * ratio,
+    }));
+  };
+
   return (
-    <div className="relative max-h-[760px] overflow-auto overscroll-contain bg-[#17191d]">
-      <div className="sticky top-3 z-40 ml-auto mr-3 mt-3 flex w-fit items-center gap-1 rounded-lg border border-white/15 bg-[#202226]/95 p-1 shadow-lg backdrop-blur">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#17191d]">
+      <div className="absolute right-3 top-3 z-40 flex items-center gap-1 rounded-lg border border-white/15 bg-[#202226]/95 p-1 shadow-lg backdrop-blur">
         <button
           type="button"
-          onClick={() => setZoom((v) => Math.max(75, v - 10))}
-          disabled={zoom === 75}
+          onClick={() => setZoom((value) => Math.max(35, value - 10))}
+          disabled={zoom <= 35}
           aria-label="Zoom out"
           className="flex size-7 items-center justify-center rounded text-sm text-slate-200 hover:bg-white/10 disabled:opacity-30"
         >
@@ -337,8 +448,8 @@ function CanvasShell({
         </span>
         <button
           type="button"
-          onClick={() => setZoom((v) => Math.min(125, v + 10))}
-          disabled={zoom === 125}
+          onClick={() => setZoom((value) => Math.min(250, value + 10))}
+          disabled={zoom >= 250}
           aria-label="Zoom in"
           className="flex size-7 items-center justify-center rounded text-sm text-slate-200 hover:bg-white/10 disabled:opacity-30"
         >
@@ -346,16 +457,31 @@ function CanvasShell({
         </button>
         <button
           type="button"
-          onClick={() => setZoom(100)}
+          onClick={fitToScreen}
           className="rounded px-2 py-1 text-[9px] text-slate-400 hover:bg-white/10 hover:text-white"
         >
-          Reset
+          Fit
         </button>
       </div>
-      <div className="min-w-max p-8">
+      <div
+        ref={viewportRef}
+        className="relative min-h-0 flex-1 touch-none overflow-hidden cursor-grab active:cursor-grabbing"
+        onWheel={handleWheelZoom}
+        onPointerDown={startPan}
+        onPointerMove={movePan}
+        onPointerUp={stopPan}
+        onPointerCancel={stopPan}
+        onLostPointerCapture={stopPan}
+      >
         <div
-          className={`relative origin-top-left ${zoomClass}`}
-          style={{ width, height }}
+          ref={stageRef}
+          className="absolute left-0 top-0"
+          style={{
+            width,
+            height,
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+            transformOrigin: "top left",
+          }}
         >
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,rgba(180,185,194,.18)_1px,transparent_1.2px)] bg-[size:19px_19px]" />
           <svg
@@ -393,7 +519,7 @@ function TicketWorkflow() {
       x: 90,
       y: 270,
       title: "New ticket",
-      subtitle: "Webhook · Gmail · HubSpot",
+      subtitle: "Incoming support request · webhook",
       icon: Webhook,
       tone: "trigger",
     },
@@ -402,7 +528,7 @@ function TicketWorkflow() {
       x: 285,
       y: 270,
       title: "PostgreSQL",
-      subtitle: "Persist ticket record",
+      subtitle: "Store ticket, customer and channel data",
       logo: "postgresql",
       tone: "data",
     },
@@ -411,7 +537,7 @@ function TicketWorkflow() {
       x: 480,
       y: 270,
       title: "Queue job",
-      subtitle: "Redis · enqueue processing",
+      subtitle: "Redis queue · schedule background processing",
       logo: "redis",
       tone: "data",
     },
@@ -420,12 +546,12 @@ function TicketWorkflow() {
       x: 690,
       y: 270,
       title: "Triage Agent",
-      subtitle: "Classifies intent, urgency and priority",
+      subtitle: "Classifies intent, category, urgency and priority",
       icon: Bot,
       tone: "agent",
-      tag: "LLM-powered",
+      tag: "Classification · OpenAI",
+      model: { label: "OpenAI LLM", logo: "openai", tone: "agent" },
       ports: [
-        { label: "OpenAI LLM", logo: "openai", tone: "agent" },
         { label: "Ticket rules", icon: ListChecks, tone: "logic" },
         { label: "Ticket history", icon: FileText, tone: "data" },
       ],
@@ -435,12 +561,12 @@ function TicketWorkflow() {
       x: 1010,
       y: 270,
       title: "Knowledge Agent",
-      subtitle: "Retrieves relevant document chunks",
+      subtitle: "Creates query embeddings and retrieves matching knowledge",
       icon: Bot,
       tone: "agent",
       tag: "RAG retrieval",
       ports: [
-        { label: "Embeddings", icon: Braces, tone: "agent" },
+        { label: "Embedding model", icon: Braces, tone: "agent" },
         { label: "Qdrant vector DB", logo: "qdrant", tone: "data" },
         { label: "Reranker", icon: ListChecks, tone: "logic" },
       ],
@@ -450,28 +576,28 @@ function TicketWorkflow() {
       x: 1280,
       y: 270,
       title: "Build context",
-      subtitle: "Ticket + triage + retrieved knowledge",
+      subtitle: "Combines ticket facts, triage output and RAG results",
       icon: ClipboardList,
       tone: "logic",
-      tag: "RAG context",
+      tag: "Grounded context",
     },
     {
       id: "draft",
       x: 1510,
       y: 270,
       title: "Draft reply",
-      subtitle: "Generate contextual response",
+      subtitle: "OpenAI generates a reply from grounded context",
       icon: Sparkles,
       tone: "agent",
-      tag: "Never auto-sends",
-      ports: [{ label: "OpenAI LLM", logo: "openai", tone: "agent" }],
+      tag: "Draft only · no auto-send",
+      model: { label: "OpenAI LLM", logo: "openai", tone: "agent" },
     },
     {
       id: "review",
       x: 1740,
       y: 270,
       title: "Operator reviews",
-      subtitle: "Edit, approve or reject",
+      subtitle: "Review, edit, approve or reject the draft",
       icon: UserRoundCheck,
       tone: "human",
     },
@@ -480,7 +606,7 @@ function TicketWorkflow() {
       x: 1940,
       y: 270,
       title: "Operator sends",
-      subtitle: "Original ticket channel",
+      subtitle: "Send only after operator approval",
       icon: Send,
       tone: "tool",
     },
@@ -506,8 +632,8 @@ function TicketWorkflow() {
         {
           x: 40,
           y: 82,
-          width: 430,
-          text: "RAG retrieves relevant knowledge and grounds the reply in evidence",
+          width: 470,
+          text: "RAG: embed the query → retrieve from Qdrant → rerank → build grounded context",
         },
         {
           x: 40,
@@ -547,7 +673,7 @@ function ChatWorkflow() {
       x: 290,
       y: 280,
       title: "Ticket context",
-      subtitle: "Facts, history and attached files",
+      subtitle: "Ticket fields, conversation history and attachments",
       logo: "postgresql",
       tone: "data",
     },
@@ -556,7 +682,7 @@ function ChatWorkflow() {
       x: 490,
       y: 280,
       title: "Search knowledge",
-      subtitle: "Relevant company documentation",
+      subtitle: "Retrieve relevant internal knowledge via RAG",
       logo: "qdrant",
       tone: "data",
       tag: "RAG",
@@ -566,7 +692,7 @@ function ChatWorkflow() {
       x: 690,
       y: 280,
       title: "Web search",
-      subtitle: "Only when requested",
+      subtitle: "External lookup when the question needs it",
       icon: Globe,
       tone: "tool",
     },
@@ -574,8 +700,8 @@ function ChatWorkflow() {
       id: "decision",
       x: 900,
       y: 280,
-      title: "App action?",
-      subtitle: "Does the request need a connected app?",
+      title: "Needs an app action?",
+      subtitle: "Does the operator request a connected-app operation?",
       icon: GitBranch,
       tone: "logic",
     },
@@ -584,11 +710,11 @@ function ChatWorkflow() {
       x: 1190,
       y: 125,
       title: "Tools Agent",
-      subtitle: "Selects and runs the requested app tool",
+      subtitle: "Chooses the connected tool and prepares its operation",
       icon: Bot,
       tone: "agent",
+      model: { label: "OpenAI LLM", logo: "openai", tone: "agent" },
       ports: [
-        { label: "OpenAI LLM", logo: "openai", tone: "agent" },
         { label: "Gmail", logo: "gmail" },
         { label: "Slack", logo: "slack" },
         { label: "HubSpot", logo: "hubspot" },
@@ -598,19 +724,19 @@ function ChatWorkflow() {
       id: "answer",
       x: 1190,
       y: 455,
-      title: "LLM answer",
-      subtitle: "Responds with retrieved sources",
+      title: "OpenAI LLM",
+      subtitle: "Generates an answer grounded in ticket and RAG context",
       logo: "openai",
       tone: "agent",
       circle: true,
-      tag: "OpenAI",
+      tag: "Language model",
     },
     {
       id: "save",
       x: 1570,
       y: 280,
       title: "Save reply in chat",
-      subtitle: "Persist message and action result",
+      subtitle: "Save assistant response and app action result",
       logo: "postgresql",
       tone: "data",
     },
@@ -658,7 +784,7 @@ function AutomationWorkflow() {
       x: 100,
       y: 120,
       title: "Create rule",
-      subtitle: "Choose event, app and action",
+      subtitle: "Select trigger, destination and operation",
       icon: ClipboardList,
       tone: "trigger",
     },
@@ -667,7 +793,7 @@ function AutomationWorkflow() {
       x: 300,
       y: 120,
       title: "Save rule",
-      subtitle: "Persist configuration",
+      subtitle: "Store enabled rule and approval settings",
       logo: "postgresql",
       tone: "data",
     },
@@ -685,7 +811,7 @@ function AutomationWorkflow() {
       x: 300,
       y: 390,
       title: "Match rules",
-      subtitle: "Find enabled matching rules",
+      subtitle: "Load active rules matching this ticket event",
       icon: ListChecks,
       tone: "logic",
     },
@@ -694,7 +820,7 @@ function AutomationWorkflow() {
       x: 500,
       y: 390,
       title: "Check action",
-      subtitle: "App connected and action allowed",
+      subtitle: "Validate destination and configured operation",
       icon: CheckCircle2,
       tone: "logic",
     },
@@ -703,7 +829,7 @@ function AutomationWorkflow() {
       x: 700,
       y: 390,
       title: "Fill from ticket",
-      subtitle: "Subject · priority · message template",
+      subtitle: "Resolve ticket fields into the configured template",
       icon: FileText,
       tone: "logic",
     },
@@ -712,7 +838,7 @@ function AutomationWorkflow() {
       x: 900,
       y: 390,
       title: "Needs approval?",
-      subtitle: "Default: yes · configurable per rule",
+      subtitle: "Follow the rule’s approval setting",
       icon: GitBranch,
       tone: "logic",
     },
@@ -721,7 +847,7 @@ function AutomationWorkflow() {
       x: 1150,
       y: 230,
       title: "Operator approves",
-      subtitle: "Human confirmation",
+      subtitle: "Operator confirms the proposed write action",
       icon: UserRoundCheck,
       tone: "human",
     },
@@ -730,7 +856,7 @@ function AutomationWorkflow() {
       x: 1150,
       y: 550,
       title: "Automatic",
-      subtitle: "Only when explicitly configured",
+      subtitle: "Runs without review only if the rule allows it",
       icon: Zap,
       tone: "logic",
     },
@@ -739,7 +865,7 @@ function AutomationWorkflow() {
       x: 1430,
       y: 390,
       title: "Compose action",
-      subtitle: "Connect selected app",
+      subtitle: "Dispatch the approved or permitted operation",
       icon: Plug,
       tone: "tool",
     },
@@ -775,7 +901,7 @@ function AutomationWorkflow() {
       x: 1940,
       y: 390,
       title: "Execution log",
-      subtitle: "Save success or failure",
+      subtitle: "Persist execution status and returned result",
       logo: "postgresql",
       tone: "data",
     },
@@ -813,13 +939,13 @@ function AutomationWorkflow() {
           x: 40,
           y: 28,
           width: 680,
-          text: "SETUP ONCE · Create and save the rule configuration",
+          text: "SETUP · Configure the rule once and save it",
         },
         {
           x: 40,
           y: 295,
           width: 680,
-          text: "RUNTIME · Runs on every matching ticket event",
+          text: "SIMULATED RUNTIME · Example path when a ticket event matches",
         },
         {
           x: 1460,
@@ -859,50 +985,50 @@ export function AgentStudio() {
   }[active];
 
   return (
-    <div className="space-y-5">
-      <header>
-        <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-violet-500/20 bg-violet-500/[0.07] px-3 py-1 text-[10px] font-semibold tracking-[.14em] text-violet-300">
+    <div className="flex h-[calc(100dvh-7.5rem)] min-h-[560px] min-w-0 flex-col gap-3 overflow-hidden">
+      <header className="shrink-0">
+        <div className="mb-1 inline-flex items-center gap-2 rounded-full border border-violet-500/20 bg-violet-500/[0.07] px-3 py-1 text-[10px] font-semibold tracking-[.14em] text-violet-300">
           <span className="size-1.5 animate-pulse rounded-full bg-violet-400" />{" "}
           DEMO ENVIRONMENT
         </div>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
           Agent Studio
         </h1>
-        <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
+        <p className="mt-1 max-w-3xl text-sm leading-5 text-muted-foreground">
           Explore how Support Copilot coordinates agents, data stores and
           connected tools.
         </p>
       </header>
-      <div className="flex flex-wrap gap-1 rounded-xl border bg-card p-1.5">
+      <div className="flex shrink-0 flex-wrap gap-1 rounded-xl border bg-card p-1.5">
         {workflowTabs.map((tab) => (
           <button
             key={tab.key}
             type="button"
             onClick={() => setActive(tab.key)}
             aria-pressed={active === tab.key}
-            className={`rounded-lg px-4 py-2.5 text-xs font-medium transition-colors ${active === tab.key ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+            className={`rounded-lg px-4 py-2 text-xs font-medium transition-colors ${active === tab.key ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
           >
             {tab.label}
           </button>
         ))}
       </div>
-      <section className="overflow-hidden rounded-2xl border border-white/10 bg-[#17191c] shadow-xl">
-        <div className="border-b border-white/10 bg-[#202226] px-4 py-4 sm:px-6">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17191c] shadow-xl">
+        <div className="shrink-0 border-b border-white/10 bg-[#202226] px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-100">
                 {content.title}
               </h2>
-              <p className="mt-1 text-[11px] leading-5 text-slate-400">
+              <p className="mt-1 text-[11px] leading-4 text-slate-400">
                 {content.description}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/[0.06] px-2.5 py-1 text-[9px] text-emerald-300">
-              <span className="size-1.5 animate-pulse rounded-full bg-emerald-400" />{" "}
-              Workflow preview
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/20 bg-violet-400/[0.06] px-2.5 py-1 text-[9px] text-violet-300">
+              <span className="size-1.5 animate-pulse rounded-full bg-violet-400" />{" "}
+              Simulated demo
             </span>
           </div>
-          <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 text-[10px] text-slate-500">
+          <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-[10px] text-slate-500">
             <span className="inline-flex items-center gap-2">
               <span className="w-7 border-t border-slate-300" /> Solid line =
               execution order
@@ -912,8 +1038,8 @@ export function AgentStudio() {
               Dashed line = agent sub-node
             </span>
             <span className="inline-flex items-center gap-2">
-              <span className="size-2 rounded-full bg-sky-400" /> Animated
-              execution signal
+              <span className="size-2 rounded-full bg-sky-400" /> Illustrative
+              flow animation
             </span>
           </div>
         </div>
@@ -921,9 +1047,10 @@ export function AgentStudio() {
         {active === "chat" && <ChatWorkflow />}
         {active === "automation" && <AutomationWorkflow />}
       </section>
-      <p className="text-[11px] leading-5 text-muted-foreground">
-        Illustrative workflow. Customer-facing replies and connected-app write
-        actions remain subject to operator approval.
+      <p className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+        Demo visualization only — the animated flow is illustrative and does not
+        represent live backend execution. Customer-facing replies and
+        connected-app write actions require operator approval.
       </p>
     </div>
   );
