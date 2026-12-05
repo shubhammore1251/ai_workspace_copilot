@@ -36,7 +36,7 @@ type Tone = "trigger" | "agent" | "data" | "tool" | "human" | "logic";
 const serviceIcons = {
   gmail: "logos:google-gmail",
   slack: "logos:slack-icon",
-  hubspot: "logos:hubspot",
+  hubspot: "thesvg-color:hubspot",
   postgresql: "logos:postgresql",
   redis: "logos:redis",
   qdrant: "simple-icons:qdrant",
