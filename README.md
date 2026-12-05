@@ -1,10 +1,14 @@
 # Support Copilot
 
-Support Copilot is an AI-assisted support operations workspace for teams that need to understand incoming tickets, investigate issues against company knowledge, prepare responses, and coordinate follow-up work across connected tools.
+**AI-assisted customer support operations, with people in control.**
 
-The project combines a Next.js workspace with a Python API and background-processing backend. Its AI features are designed around bounded workflows, evidence retrieval, operational context, and human review rather than treating every support task as an unconstrained LLM conversation.
+Support Copilot is a support workspace that helps teams triage incoming tickets, investigate issues using company knowledge, prepare evidence-grounded response drafts, and coordinate follow-up work through connected tools.
+
+![Support Copilot landing page](assets/landing-page.png)
 
 > **Project status:** Portfolio project. This repository documents implemented capabilities and separately identifies proposed engineering improvements. A proposed capability should not be interpreted as shipped functionality.
+
+> **Demo mode:** The public-facing demo uses sample workspace data. Actions performed in demo mode are simulated and are not sent to external services. Provider-backed integrations require the appropriate credentials and configuration when running the application outside demo mode.
 
 ## What it does
 
@@ -15,6 +19,26 @@ The project combines a Next.js workspace with a Python API and background-proces
 - **Human-reviewed actions:** Prepare supported external write operations as pending actions for review rather than silently executing them.
 - **Automation and insights:** Configure automation rules, review execution history, and inspect support metrics and insights.
 - **Administration:** Manage workspace access, usage limits, security controls, and LLM usage visibility.
+
+## Application screenshots
+
+### Support inbox
+
+Review incoming tickets, inspect triage results, and prioritize the support queue.
+
+![Support Copilot inbox](assets/inbox.png)
+
+### Ticket investigation and AI assistance
+
+Inspect the ticket assessment and customer message, review the suggested response, and use the ticket-scoped assistant to investigate or prepare supported actions.
+
+![Support Copilot ticket details](assets/ticket-details.jpg)
+
+### Connected services
+
+Manage the support inbox connection and authorize tools used in supported agent workflows.
+
+![Support Copilot connections](assets/connections.jpg)
 
 ## Engineering approach
 
@@ -56,6 +80,11 @@ See [System Architecture](docs/SYSTEM_ARCHITECTURE.md) for component responsibil
 ```text
 .
 ├── README.md
+├── assets/
+│   ├── landing-page.png
+│   ├── inbox.png
+│   ├── ticket-details.jpg
+│   └── connections.jpg
 ├── docs/
 │   ├── SYSTEM_ARCHITECTURE.md
 │   ├── AI_ENGINEERING_DESIGN.md
