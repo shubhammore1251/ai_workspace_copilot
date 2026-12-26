@@ -8,30 +8,20 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select, update
 
 from app.db.session import SessionLocal
+from app.inngest_client import INSIGHTS_REFRESH_EVENT, send_job
 from app.models import (
     Message,
     SupportTicket,
     FileRecord,
     TicketWorkflowRun,
 )
-from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
 
-@celery_app.task(name="awc.healthcheck")
-def healthcheck() -> dict[str, str]:
-    """Small operational task used to verify the broker and worker."""
-    return {"status": "ok", "service": "ai-workspace-copilot-worker"}
-
-
-@celery_app.task(
-    bind=True,
-    name="awc.execute_automation",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def execute_automation(self, execution_id: str) -> dict[str, str]:
+def execute_automation(
+    execution_id: str, *, task_id: str | None = None
+) -> dict[str, str]:
     """Execute one persisted automation run and record its terminal outcome."""
     from app.models.automation_rule import AutomationExecution, AutomationRule
     from app.models.connector_connection import ConnectorConnection
@@ -102,7 +92,7 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
 
         execution.status = "running"
         execution.started_at = datetime.now(timezone.utc)
-        execution.celery_task_id = self.request.id
+        execution.celery_task_id = task_id
         execution.detail = "Executing configured integration action."
         db.commit()
 
@@ -298,19 +288,14 @@ def execute_automation(self, execution_id: str) -> dict[str, str]:
             return {"status": "failed", "execution_id": execution_id}
 
 
-@celery_app.task(
-    bind=True,
-    name="awc.resolve_support_ticket",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
 def resolve_support_ticket(
-    self,
     ticket_id: str,
     user_id: str,
     tool_query: str | None = None,
     draft_instructions: str | None = None,
     workflow_run_id: str | None = None,
+    *,
+    task_id: str | None = None,
 ) -> dict[str, str]:
     """Generate one human-reviewable draft; sending is always a separate action."""
     from app.agents.graphs.supervisor.graph import run_support_ticket_workflow
@@ -379,7 +364,7 @@ def resolve_support_ticket(
             {
                 "execution_status": "running",
                 "draft_status": "generating",
-                "celery_task_id": self.request.id,
+                "celery_task_id": task_id,
                 "active_workflow_run_id": str(workflow_run.id),
                 "execution_error": None,
             }
@@ -407,7 +392,7 @@ def resolve_support_ticket(
                 "execution_status": "completed",
                 "draft_status": "generated",
                 "execution_error": None,
-                "celery_task_id": self.request.id,
+                "celery_task_id": task_id,
                 "active_workflow_run_id": str(workflow_run.id),
                 "generated_at": generated_at,
                 "draft_instructions": draft_instructions,
@@ -490,7 +475,7 @@ def resolve_support_ticket(
                     "execution_status": "failed",
                     "draft_status": "failed",
                     "execution_error": "Could not generate the response draft. No customer message was sent.",
-                    "celery_task_id": self.request.id,
+                    "celery_task_id": task_id,
                     "active_workflow_run_id": str(workflow_run.id)
                     if workflow_run
                     else None,
@@ -550,13 +535,7 @@ def _start_file_ingestion_heartbeat(
     return stop_event, thread
 
 
-@celery_app.task(
-    bind=True,
-    name="awc.ingest_document",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
+def ingest_document(file_id: str, user_id: str) -> dict[str, str | int]:
     """Extract, chunk, embed and index an owned document outside the API process."""
     from app.services.document_ingestion import ingest_file
 
@@ -590,7 +569,6 @@ def ingest_document(self, file_id: str, user_id: str) -> dict[str, str | int]:
             heartbeat_thread.join(timeout=5)
 
 
-@celery_app.task(name="awc.poll_support_mailboxes", acks_late=True)
 def poll_support_mailboxes_task() -> dict[str, int]:
     """Poll one bounded unread batch from each configured support mailbox."""
     from app.services.email_ingestion_worker import poll_support_mailboxes
@@ -599,16 +577,13 @@ def poll_support_mailboxes_task() -> dict[str, int]:
         return poll_support_mailboxes(db)
 
 
-@celery_app.task(
-    bind=True,
-    name="awc.process_ticket_chat_execution",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def process_ticket_chat_execution(
-    self, execution_id: str, draft_request: dict | None = None
+def _process_ticket_chat_execution(
+    execution_id: str,
+    draft_request: dict | None = None,
+    *,
+    task_id: str | None = None,
 ) -> dict[str, object]:
-    """Generate and persist a ticket-scoped assistant answer in the worker."""
+    """Generate and persist a ticket-scoped assistant answer."""
     from app.core.config import settings
     from app.core.execution_logging import execution_log_context
     from app.models import (
@@ -638,9 +613,17 @@ def process_ticket_chat_execution(
         if execution.status in {"completed", "failed"}:
             return {"status": execution.status, "execution_id": execution_id}
 
+        if not isinstance(draft_request, dict):
+            draft_request = (
+                execution.draft_request
+                if isinstance(execution.draft_request, dict)
+                else None
+            )
+
         execution.status = "running"
         execution.started_at = datetime.now(timezone.utc)
-        execution.celery_task_id = self.request.id
+        if task_id:
+            execution.celery_task_id = task_id
         db.commit()
 
         with execution_log_context(
@@ -1033,7 +1016,7 @@ def process_ticket_chat_execution(
                 # operations. Their synthetic task text can mention a provider (for
                 # example, "Slack support update"), which must never trigger the
                 # tools agent or allow it to select an unrelated write tool. Drafts
-                # are structured and returned transiently below via the Celery result.
+                # are structured and returned transiently below via the execution row.
                 should_run_tools_agent = draft_request is None and (
                     explicit_tool_selection or explicit_provider_operation
                 )
@@ -1528,6 +1511,14 @@ def process_ticket_chat_execution(
                     draft_result = structure_ticket_action_draft(
                         str(draft_request.get("action") or ""), answer
                     )
+                    # Keep the generated draft in the execution row. PostgreSQL
+                    # is the durable source of truth; Inngest retries must not
+                    # depend on a short-lived Redis payload key.
+                    execution.action_result = json.loads(
+                        json.dumps(
+                            draft_result, separators=(",", ":"), ensure_ascii=False
+                        )
+                    )
                     execution.status = "completed"
                     execution.error_message = None
                     execution.completed_at = datetime.now(timezone.utc)
@@ -1536,13 +1527,7 @@ def process_ticket_chat_execution(
                         "Ticket action draft generated transiently: action=%s",
                         draft_request.get("action"),
                     )
-                    # Celery's Redis result backend delivers this to the polling
-                    # API. Neither prompt nor generated content is written to SQL.
-                    return {
-                        "status": "completed",
-                        "execution_id": execution_id,
-                        "draft": draft_result,
-                    }
+                    return {"status": "completed", "execution_id": execution_id}
 
                 db.add(
                     TicketConversationMessage(
@@ -1571,11 +1556,6 @@ def process_ticket_chat_execution(
                 return {"status": "failed", "execution_id": execution_id}
 
 
-@celery_app.task(
-    name="awc.refresh_support_insights",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
 def refresh_support_insights(
     user_id: str, period_days: int, fingerprint: str
 ) -> dict[str, str]:
@@ -1589,7 +1569,6 @@ def refresh_support_insights(
         return {key: str(value) for key, value in result.items()}
 
 
-@celery_app.task(name="awc.schedule_support_insights_refreshes", acks_late=True)
 def schedule_support_insights_refreshes() -> dict[str, int]:
     """Discover active ticket owners and enqueue only missing/stale AI snapshots.
 
@@ -1667,7 +1646,12 @@ def schedule_support_insights_refreshes() -> dict[str, int]:
             db.commit()
 
             try:
-                refresh_support_insights.delay(str(user_id), period_days, fingerprint)
+                send_job(
+                    INSIGHTS_REFRESH_EVENT,
+                    user_id=str(user_id),
+                    period_days=period_days,
+                    fingerprint=fingerprint,
+                )
                 queued += 1
             except Exception:
                 db.rollback()
@@ -1694,13 +1678,9 @@ def schedule_support_insights_refreshes() -> dict[str, int]:
     }
 
 
-@celery_app.task(
-    bind=True,
-    name="awc.execute_ticket_structured_action",
-    acks_late=True,
-    reject_on_worker_lost=True,
-)
-def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
+def execute_ticket_structured_action(
+    execution_id: str, *, task_id: str | None = None
+) -> dict[str, str]:
     """Execute a user-submitted Ticket Assistant form action in the worker."""
     from app.models.ticket_chat_execution import TicketChatExecution
     from app.models.connector_connection import ConnectorConnection
@@ -1724,7 +1704,7 @@ def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
         )
         if execution is None:
             return {"status": "missing", "execution_id": execution_id}
-        if execution.status in {"completed", "failed"}:
+        if execution.status != "queued":
             return {"status": execution.status, "execution_id": execution_id}
         if not execution.selected_connection_id or not execution.selected_action_name:
             execution.status = "failed"
@@ -1737,7 +1717,7 @@ def execute_ticket_structured_action(self, execution_id: str) -> dict[str, str]:
 
         execution.status = "running"
         execution.started_at = datetime.now(timezone.utc)
-        execution.celery_task_id = self.request.id
+        execution.celery_task_id = task_id
         db.commit()
 
         try:

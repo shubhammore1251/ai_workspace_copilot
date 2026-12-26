@@ -10,7 +10,8 @@ For the product overview, see the [root README](../README.md). For the frontend,
 - FastAPI and Pydantic
 - SQLAlchemy 2.x and PostgreSQL
 - Redis
-- Celery and Celery Beat
+- Inngest for durable ticket-chat execution
+- Inngest for all background and scheduled jobs
 - LangGraph and LangChain
 - Qdrant dense vector search and Qdrant-native BM25
 - OpenAI chat models and embeddings
@@ -38,7 +39,7 @@ app/
 ├── models/                     # SQLAlchemy models
 ├── schemas/                    # Pydantic request/response schemas
 ├── services/                   # Domain, retrieval, ingestion and integration logic
-└── workers/                    # Celery app and tasks
+└── workers/                    # Background job logic, run by Inngest functions
 ```
 
 ## Requirements
@@ -89,11 +90,10 @@ Run each process from this directory in a separate terminal.
 # FastAPI API
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
-# Celery worker
-celery -A app.workers.celery_app.celery_app worker --loglevel=info
-
-# Celery Beat scheduler (one active scheduler for this schedule)
-celery -A app.workers.celery_app.celery_app beat --loglevel=info
+# Inngest Dev Server (separate terminal; API must already be running)
+npx --yes --ignore-scripts=false inngest-cli@latest dev \\
+  --no-discovery --host 0.0.0.0 \\
+  -u http://127.0.0.1:8000/api/inngest
 ```
 
 Useful local endpoints:
@@ -204,9 +204,15 @@ The support-inbound Gmail connection is separate from general Gmail tool connect
 
 ## Background processing
 
-Celery workers process queued work such as document ingestion, ticket resolution, ticket-chat tool execution, automation execution, and insight generation.
+Inngest currently handles ticket-chat execution, including AI action drafts. The event contains only the execution ID; draft instructions and generated draft content are kept in short-lived Redis keys and are not persisted in PostgreSQL, the conversation transcript, or Inngest step output.
 
-Celery Beat publishes periodic work, including support mailbox polling and Support Insights refresh scheduling. Run one active Beat scheduler for this application schedule unless distributed coordination is deliberately configured.
+All background and scheduled jobs run through Inngest inside the API process; no worker or scheduler process is needed.
+
+- Local: run the Inngest Dev Server. If the API cannot reach it on `localhost:8288` (for example in Docker), set `INNGEST_DEV` to the Dev Server URL.
+- Production: set `ENVIRONMENT=production`, `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY`, then sync `https://<your-api>/api/inngest` in Inngest.
+- Remove any `PROCESS_TYPE=worker`, `beat` or `worker-beat` services.
+
+When the API runs in Docker and the Inngest Dev Server runs on the host, configure the API container with `INNGEST_DEV=http://host.docker.internal:8288` and a host-gateway mapping for `host.docker.internal`. Keep Redis reachable from the API process.
 
 ## Redis cache boundaries
 
@@ -235,7 +241,7 @@ pytest -q
 python -m compileall -q app tools scripts
 ```
 
-Provider-backed tests may require credentials and reachable external services. Unit tests and compilation do not replace end-to-end validation of OAuth, email polling, object storage, Redis/Celery, Qdrant, and model-provider calls.
+Provider-backed tests may require credentials and reachable external services. Unit tests and compilation do not replace end-to-end validation of OAuth, email polling, object storage, Redis, Inngest, Qdrant, and model-provider calls.
 
 ## Operations and security
 

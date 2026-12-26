@@ -58,8 +58,6 @@ class Settings(BaseSettings):
     openai_embedding_model: str = "text-embedding-3-small"
 
     redis_url: str = "redis://redis:6379/0"
-    celery_task_default_queue: str = "awc-default"
-    celery_task_max_retries: int = 3
     support_email_poll_interval_seconds: int = 300  # 5 minutes
     support_insights_refresh_interval_seconds: int = 3600  # 1 hour
 

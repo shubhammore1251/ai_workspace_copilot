@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.composio_client import get_tools
 from app.core.config import settings
 from app.models.connector_connection import ConnectorConnection
 from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
@@ -340,7 +341,7 @@ def _fetch_catalog_tools(
 
     requested = sorted({name.strip().upper() for name in action_names if name.strip()})
     try:
-        tools = list(client.tools.get(composio_user_id, tools=requested))
+        tools = list(get_tools(client, composio_user_id, tools=requested))
     except Exception:
         logger.exception(
             "Composio exact-action discovery failed provider=%s user_id=%s requested=%s",
@@ -362,7 +363,7 @@ def _fetch_catalog_tools(
     # response issue, while retaining fail-closed behavior.
     for name in missing:
         try:
-            individual = list(client.tools.get(composio_user_id, tools=[name]))
+            individual = list(get_tools(client, composio_user_id, tools=[name]))
         except Exception:
             logger.warning(
                 "Composio action unavailable provider=%s user_id=%s action=%s",

@@ -46,6 +46,6 @@ def post_generate_insights(
     user: CurrentUser,
     period_days: int = Query(default=30, ge=7, le=90),
 ):
-    """Backward-compatible read-only endpoint; Celery Beat owns refresh scheduling."""
+    """Backward-compatible read-only endpoint; the Inngest cron function owns refresh scheduling."""
     _validate_period(period_days)
     return get_cached_insights(db, user.id, 30)

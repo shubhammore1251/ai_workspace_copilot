@@ -16,6 +16,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.routes import router
 from app.core.config import settings
+from app.inngest_integration import register_inngest
 from app.core.limiter import limiter
 from app.core.redis import close_redis, ping_redis
 from app.core.security import verify_csrf_token
@@ -284,3 +285,6 @@ async def log_http_request_timing(
 
 
 app.include_router(router, prefix="/api/v1")
+
+
+register_inngest(app)

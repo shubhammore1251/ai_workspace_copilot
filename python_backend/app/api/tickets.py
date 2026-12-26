@@ -7,6 +7,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func, or_, cast, String
 from sqlalchemy.orm import Session
+from app.inngest_client import (
+    TICKET_ACTION_EVENT,
+    TICKET_CHAT_EVENT,
+    TICKET_RESOLUTION_EVENT,
+    send_job,
+)
 from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.user import User
@@ -31,7 +37,6 @@ from app.services.ticket_cache_service import (
 )
 from app.services.resolution_service import build_resolution_context
 from app.services.hubspot_ticket_sync_service import sync_hubspot_tickets
-from app.workers.tasks import resolve_support_ticket, process_ticket_chat_execution
 
 router = APIRouter(prefix="/tickets", tags=["Support Tickets"])
 logger = logging.getLogger(__name__)
@@ -604,9 +609,13 @@ def generate_ticket_resolution(
     db.commit()
     db.refresh(ticket)
     try:
-        resolve_support_ticket.apply_async(
-            args=[str(ticket.id), str(user.id), tool_query],
-            task_id=f"ticket-draft-{ticket.id}-{run.id}",
+        send_job(
+            TICKET_RESOLUTION_EVENT,
+            ticket_id=str(ticket.id),
+            user_id=str(user.id),
+            tool_query=tool_query,
+            draft_instructions=instructions,
+            workflow_run_id=str(run.id),
         )
     except Exception as exc:
         db.rollback()
@@ -778,9 +787,11 @@ def review_ticket(
         }
         db.commit()
         try:
-            resolve_support_ticket.apply_async(
-                args=[str(ticket.id), str(user.id), None],
-                task_id=f"ticket-regeneration-{run.id}",
+            send_job(
+                TICKET_RESOLUTION_EVENT,
+                ticket_id=str(ticket.id),
+                user_id=str(user.id),
+                workflow_run_id=str(run.id),
             )
         except Exception as exc:
             run.status = "failed"
@@ -1163,7 +1174,6 @@ def execute_ticket_chat_structured_action(
         classify_tool_name,
         provider_for_tool_name,
     )
-    from app.workers.tasks import execute_ticket_structured_action
 
     ticket = db.scalar(
         select(SupportTicket).where(
@@ -1326,9 +1336,7 @@ def execute_ticket_chat_structured_action(
     db.refresh(execution)
 
     try:
-        task = execute_ticket_structured_action.apply_async(args=[str(execution.id)])
-        execution.celery_task_id = task.id
-        db.commit()
+        send_job(TICKET_ACTION_EVENT, execution_id=str(execution.id))
     except Exception as exc:
         logger.exception(
             "Could not enqueue Ticket Assistant action execution_id=%s", execution.id
@@ -1439,7 +1447,7 @@ def create_ticket_conversation(ticket_id: uuid.UUID, db: DbSession, user: Curren
 def chat_with_ticket(
     ticket_id: uuid.UUID, payload: TicketChatRequest, db: DbSession, user: CurrentUser
 ):
-    """Persist a ticket chat turn and enqueue its dedicated Celery execution."""
+    """Persist a ticket chat turn and enqueue its Inngest execution."""
     from app.core.config import settings
     from app.models.ticket_chat_execution import TicketChatExecution
 
@@ -1740,9 +1748,9 @@ def chat_with_ticket(
         selected_connection_id=selected_connection_id,
         selected_action_name=selected_action_name,
         email_composition=email_composition,
-        # Draft instructions are passed directly to the worker and are never
-        # persisted in the execution row or conversation transcript.
-        draft_request=None,
+        # The execution row is the durable source of worker input. Draft
+        # instructions are not added to the conversation transcript.
+        draft_request=draft_request,
         revision_pending_action_id=payload.revision_pending_action_id,
         status="queued",
     )
@@ -1754,9 +1762,7 @@ def chat_with_ticket(
         db.refresh(user_message)
 
     try:
-        task_result = process_ticket_chat_execution.apply_async(
-            args=[str(execution.id), draft_request]
-        )
+        send_job(TICKET_CHAT_EVENT, execution_id=str(execution.id))
     except Exception as exc:
         logger.exception("Could not enqueue ticket chat execution %s", execution.id)
         execution.status = "failed"
@@ -1769,14 +1775,6 @@ def chat_with_ticket(
             status_code=503,
             detail="Ticket assistant is temporarily unavailable. Please retry.",
         ) from exc
-
-    # Persist the Celery task ID even when a fast worker has already completed.
-    # The polling endpoint uses this ID to retrieve the transient draft payload
-    # from the Celery result backend; gating on status == queued creates a race
-    # where completed drafts become unreachable by the frontend.
-    db.refresh(execution)
-    execution.celery_task_id = task_result.id
-    db.commit()
 
     return {
         "execution_id": str(execution.id),
@@ -1865,28 +1863,15 @@ def get_ticket_chat_execution(
     draft_result = None
     response_status = execution.status
     response_error = execution.error_message
-    if execution.user_message_id is None and execution.celery_task_id:
-        # Draft text is delivered from Redis/Celery, not persisted in SQL or chat.
-        # The worker commits execution.status="completed" immediately before it
-        # returns. Celery stores the returned value in Redis only after the task
-        # function exits, so SQL completion can briefly precede result readiness.
-        from app.workers.celery_app import celery_app
-
-        task_result = celery_app.AsyncResult(execution.celery_task_id)
-        task_state = str(task_result.state or "").upper()
-        if task_state == "SUCCESS":
-            task_payload = task_result.result
-            if isinstance(task_payload, dict):
-                draft_result = task_payload.get("draft")
-        elif task_state == "FAILURE":
+    if execution.user_message_id is None:
+        # Draft executions have no transcript message. Their structured result
+        # is stored durably on the execution row, not in a Redis TTL key.
+        draft_result = execution.action_result
+        if draft_result is None and execution.status == "completed":
             response_status = "failed"
-            response_error = str(task_result.result or "AI drafting task failed.")[
-                :2000
-            ]
-        elif execution.status == "completed":
-            # Do not tell the client to stop polling until the transient payload
-            # is available from the Celery result backend.
-            response_status = "running"
+            response_error = (
+                "The AI draft result is unavailable. Generate the draft again."
+            )
 
     return {
         "id": str(execution.id),
@@ -2024,6 +2009,7 @@ def retry_ticket_chat_tool_execution(
         selected_connection_id=original.selected_connection_id,
         selected_action_name=original.selected_action_name,
         email_composition=original.email_composition,
+        draft_request=original.draft_request,
         revision_pending_action_id=None,
         status="queued",
     )
@@ -2036,9 +2022,7 @@ def retry_ticket_chat_tool_execution(
     db.refresh(retry_execution)
 
     try:
-        task_result = process_ticket_chat_execution.apply_async(
-            args=[str(retry_execution.id)]
-        )
+        send_job(TICKET_CHAT_EVENT, execution_id=str(retry_execution.id))
     except Exception as exc:
         logger.exception(
             "Could not enqueue retry for ticket chat execution %s", retry_execution.id
@@ -2053,11 +2037,6 @@ def retry_ticket_chat_tool_execution(
             status_code=503,
             detail="The selected tool operation could not be retried. Please try again.",
         ) from exc
-
-    db.refresh(retry_execution)
-    if retry_execution.status == "queued":
-        retry_execution.celery_task_id = task_result.id
-        db.commit()
 
     return {
         "execution_id": str(retry_execution.id),

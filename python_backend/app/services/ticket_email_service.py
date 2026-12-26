@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.services.composio_client import get_tools
 from app.services.safe_http import resolve_public_addresses, safe_json_post
 
 from app.models.connector_connection import ConnectorConnection
@@ -67,7 +68,8 @@ def _send_gmail_thread_reply(
     thread_id: str,
 ) -> dict[str, Any]:
     client = get_composio_client()
-    tools = client.tools.get(
+    tools = get_tools(
+        client,
         connection.composio_user_id,
         toolkits=[connection.toolkit_slug or "gmail"],
         limit=100,

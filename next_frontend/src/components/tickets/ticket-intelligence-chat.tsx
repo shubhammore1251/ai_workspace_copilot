@@ -99,6 +99,7 @@ import {
   friendlyActionLabel,
   normalizeConversations,
 } from "@/components/tickets/ticket-chat-utils";
+import { MarkdownMessage } from "../MarkdownMessage";
 
 type Props = { ticketId: string; contactEmail?: string | null };
 
@@ -1714,13 +1715,25 @@ export function TicketIntelligenceChat({ ticketId, contactEmail }: Props) {
                         : `max-w-[min(82%,720px)] min-w-0 select-text rounded-2xl px-4 py-3 shadow-sm ${message.role === "user" ? "rounded-br-md bg-primary text-primary-foreground" : "rounded-bl-md border border-border/70 bg-card text-card-foreground"}`
                   }
                 >
-                  {message.content &&
+                  {/* {message.content &&
                     !hideApprovalInstruction &&
                     !message.tool_selection?.structured_form && (
                       <p className="whitespace-pre-wrap text-[13px] leading-6 sm:text-sm">
                         {message.content}
                       </p>
-                    )}
+                    )} */}
+                  {message.content &&
+                    !hideApprovalInstruction &&
+                    !message.tool_selection?.structured_form &&
+                    (message.role === "assistant" ? (
+                      <div className="text-[13px] leading-6 sm:text-sm">
+                        <MarkdownMessage content={message.content} />
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap text-[13px] leading-6 sm:text-sm">
+                        {message.content}
+                      </p>
+                    ))}
                   {message.tool_selection?.structured_form &&
                     message.role === "user" && (
                       <div className="mt-3 min-w-[240px] max-w-full">

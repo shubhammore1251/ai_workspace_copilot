@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.composio_client import get_tools
 from app.models.connector_connection import ConnectorConnection
 from app.services.composio_client import get_composio_client
 from app.services.composio_tool_service import execute_composio_tool_for_connection
@@ -43,7 +44,7 @@ def _schema_for_action(
     connection: ConnectorConnection, action_name: str
 ) -> dict[str, Any] | None:
     client = get_composio_client()
-    tools = list(client.tools.get(connection.composio_user_id, tools=[action_name]))
+    tools = list(get_tools(client, connection.composio_user_id, tools=[action_name]))
     for tool in tools:
         name = str(
             getattr(tool, "name", None) or getattr(tool, "slug", None) or ""
@@ -53,6 +54,8 @@ def _schema_for_action(
         schema = getattr(tool, "args_schema", None)
         if schema is None:
             continue
+        if isinstance(schema, dict):
+            return schema
         if hasattr(schema, "model_json_schema"):
             return schema.model_json_schema()
         if hasattr(schema, "schema"):

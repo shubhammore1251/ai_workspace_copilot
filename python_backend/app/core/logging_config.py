@@ -1,4 +1,4 @@
-"""Central logging configuration for FastAPI and Celery processes."""
+"""Central logging configuration for the FastAPI process."""
 
 from __future__ import annotations
 
@@ -52,11 +52,6 @@ def configure_logging() -> None:
                     "handlers": [],
                     "propagate": False,
                     "disabled": True,
-                },
-                "celery": {
-                    "level": "INFO",
-                    "handlers": [],
-                    "propagate": True,
                 },
             },
         }

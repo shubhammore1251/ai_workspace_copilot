@@ -1,9 +1,11 @@
 """Server-side validation for user-configured Composio automation arguments."""
+
 import json
 from typing import Any
 
 from jsonschema.validators import validator_for
 
+from app.services.composio_client import get_tools
 from app.services.composio_client import get_composio_client
 
 MAX_ARGUMENT_BYTES = 32 * 1024
@@ -60,7 +62,6 @@ def _check_json_limits(value: Any) -> None:
             stack.extend((item, depth + 1) for item in current)
 
 
-
 def _validate_non_empty_required_values(
     value: Any, schema: dict[str, Any], path: str = "arguments"
 ) -> None:
@@ -84,7 +85,10 @@ def _validate_non_empty_required_values(
         if isinstance(child_schema, dict) and isinstance(current, dict):
             _validate_non_empty_required_values(current, child_schema, location)
 
-def validate_automation_arguments(connection, action_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+
+def validate_automation_arguments(
+    connection, action_name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
     """Fetch the authoritative action schema and validate arguments fail-closed."""
     if not isinstance(arguments, dict):
         raise ValueError("Action input must be a JSON object.")
@@ -93,19 +97,33 @@ def validate_automation_arguments(connection, action_name: str, arguments: dict[
     user_id = connection.composio_user_id
     if not user_id:
         raise ValueError("Connected account is missing its Composio user identifier.")
-    tools = get_composio_client().tools.get(user_id, tools=[action_name.upper()])
+    tools = get_tools(get_composio_client(), user_id, tools=[action_name.upper()])
     if isinstance(tools, dict):
         tools = tools.get("items") or tools.get("tools") or [tools]
-    tool = next((item for item in (tools or []) if str(_tool_value(item, "name") or _tool_value(item, "slug") or "").upper() == action_name.upper()), None)
+    tool = next(
+        (
+            item
+            for item in (tools or [])
+            if str(_tool_value(item, "name") or _tool_value(item, "slug") or "").upper()
+            == action_name.upper()
+        ),
+        None,
+    )
     schema = _schema_from_tool(tool) if tool is not None else None
     if not isinstance(schema, dict):
-        raise ValueError("The selected integration action does not expose a verifiable input schema.")
+        raise ValueError(
+            "The selected integration action does not expose a verifiable input schema."
+        )
 
     try:
         validator_class = validator_for(schema)
         validator_class.check_schema(schema)
-        validator = validator_class(schema, format_checker=validator_class.FORMAT_CHECKER)
-        errors = sorted(validator.iter_errors(arguments), key=lambda error: list(error.path))
+        validator = validator_class(
+            schema, format_checker=validator_class.FORMAT_CHECKER
+        )
+        errors = sorted(
+            validator.iter_errors(arguments), key=lambda error: list(error.path)
+        )
     except Exception as exc:
         raise ValueError("The integration returned an invalid input schema.") from exc
     if errors:

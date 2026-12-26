@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.inngest_client import AUTOMATION_EVENT, send_job
 from app.models.automation_rule import AutomationExecution, AutomationRule
 from app.models.connector_connection import ConnectorConnection
 from app.models.integration_catalog import IntegrationCatalog, IntegrationActionCatalog
@@ -114,10 +115,10 @@ def _render(value: Any, ticket: SupportTicket) -> Any:
 
 
 def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int:
-    """Persist matching automation runs, then enqueue each run for Celery execution.
+    """Persist matching automation runs, then enqueue each run for background execution.
 
     Approval-mode rules are persisted as pending_approval and never dispatched
-    to Celery until an authenticated user explicitly approves the execution.
+    to Inngest until an authenticated user explicitly approves the execution.
     """
     if event not in SUPPORTED_EVENTS:
         return 0
@@ -336,21 +337,10 @@ def dispatch_ticket_event(db: Session, ticket: SupportTicket, event: str) -> int
 
     for execution_id in queued_ids:
         try:
-            from app.workers.tasks import execute_automation
-
-            task = execute_automation.apply_async(
-                args=[str(execution_id)],
-                task_id=f"automation-{execution_id}",
+            send_job(AUTOMATION_EVENT, execution_id=str(execution_id))
+            logging.getLogger(__name__).info(
+                "Automation job queued: execution_id=%s", execution_id
             )
-            execution = db.get(AutomationExecution, execution_id)
-            if execution is not None:
-                execution.celery_task_id = task.id
-                db.commit()
-                logging.getLogger(__name__).info(
-                    "Automation task queued: execution_id=%s celery_task_id=%s",
-                    execution_id,
-                    task.id,
-                )
         except Exception as exc:
             db.rollback()
             execution = db.get(AutomationExecution, execution_id)

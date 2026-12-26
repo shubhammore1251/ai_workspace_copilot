@@ -60,6 +60,8 @@ services:
     container_name: awc-api
     restart: unless-stopped
     init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - ./python_backend/.env
     environment:
@@ -67,6 +69,8 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      ENVIRONMENT: development
+      INNGEST_DEV: "http://inngest:8288"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -90,73 +94,16 @@ services:
       start_period: 40s
     stop_grace_period: 30s
 
-  celery-worker:
-    build:
-      context: ./python_backend
-      dockerfile: Dockerfile
-    container_name: awc-celery-worker
+  inngest:
+    image: inngest/inngest:latest
+    container_name: awc-inngest
     restart: unless-stopped
-    init: true
-    env_file:
-      - ./python_backend/.env
-    environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
-      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
-    command:
-      - celery
-      - -A
-      - app.workers.celery_app.celery_app
-      - worker
-      - --loglevel=info
-      - --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
-    volumes:
-      - bm25_data:/app/data/bm25
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_started
-    stop_grace_period: 60s
-
-  celery-beat:
-    build:
-      context: ./python_backend
-      dockerfile: Dockerfile
-    container_name: awc-celery-beat
-    restart: unless-stopped
-    init: true
-    env_file:
-      - ./python_backend/.env
-    environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in the root .env file}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
-      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
-    command:
-      - celery
-      - -A
-      - app.workers.celery_app.celery_app
-      - beat
-      - --loglevel=info
-      - --schedule=/var/run/celery/celerybeat-schedule
-    volumes:
-      - celerybeat_data:/var/run/celery
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      qdrant:
-        condition: service_started
-    stop_grace_period: 30s
+    command: ["inngest", "dev", "--no-discovery", "-u", "http://api:8000/api/inngest"]
+    ports:
+      - "127.0.0.1:8288:8288"
 
 volumes:
   postgres_data:
   redis_data:
   qdrant_data:
-  celerybeat_data:
   bm25_data:

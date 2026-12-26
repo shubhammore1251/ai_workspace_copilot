@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.user import User
@@ -141,7 +142,9 @@ async def receive_ticket_webhook(request: Request, db: DbSession):
         payload = WebhookTicketPayload.model_validate_json(body)
     except Exception as exc:
         raise HTTPException(422, "Invalid ticket webhook payload") from exc
-    outcome, ticket, reason = persist_external_ticket(
+    # Database writes and job dispatch block, so keep them off the event loop.
+    outcome, ticket, reason = await run_in_threadpool(
+        persist_external_ticket,
         db,
         user_id=credential.user_id,
         source=payload.source,

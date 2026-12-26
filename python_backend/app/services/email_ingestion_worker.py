@@ -1,6 +1,6 @@
 """Batch-oriented Composio Gmail ingestion.
 
-Run periodically with the worker CLI or Celery Beat.
+Run periodically with the worker CLI or the Inngest cron function.
 
 Only explicitly configured support_inbound Gmail connections are polled.
 """
@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.composio_client import get_tools
 from app.models.connector_connection import ConnectorConnection
 from app.models.support_mailbox import SupportMailbox
 from app.services.composio_client import get_composio_client
@@ -128,7 +129,8 @@ def _discover_gmail_tool(
     """Discover a Gmail action and return its slug and input parameters."""
     client = get_composio_client()
 
-    tools = client.tools.get(
+    tools = get_tools(
+        client,
         connection.composio_user_id,
         toolkits=[connection.toolkit_slug or "gmail"],
         limit=100,

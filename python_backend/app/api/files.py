@@ -22,6 +22,7 @@ from docx import Document as DocxDocument
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.inngest_client import DOCUMENT_INGEST_EVENT, send_job
 from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.file_record import FileRecord
@@ -43,7 +44,6 @@ from app.services.content_screening import (
     screen_uploaded_file,
 )
 from tools.web_scraper import scrape_public_page, fetch_public_document
-from app.workers.tasks import ingest_document
 
 from fastapi import Form, Query
 from pydantic import BaseModel, Field
@@ -973,8 +973,10 @@ def ingest_url_source(
             record.ingestion_status = "processing"
             record.last_ingestion_heartbeat = datetime.now(timezone.utc)
             db.commit()
-            ingest_document.apply_async(
-                args=[str(record.id), str(user.id)], task_id=f"ingest-{record.id}"
+            send_job(
+                DOCUMENT_INGEST_EVENT,
+                file_id=str(record.id),
+                user_id=str(user.id),
             )
         except Exception as queue_exc:
             db.rollback()
@@ -1093,9 +1095,10 @@ def list_user_files(
         }
         record.artifact_metadata = metadata
         try:
-            ingest_document.apply_async(
-                args=[str(record.id), str(user.id)],
-                task_id=f"ingest-recovery-{record.id}-{int(now.timestamp())}",
+            send_job(
+                DOCUMENT_INGEST_EVENT,
+                file_id=str(record.id),
+                user_id=str(user.id),
             )
             recovered = True
         except Exception:
@@ -1259,9 +1262,10 @@ def ingest_user_file(
     record.artifact_metadata = metadata
     db.commit()
     try:
-        ingest_document.apply_async(
-            args=[str(record.id), str(user.id)],
-            task_id=f"ingest-{record.id}",
+        send_job(
+            DOCUMENT_INGEST_EVENT,
+            file_id=str(record.id),
+            user_id=str(user.id),
         )
     except Exception as exc:
         db.rollback()

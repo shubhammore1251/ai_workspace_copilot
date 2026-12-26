@@ -492,7 +492,8 @@ def generate_ai_insights(
             user_id=user_id,
         ),
         api_key=settings.openai_api_key,
-        temperature=0,
+        reasoning_effort="medium",
+        max_retries=2,
         timeout=settings.openai_model_timeout,
     ).with_structured_output(InsightsLLMResponse)
 

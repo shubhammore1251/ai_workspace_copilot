@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.inngest_client import TICKET_RESOLUTION_EVENT, send_job
 from app.models.support_ticket import SupportTicket
 from app.models.ticket_workflow_run import TicketWorkflowRun
 
@@ -114,11 +115,11 @@ def start_ticket_workflow(db: Session, ticket: SupportTicket) -> TicketWorkflowR
     db.refresh(run)
 
     try:
-        from app.workers.tasks import resolve_support_ticket
-
-        resolve_support_ticket.apply_async(
-            args=[str(ticket.id), str(ticket.user_id), None],
-            task_id=f"ticket-resolution-{run.id}",
+        send_job(
+            TICKET_RESOLUTION_EVENT,
+            ticket_id=str(ticket.id),
+            user_id=str(ticket.user_id),
+            workflow_run_id=str(run.id),
         )
     except Exception as exc:
         db.rollback()

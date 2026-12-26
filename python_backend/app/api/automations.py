@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
+from app.services.composio_client import get_tools
+from app.inngest_client import AUTOMATION_EVENT, send_job
 from app.api.dependencies import get_current_workspace_user, require_csrf
 from app.db.session import get_db
 from app.models.automation_rule import AutomationExecution, AutomationRule
@@ -334,7 +336,8 @@ def list_ticket_assistant_actions(
         return {"provider": connection.provider, "actions": cached}
 
     try:
-        discovered = get_composio_client().tools.get(
+        discovered = get_tools(
+            get_composio_client(),
             connection.composio_user_id, tools=sorted(eligible)
         )
         actions = []
@@ -467,7 +470,8 @@ def list_automation_actions(connection_id: uuid.UUID, db: DbSession, user: Curre
         # actions, so toolkit-wide discovery with a fixed 100-item limit can
         # silently omit ticket operations from the automation builder.
         discovered_tools = (
-            get_composio_client().tools.get(
+            get_tools(
+                get_composio_client(),
                 connection.composio_user_id,
                 tools=enabled_action_names,
             )
@@ -905,13 +909,7 @@ def approve_automation_execution(
     execution.detail = "Approved by workspace user; waiting for worker execution."
     db.commit()
     try:
-        from app.workers.tasks import execute_automation
-
-        task = execute_automation.apply_async(
-            args=[str(execution.id)], task_id=f"automation-{execution.id}"
-        )
-        execution.celery_task_id = task.id
-        db.commit()
+        send_job(AUTOMATION_EVENT, execution_id=str(execution.id))
     except Exception as exc:
         db.rollback()
         failed = db.get(AutomationExecution, execution_id)
@@ -1036,15 +1034,7 @@ def retry_automation_execution(
     execution.completed_at = None
     db.commit()
     try:
-        from app.workers.tasks import execute_automation
-
-        attempt = int(result.get("attempt_count") or 0) + 1
-        task = execute_automation.apply_async(
-            args=[str(execution.id)],
-            task_id=f"automation-{execution.id}-retry-{attempt}",
-        )
-        execution.celery_task_id = task.id
-        db.commit()
+        send_job(AUTOMATION_EVENT, execution_id=str(execution.id))
     except Exception as exc:
         db.rollback()
         current = db.get(AutomationExecution, execution_id)

@@ -19,7 +19,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
+from app.llm.pricing import calculate_cost_usd, get_pricing
 from app.models.llm_model_pricing import LLMModelPricing
+from app.models.llm_usage import LLMUsage
 
 OPENAI_PRICING_URL = "https://developers.openai.com/api/docs/pricing"
 
@@ -41,6 +43,12 @@ class PricingSeed:
 # Models referenced by app/core/config.py. gpt-5-nano is retained because it
 # is the configured default even though OpenAI has announced its deprecation.
 SEED_PRICING: tuple[PricingSeed, ...] = (
+    PricingSeed(
+        provider="openai", model="gpt-6-luna", modality="text",
+        input_price=Decimal("0.10"), output_price=Decimal("0.50"),
+        cached_input_price=Decimal("0.01"),
+        source_notes="GPT-6 Luna standard short-context text pricing; cache writes not tracked.",
+    ),
     PricingSeed(
         provider="openai", model="gpt-5-nano", modality="text",
         input_price=Decimal("0.05"), output_price=Decimal("0.40"),
@@ -145,13 +153,58 @@ def seed_llm_pricing(db: Session, *, dry_run: bool = False) -> dict[str, int]:
     return counts
 
 
+def backfill_costs(db: Session) -> int:
+    """Price earlier successful calls that were recorded without a matching rate.
+
+    Uses the currently active rate and never changes a call that has a cost.
+    """
+    rows = db.scalars(
+        select(LLMUsage).where(
+            LLMUsage.status == "succeeded",
+            LLMUsage.estimated_cost_usd.is_(None),
+            LLMUsage.input_tokens.is_not(None),
+        )
+    ).all()
+    updated = 0
+    for row in rows:
+        pricing = get_pricing(
+            db,
+            provider=row.provider,
+            model=row.model,
+            modality=row.modality,
+            processing_tier=row.processing_tier,
+            context_tier=row.context_tier,
+        )
+        if pricing is None:
+            continue
+        cost = calculate_cost_usd(
+            pricing=pricing,
+            input_tokens=row.input_tokens,
+            output_tokens=row.output_tokens,
+            cached_input_tokens=row.cached_input_tokens,
+        )
+        if cost is not None:
+            row.pricing_id = pricing.id
+            row.estimated_cost_usd = cost
+            updated += 1
+    db.commit()
+    return updated
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Seed OpenAI model pricing")
     parser.add_argument("--dry-run", action="store_true", help="Preview without writing")
+    parser.add_argument(
+        "--backfill",
+        action="store_true",
+        help="Also price past calls that have no cost",
+    )
     args = parser.parse_args()
 
     with SessionLocal() as db:
         counts = seed_llm_pricing(db, dry_run=args.dry_run)
+        if args.backfill and not args.dry_run:
+            print(f"Backfilled cost for {backfill_costs(db)} past calls.")
 
     mode = "Preview" if args.dry_run else "Applied"
     print(
