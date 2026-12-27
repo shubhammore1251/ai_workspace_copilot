@@ -457,6 +457,7 @@ def generate_ai_insights(
         .where(
             SupportTicket.user_id == user_id,
             SupportTicket.created_at >= start,
+            SupportTicket.status != "spam",
         )
         .order_by(
             SupportTicket.created_at.desc(),
@@ -638,6 +639,7 @@ def insights_data_fingerprint(db: Session, user_id: UUID, period_days: int = 30)
         .where(
             SupportTicket.user_id == user_id,
             SupportTicket.created_at >= start,
+            SupportTicket.status != "spam",
         )
         .order_by(SupportTicket.id)
     ).all()

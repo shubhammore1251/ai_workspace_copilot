@@ -11,6 +11,7 @@ export type TicketStatus =
   | "Rejected"
   | "Approved for manual send"
   | "Awaiting customer"
+  | "Spam"
   | "Possible duplicate";
 export type Priority = "Urgent" | "High" | "Medium" | "Low";
 export type Source =

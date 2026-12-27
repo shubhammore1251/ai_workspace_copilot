@@ -74,6 +74,9 @@ async function copyText(value: string, label: string) {
   }
 }
 
+const formSnippet = (clientId: string) =>
+  `<iframe src="${API_BASE}/public/forms/${clientId}" title="Contact support" style="width:100%;height:660px;border:0"></iframe>`;
+
 export default function ConnectionsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -547,6 +550,35 @@ export default function ConnectionsPage() {
                       rotation. If you did not save it, rotate to issue a new
                       one.
                     </p>
+                  </div>
+                  <div>
+                    <p className="mb-1 text-xs text-muted-foreground">
+                      Embeddable ticket form (paste into your website)
+                    </p>
+                    <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+                      <code className="min-w-0 flex-1 break-all text-xs">
+                        {formSnippet(activeCredential.client_id)}
+                      </code>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Copy form embed code"
+                        onClick={handleCopy(
+                          formSnippet(activeCredential.client_id),
+                          "Embed code",
+                        )}
+                      >
+                        <Copy className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <a
+                      href={`${API_BASE}/public/forms/${activeCredential.client_id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1 inline-block text-xs text-primary hover:underline"
+                    >
+                      Preview form
+                    </a>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Last used: {formatDate(activeCredential.last_used_at)}

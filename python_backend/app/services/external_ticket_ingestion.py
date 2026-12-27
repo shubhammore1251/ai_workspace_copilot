@@ -158,6 +158,7 @@ def persist_external_ticket(
     category: str | None = None,
     priority: str | None = None,
     callback_url: str | None = None,
+    hold_reason: str | None = None,
 ) -> tuple[str, SupportTicket | None, str | None]:
     """Idempotently persist an external event and its ticket in one DB transaction."""
     existing_event = db.scalar(
@@ -235,7 +236,8 @@ def persist_external_ticket(
     body = normalized["body"]
     triage = normalized["triage"]
     duplicate = detect_duplicate(db, user_id, customer_email, subject, body)
-    if duplicate is None:
+    # Held spam must not use up the quota meant for real customers.
+    if duplicate is None and not hold_reason:
         from app.services.usage_limits import enforce_limit
 
         enforce_limit(db, user_id, "tickets_per_day")
@@ -291,6 +293,9 @@ def persist_external_ticket(
     )
     if duplicate:
         ticket.duplicate_of = duplicate.id
+    if hold_reason:
+        ticket.status = "spam"
+        ticket.triage = {**ticket.triage, "spam_reason": hold_reason}
     db.add(ticket)
     db.flush()
     ticket.resolution = build_resolution_context(ticket, history, triage)
@@ -327,7 +332,9 @@ def persist_external_ticket(
         return "duplicate", ticket, "event_already_processed"
     # Dispatch resolution only after the ticket and its integration event commit.
     # The workflow service is idempotent and records enqueue failures for visibility.
-    from app.services.ticket_workflow_service import start_ticket_workflow
+    # A held ticket runs no AI until an operator clicks "Generate response".
+    if not hold_reason:
+        from app.services.ticket_workflow_service import start_ticket_workflow
 
-    start_ticket_workflow(db, ticket)
+        start_ticket_workflow(db, ticket)
     return "created", ticket, None

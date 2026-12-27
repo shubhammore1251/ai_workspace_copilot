@@ -118,12 +118,14 @@ async def log_http_request_timing(
             "/admin/bootstrap",
             "/integrations/webhooks/tickets",
         }
+        is_public_form = path.startswith("/public/forms/")
 
         csrf_error = None
         if (
             method not in {"GET", "HEAD", "OPTIONS"}
             and session_token
             and path not in csrf_exempt_paths
+            and not is_public_form
         ):
             origin = request.headers.get("origin", "").rstrip("/")
             allowed_origins = {
@@ -151,7 +153,9 @@ async def log_http_request_timing(
             f"app;dur={(time.perf_counter() - started) * 1000:.2f}"
         )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
+        # The public ticket form exists to be embedded on customers' sites.
+        if not is_public_form:
+            response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault(
             "Referrer-Policy", "strict-origin-when-cross-origin"
         )

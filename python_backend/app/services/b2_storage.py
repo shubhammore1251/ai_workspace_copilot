@@ -2,8 +2,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO
 
-import boto3
-from botocore.config import Config
 
 from app.core.config import settings
 
@@ -24,6 +22,9 @@ def _validate_configuration() -> None:
 
 @lru_cache(maxsize=1)
 def get_b2_client():
+    import boto3
+    from botocore.config import Config
+
     _validate_configuration()
 
     return boto3.client(

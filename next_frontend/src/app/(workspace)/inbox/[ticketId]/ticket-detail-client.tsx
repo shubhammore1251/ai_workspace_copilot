@@ -631,7 +631,9 @@ export default function TicketDetailClient() {
                               ? "Awaiting customer"
                               : ticket.status === "possible_duplicate"
                                 ? "Possible duplicate"
-                                : "Open") as TicketStatus
+                                : ticket.status === "spam"
+                                  ? "Spam"
+                                  : "Open") as TicketStatus
                 }
               />
               <PriorityBadge
@@ -642,6 +644,9 @@ export default function TicketDetailClient() {
                 }
               />
               <Pill>{label(ticket.category)}</Pill>
+              {ticket.status === "spam" && (
+                <Pill>Held from AI: generate a response if it is genuine</Pill>
+              )}
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">

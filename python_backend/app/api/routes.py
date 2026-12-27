@@ -10,6 +10,7 @@ from app.api.insights import router as insights_router
 from app.api.dashboard import router as dashboard_router
 from app.api.security_admin import router as security_admin_router
 from app.api.onboarding import router as onboarding_router
+from app.api.public_forms import router as public_forms_router
 
 router = APIRouter()
 
@@ -24,6 +25,7 @@ router.include_router(automations_router)
 router.include_router(insights_router)
 router.include_router(dashboard_router)
 router.include_router(security_admin_router)
+router.include_router(public_forms_router)
 
 @router.get("/health", tags=["Health"])
 def health():

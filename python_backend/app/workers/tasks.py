@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select, update
 
 from app.db.session import SessionLocal
+from app.services import answer_cache
+from app.tools.registry import resolve_provider_mentions
 from app.inngest_client import INSIGHTS_REFRESH_EVENT, send_job
 from app.models import (
     Message,
@@ -737,10 +739,63 @@ def _process_ticket_chat_execution(
 
                 from app.services.untrusted_evidence import untrusted_evidence_envelope
 
+                history = customer_ticket_history(db, execution.user_id, ticket)
+
+                cache_key = cache_vector = None
+                if (
+                    settings.answer_cache_enabled
+                    and draft_request is None
+                    and user_message is not None
+                    and not execution.attachment_file_ids
+                    and not execution.selected_action_name
+                    and execution.revision_pending_action_id is None
+                    and answer_cache.is_cacheable(question)
+                    and not resolve_provider_mentions(question)
+                    # First turn only: follow-ups depend on the conversation.
+                    and db.scalar(
+                        select(func.count())
+                        .select_from(TicketConversationMessage)
+                        .where(
+                            TicketConversationMessage.conversation_id == conversation.id
+                        )
+                    )
+                    == 1
+                ):
+                    cache_key = answer_cache.bucket_key(
+                        db, execution.user_id, ticket, history
+                    )
+                    cached_answer, cache_vector = answer_cache.lookup(
+                        cache_key,
+                        question,
+                        UsageContext(
+                            workflow="ticket_chat",
+                            agent_name="answer_cache",
+                            operation="cache_lookup",
+                            user_id=execution.user_id,
+                            ticket_id=execution.ticket_id,
+                            conversation_id=execution.conversation_id,
+                            execution_id=execution.id,
+                        ),
+                    )
+                    if cached_answer:
+                        db.add(
+                            TicketConversationMessage(
+                                conversation_id=conversation.id,
+                                role="assistant",
+                                content=cached_answer,
+                                citations=[],
+                            )
+                        )
+                        conversation.updated_at = datetime.now(timezone.utc)
+                        execution.status = "completed"
+                        execution.error_message = None
+                        execution.completed_at = datetime.now(timezone.utc)
+                        db.commit()
+                        return {"status": "completed", "execution_id": execution_id}
+
                 context = retrieve_ticket_context(
                     db, execution.user_id, ticket, question
                 )
-                history = customer_ticket_history(db, execution.user_id, ticket)
 
                 policy_context = ""
                 policy_sources = []
@@ -994,8 +1049,6 @@ def _process_ticket_chat_execution(
                     prior = []
 
                 tool_result = None
-                from app.tools.registry import resolve_provider_mentions
-
                 mentioned_providers = resolve_provider_mentions(question)
                 explicit_tool_selection = bool(
                     execution.selected_connection_id and execution.selected_action_name
@@ -1542,6 +1595,9 @@ def _process_ticket_chat_execution(
                 execution.error_message = None
                 execution.completed_at = datetime.now(timezone.utc)
                 db.commit()
+                # Answers with web citations are time-sensitive and not reused.
+                if cache_key and not citations:
+                    answer_cache.store(cache_key, question, answer, cache_vector)
                 logger.info("Ticket assistant background generation completed")
                 return {"status": "completed", "execution_id": execution_id}
             except Exception as exc:

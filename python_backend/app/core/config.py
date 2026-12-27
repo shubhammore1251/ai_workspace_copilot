@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     huggingface_api_token: str = ""
     huggingface_vision_model: str = "Salesforce/blip-image-captioning-large"
 
+    nemo_guardrails_enabled: bool = True
+    answer_cache_enabled: bool = True
+    answer_cache_ttl_seconds: int = 900
+    answer_cache_similarity: float = 0.96
     session_cookie_name: str = "awc_session"
     session_idle_minutes: int = 30
     session_absolute_hours: int = 168
@@ -88,4 +92,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

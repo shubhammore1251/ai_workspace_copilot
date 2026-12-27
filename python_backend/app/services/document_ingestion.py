@@ -5,7 +5,6 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 
-import pandas as pd
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -79,6 +78,8 @@ def get_vector_store(
 
 def extract_sections(path: Path, extension: str) -> list[dict]:
     """Extract text while retaining useful source-location metadata."""
+    import pandas as pd
+
     sections = []
 
     if extension == ".pdf":

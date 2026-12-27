@@ -7,6 +7,7 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 
+from app.core.config import settings
 from app.services.support_scope_policy import (
     ScopeDecision,
     classify_support_request,
@@ -79,11 +80,18 @@ def check_ticket_chat_input(
     the standalone NeMo check.
     """
     try:
-        status, rail_status = _evaluate_nemo_input(message)
-        if status == rail_status.BLOCKED:
+        # Small instances can skip NeMo; the same scope policy still runs below.
+        if not settings.nemo_guardrails_enabled:
+            status = rail_status = None
+        else:
+            status, rail_status = _evaluate_nemo_input(message)
+        if status is not None and status == rail_status.BLOCKED:
             logger.info("NeMo blocked ticket-chat input.")
             return False, _rejection_message()
-        if status not in (rail_status.PASSED, rail_status.MODIFIED):
+        if status is not None and status not in (
+            rail_status.PASSED,
+            rail_status.MODIFIED,
+        ):
             logger.error("NeMo returned an unexpected input-rail status: %s", status)
             return False, _evaluation_failure_message()
     except Exception:

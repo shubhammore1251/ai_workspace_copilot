@@ -100,6 +100,7 @@ function toTicket(item: BackendTicket): Ticket {
     approved_for_manual_send: "Awaiting review",
     awaiting_customer: "Awaiting customer",
     possible_duplicate: "Open",
+    spam: "Spam",
   };
   const categoryMap: Record<string, Ticket["category"]> = {
     reporting: "Reporting",

@@ -50,6 +50,7 @@ export const statusTone: Record<TicketStatus, Tone> = {
   Rejected: "danger",
   "Approved for manual send": "success",
   "Awaiting customer": "info",
+  Spam: "neutral",
   "Possible duplicate": "warning",
 };
 
