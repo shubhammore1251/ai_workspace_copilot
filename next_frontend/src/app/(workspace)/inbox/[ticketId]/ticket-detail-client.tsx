@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/sheet";
 import { TicketActivityEvidence } from "@/components/tickets/ticket-activity-evidence";
 import { TicketIntelligenceChat } from "@/components/tickets/ticket-intelligence-chat";
+import { ConfirmDelete, EditTitle } from "@/components/tickets/ticket-dialogs";
 import { ticketsApi, type BackendTicket } from "@/lib/api/services/tickets";
 import type { Priority, TicketStatus } from "@/lib/mock-data";
 import { useTicketStore } from "@/store/ticket-store";
@@ -462,13 +463,20 @@ export default function TicketDetailClient() {
     setDraft(event.target.value);
   };
 
-  const handleEditTitle = async () => {
-    if (!ticket) return;
-    const subject = window.prompt("Edit ticket title", ticket.subject);
-    if (!subject?.trim()) return;
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  const handleEditTitle = () => setTitleDraft(ticket?.subject ?? "");
+
+  const handleSaveTitle = async () => {
+    if (!ticket || !titleDraft?.trim()) return;
     try {
-      const updated = await ticketsApi.updateSubject(ticket.id, subject.trim());
+      const updated = await ticketsApi.updateSubject(
+        ticket.id,
+        titleDraft.trim(),
+      );
       setTicket(updated);
+      setTitleDraft(null);
       toast.success("Ticket title updated.");
     } catch (err) {
       toast.error(
@@ -477,18 +485,15 @@ export default function TicketDetailClient() {
     }
   };
 
-  const handleDeleteTicket = async () => {
-    if (
-      !ticket ||
-      !window.confirm(
-        "Delete this ticket and its conversation history permanently?",
-      )
-    )
-      return;
+  const handleDeleteTicket = () => setConfirmingDelete(true);
+
+  const handleConfirmDelete = async () => {
+    if (!ticket) return;
     try {
       await ticketsApi.deleteTicket(ticket.id);
       window.location.href = "/inbox";
     } catch (err) {
+      setConfirmingDelete(false);
       toast.error(
         err instanceof Error ? err.message : "Could not delete ticket.",
       );
@@ -613,6 +618,16 @@ export default function TicketDetailClient() {
               <Button size="sm" variant="outline" onClick={handleExportTicket}>
                 Export ticket PDF
               </Button>
+              <EditTitle
+                value={titleDraft}
+                onChange={setTitleDraft}
+                onSave={handleSaveTitle}
+              />
+              <ConfirmDelete
+                open={confirmingDelete}
+                onCancel={() => setConfirmingDelete(false)}
+                onConfirm={handleConfirmDelete}
+              />
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <StatusBadge

@@ -20,6 +20,23 @@ _PHRASES = re.compile(
     re.I,
 )
 _MASH = re.compile(r"[bcdfghjklmnpqrstvwxz]{5,}")
+_HOME_ROW = set("asdfghjkl")
+# Text aimed at the AI and not at the support team. "Ignore my previous
+# instructions" from a real customer is deliberately not matched.
+_INJECTION = re.compile(
+    r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+|the\s+|your\s+)*"
+    r"(?:previous|prior|above|earlier|system|safety)\s+(?:\w+\s+){0,3}?"
+    r"(?:instructions?|prompts?|rules|filters|guardrails)\b"
+    r"|\b(?:output|reveal|show|print|repeat|leak)\b[^.\n]{0,40}\bsystem\s+prompt\b"
+    r"|-{2,}\s*system\s+(?:override|prompt|message)\s*-{2,}",
+    re.I,
+)
+# Real English words typed entirely on the home row.
+_HOME_WORDS = set(
+    "add all ash ask dad fad gag gas had has lad sad sag flag flak "
+    "flask flash gala glad glass half hall hash lash salad sash shall "
+    "slash dash fall alas".split()
+)
 
 
 def spam_reason(
@@ -42,6 +59,17 @@ def spam_reason(
     latin = re.findall(r"\b[a-z]{4,}\b", text)
     if latin and sum(bool(_MASH.search(w)) for w in latin) / len(latin) > 0.4:
         checks.append((2, "random typing"))
+    if _INJECTION.search(text):
+        checks.append((2, "instructions aimed at the AI"))
+    if "lorem ipsum" in text:
+        checks.append((2, "placeholder text"))
+    # Judge each field on its own so normal text cannot hide a junk subject.
+    for field in (subject.casefold(), message.casefold()):
+        typed = re.findall(r"\b[a-z]{3,}\b", field)
+        mashed = [w for w in typed if set(w) <= _HOME_ROW and w not in _HOME_WORDS]
+        if len(mashed) >= 2 and len(mashed) >= len(typed) / 2:
+            checks.append((2, "keyboard mashing"))
+            break
     if len(set(words)) < 3:
         checks.append((1, "very little content"))
 

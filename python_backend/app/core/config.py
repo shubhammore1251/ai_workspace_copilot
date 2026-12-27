@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     answer_cache_enabled: bool = True
     answer_cache_ttl_seconds: int = 900
     answer_cache_similarity: float = 0.96
+    spam_model_enabled: bool = True
     session_cookie_name: str = "awc_session"
     session_idle_minutes: int = 30
     session_absolute_hours: int = 168

@@ -589,6 +589,9 @@ def generate_ticket_resolution(
         }
     )
     ticket.resolution = current_resolution
+    # An operator asking for a response means this is not spam.
+    if ticket.status == "spam":
+        ticket.status = "triaged"
 
     from app.services.ticket_workflow_service import initial_stages
 
@@ -2333,3 +2336,55 @@ def get_ticket_conversation(
             for item in messages
         ],
     }
+
+
+class TicketSubjectUpdate(BaseModel):
+    subject: str = Field(min_length=1, max_length=300)
+
+
+def _owned_ticket(db: Session, ticket_id: uuid.UUID, user_id) -> SupportTicket:
+    ticket = db.scalar(
+        select(SupportTicket).where(
+            SupportTicket.id == ticket_id, SupportTicket.user_id == user_id
+        )
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket not found.")
+    return ticket
+
+
+@router.patch(
+    "/{ticket_id}",
+    response_model=TicketResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def rename_ticket(
+    ticket_id: uuid.UUID,
+    payload: TicketSubjectUpdate,
+    db: DbSession,
+    user: CurrentUser,
+):
+    subject = payload.subject.strip()
+    if not subject:
+        raise HTTPException(status_code=422, detail="Title is required.")
+    ticket = _owned_ticket(db, ticket_id, user.id)
+    ticket.subject = subject
+    db.commit()
+    db.refresh(ticket)
+    return ticket
+
+
+@router.delete("/{ticket_id}", dependencies=[Depends(require_csrf)])
+def delete_support_ticket(ticket_id: uuid.UUID, db: DbSession, user: CurrentUser):
+    from app.services.ticket_deletion_service import delete_ticket
+
+    ticket = _owned_ticket(db, ticket_id, user.id)
+    try:
+        delete_ticket(db, ticket)
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Could not delete ticket %s", ticket_id)
+        raise HTTPException(
+            status_code=502, detail="The ticket could not be deleted. Please retry."
+        ) from exc
+    return {"success": True}

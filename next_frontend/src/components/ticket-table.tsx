@@ -1,5 +1,7 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
 import type { KeyboardEvent } from "react";
 import type { Ticket } from "@/lib/mock-data";
@@ -8,9 +10,16 @@ import { PriorityBadge, StatusBadge } from "./primitives";
 interface TicketTableProps {
   tickets: Ticket[];
   compact?: boolean;
+  onDelete?: (ticketId: string) => void;
+  onRunAI?: (ticketId: string) => void;
 }
 
-export function TicketTable({ tickets, compact = false }: TicketTableProps) {
+export function TicketTable({
+  tickets,
+  compact = false,
+  onDelete,
+  onRunAI,
+}: TicketTableProps) {
   const router = useRouter();
 
   const navigateToTicket = (ticketId: string) => {
@@ -39,6 +48,7 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
             <th className="px-3 py-2.5 font-medium">Status</th>
             <th className="px-3 py-2.5 font-medium">Source</th>
             <th className="rounded-r-lg px-3 py-2.5 font-medium">Received</th>
+            {onDelete && <th className="px-3 py-2.5 font-medium">Actions</th>}
           </tr>
         </thead>
 
@@ -99,6 +109,34 @@ export function TicketTable({ tickets, compact = false }: TicketTableProps) {
                 <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">
                   {ticket.received}
                 </td>
+                {onDelete && (
+                  // Keep button clicks from also opening the ticket.
+                  <td
+                    className="whitespace-nowrap px-3 py-3"
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    {ticket.status === "Spam" && onRunAI && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="mr-1"
+                        onClick={() => onRunAI(ticket.id)}
+                      >
+                        Not spam
+                      </Button>
+                    )}
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="text-destructive"
+                      aria-label={`Delete ticket ${ticket.subject}`}
+                      onClick={() => onDelete(ticket.id)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </td>
+                )}
               </tr>
             );
           })}

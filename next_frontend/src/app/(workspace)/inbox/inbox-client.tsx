@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -26,6 +27,7 @@ import {
   PageHeader,
   Panel,
 } from "@/components/primitives";
+import { ConfirmDelete } from "@/components/tickets/ticket-dialogs";
 import { TicketTable } from "@/components/ticket-table";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +48,7 @@ const filterOptions = {
     ["awaiting_review", "Awaiting review"],
     ["escalated", "Escalated"],
     ["resolved", "Resolved"],
+    ["spam", "Spam"],
     ["rejected", "Rejected"],
     ["approved_for_manual_send", "Approved for manual send"],
     ["awaiting_customer", "Awaiting customer"],
@@ -74,6 +77,7 @@ const filterOptions = {
     ["teams", "Teams"],
     ["api", "API"],
     ["webhook", "Webhook"],
+    ["web_form", "Web form"],
     ["hubspot", "HubSpot"],
   ],
 } as const;
@@ -158,6 +162,10 @@ export default function InboxPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  // The search runs on the database, so wait until typing pauses.
+  const [search, setSearch] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const latestRequest = useRef(0);
   const [filter, setFilter] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
@@ -181,14 +189,17 @@ export default function InboxPage() {
       const params = {
         limit: pageSize,
         offset: page * pageSize,
-        ...(query.trim() ? { search: query.trim() } : {}),
+        ...(search ? { search } : {}),
         ...(filter.status !== "all" ? { status: filter.status } : {}),
         ...(filter.priority !== "all" ? { priority: filter.priority } : {}),
         ...(filter.category !== "all" ? { category: filter.category } : {}),
         ...(filter.source !== "all" ? { source: filter.source } : {}),
       };
 
+      const request = ++latestRequest.current;
       const result = await ticketsApi.list(params);
+      // A slower, older response must not replace newer results.
+      if (request !== latestRequest.current) return;
       const totalTickets = result.pagination?.total;
 
       if (totalTickets == null) {
@@ -203,7 +214,40 @@ export default function InboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, query, filter, refreshTicketCounts]);
+  }, [page, pageSize, search, filter, refreshTicketCounts]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(query.trim());
+      setPage(0);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const handleRunAI = async (ticketId: string) => {
+    try {
+      await ticketsApi.resolve(ticketId);
+      toast.success("Marked as not spam. Generating a response.");
+      await loadTickets();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not start AI.");
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    try {
+      await ticketsApi.deleteTicket(pendingDelete);
+      toast.success("Ticket deleted.");
+      await loadTickets();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not delete ticket.",
+      );
+    } finally {
+      setPendingDelete(null);
+    }
+  };
 
   useEffect(() => {
     void loadTickets();
@@ -279,7 +323,6 @@ export default function InboxPage() {
   };
   const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
     setQuery(event.target.value);
-    setPage(0);
   };
   const handleFilterChange = (key: FilterKey) => (value: string) => {
     setFilter((current) => ({ ...current, [key]: value }));
@@ -458,7 +501,11 @@ export default function InboxPage() {
               />
             </div>
           ) : (
-            <TicketTable tickets={tickets.map(toTicket)} />
+            <TicketTable
+              tickets={tickets.map(toTicket)}
+              onDelete={setPendingDelete}
+              onRunAI={handleRunAI}
+            />
           )}
         </div>
         {!loading && !error && total > 0 && (
@@ -522,6 +569,11 @@ export default function InboxPage() {
           </div>
         )}
       </Panel>
+      <ConfirmDelete
+        open={pendingDelete !== null}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }

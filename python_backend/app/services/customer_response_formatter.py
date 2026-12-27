@@ -20,6 +20,12 @@ _INTERNAL_PATTERNS = (
 
 _MAX_RESPONSE_LENGTH = 3000
 
+# "Hi,", "Hello there!" or "Dear Priya Sharma," at the start of a draft.
+_GREETING = re.compile(
+    r"^(?i:hi|hello|hey|dear)\b((?:[ \t]+(?:there|customer|[A-Z][\w'’.-]*)){0,3})"
+    r"[ \t]*[,!:]\s*"
+)
+
 
 def format_customer_response(
     response: str,
@@ -34,9 +40,13 @@ def format_customer_response(
     # Some model/provider paths serialize line breaks as the two literal characters\n    # \\n. Normalize those before persistence so the UI receives real paragraphs.
     text = response.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    text = re.sub(r"^```(?:text|markdown)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+    text = re.sub(
+        r"^```(?:text|markdown)?\s*|\s*```$", "", text, flags=re.IGNORECASE
+    ).strip()
     text = re.sub(r"^subject\s*:\s*[^\n]*(?:\n+|$)", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"^(?:response|suggested response)\s*:\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"^(?:response|suggested response)\s*:\s*", "", text, flags=re.IGNORECASE
+    )
 
     if len(text) > max_length:
         raise CustomerResponseValidationError(
@@ -58,10 +68,16 @@ def format_customer_response(
     if company_name == "Support" and signoff_match:
         existing_team = signoff_match.group(1).strip()
         if existing_team.lower().endswith(" support team"):
-            company_name = existing_team[:-len(" Support Team")].strip() or "Support"
+            company_name = existing_team[: -len(" Support Team")].strip() or "Support"
 
-    # Remove one existing greeting/sign-off so normalization is idempotent.
-    text = re.sub(r"^(?:hi(?: there)?|hello(?: there)?|dear customer)[,!]?\s*\n+", "", text, flags=re.IGNORECASE)
+    # Remove every existing greeting, keeping the customer's name if there is one.
+    name = ""
+    while match := _GREETING.match(text):
+        found = match.group(1).strip()
+        if found.lower() not in {"", "there", "customer"}:
+            name = found
+        text = text[match.end() :]
+    # Remove one existing sign-off so normalization is idempotent.
     text = re.sub(
         r"\n+(?:best regards|kind regards|regards|thank you|thanks)[,!]?\s*(?:\n+.*)?$",
         "",
@@ -70,9 +86,16 @@ def format_customer_response(
     ).strip()
 
     if not text:
-        raise CustomerResponseValidationError("The customer response has no message body.")
+        raise CustomerResponseValidationError(
+            "The customer response has no message body."
+        )
 
     safe_company = re.sub(r"[\r\n]+", " ", str(company_name or "Support")).strip()[:120]
     safe_company = safe_company or "Support"
-    signature = "Support Team" if safe_company.lower() == "support" else f"{safe_company} Support Team"
-    return f"Hi,\n\n{text}\n\nRegards,\n{signature}"
+    signature = (
+        "Support Team"
+        if safe_company.lower() == "support"
+        else f"{safe_company} Support Team"
+    )
+    greeting = f"Hi {name}," if name else "Hi,"
+    return f"{greeting}\n\n{text}\n\nRegards,\n{signature}"

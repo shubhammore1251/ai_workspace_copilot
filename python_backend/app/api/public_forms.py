@@ -21,6 +21,7 @@ from app.models.integration_credential import IntegrationCredential
 from app.models.workspace import Workspace
 from app.services.external_ticket_ingestion import persist_external_ticket
 from app.services.spam_filter import spam_reason
+from app.services.spam_model import looks_like_junk
 
 router = APIRouter(prefix="/public/forms", tags=["Public ticket form"])
 
@@ -148,6 +149,10 @@ def submit_form(
     user_id = _owner(db, client_id)
     if not payload.website:
         external_id = f"form-{uuid.uuid4()}"
+        # Free rules first; only what passes them reaches the model.
+        reason = spam_reason(db, user_id, payload.subject, payload.message)
+        if not reason and looks_like_junk(user_id, payload.subject, payload.message):
+            reason = "flagged by the spam model"
         persist_external_ticket(
             db,
             user_id=user_id,
@@ -158,7 +163,7 @@ def submit_form(
             customer_email=payload.email,
             subject=payload.subject,
             body=payload.message,
-            hold_reason=spam_reason(db, user_id, payload.subject, payload.message),
+            hold_reason=reason,
         )
     # Never reveal ticket IDs to anonymous visitors.
     return {"received": True}
