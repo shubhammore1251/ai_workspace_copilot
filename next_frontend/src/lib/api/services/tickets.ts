@@ -60,6 +60,7 @@ export interface BackendTicket {
   resolution: Record<string, unknown> | null;
   resolution_insights: ResolutionInsights | null;
   delivery: TicketDeliveryInfo;
+  messages?: { from: "customer" | "agent"; text: string; at: string }[];
   duplicate_of: string | null;
   created_at: string;
   updated_at: string;

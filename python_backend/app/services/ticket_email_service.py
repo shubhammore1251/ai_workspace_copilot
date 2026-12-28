@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.services.ticket_thread_service import add_message
 from app.services.composio_client import get_tools
 from app.services.safe_http import resolve_public_addresses, safe_json_post
 
@@ -133,6 +134,65 @@ def _send_gmail_thread_reply(
     return normalized
 
 
+def _find_thread_id(value: Any) -> str | None:
+    if isinstance(value, dict):
+        for key in ("threadId", "thread_id"):
+            if value.get(key):
+                return str(value[key])
+        for nested in value.values():
+            if found := _find_thread_id(nested):
+                return found
+    return None
+
+
+def _support_inbox(db: Session, user_id: uuid.UUID):
+    """The connected support inbox replies are sent from, with its settings."""
+    connections = db.scalars(
+        select(ConnectorConnection).where(
+            ConnectorConnection.user_id == user_id,
+            ConnectorConnection.provider == "gmail",
+            ConnectorConnection.purpose == "support_inbound",
+            ConnectorConnection.status == "connected",
+            ConnectorConnection.connected_account_id.is_not(None),
+        )
+    ).all()
+    for connection in connections:
+        mailbox = (
+            db.get(SupportMailbox, connection.support_mailbox_id)
+            if connection.support_mailbox_id
+            else None
+        )
+        if mailbox is not None and mailbox.is_enabled:
+            return connection, mailbox
+    raise ValueError("Connect a support inbox in Connections to reply to form tickets.")
+
+
+def _send_new_gmail(
+    connection: ConnectorConnection, *, recipient: str, subject: str, body: str
+) -> dict[str, Any]:
+    client = get_composio_client()
+    result = _result_mapping(
+        client.tools.execute(
+            "GMAIL_SEND_EMAIL",
+            user_id=connection.composio_user_id,
+            connected_account_id=connection.connected_account_id,
+            arguments={
+                "recipient_email": recipient,
+                "subject": subject,
+                "body": body,
+            },
+            dangerously_skip_version_check=True,
+        )
+    )
+    if result is None or result.get("successful") is None:
+        raise TicketEmailSendError(
+            "Gmail did not confirm whether the message was sent."
+        )
+    if result["successful"] is False:
+        raise ValueError(str(result.get("error") or "Gmail rejected the message."))
+    return result
+
+
 def _validate_callback_target(callback_url: str) -> None:
     """Reject callback URLs that do not resolve exclusively to public IPs."""
     from urllib.parse import urlsplit
@@ -242,12 +302,14 @@ def send_ticket_reply(
     if draft:
         # Normalize at the final delivery boundary as well as during generation.
         # This preserves the greeting/signature for legacy drafts and edited replies.
-        draft = format_customer_response(draft, max_length=600)
+        draft = format_customer_response(draft)
     callback_url = str(delivery.get("callback_url") or "").strip()
     ticket_source = str(getattr(ticket, "source", "email") or "").lower()
     is_api_ticket = ticket_source in {"webhook", "api"}
 
-    if not is_api_ticket and ticket_source != "email":
+    # A form ticket's first reply starts the thread; later ones continue it.
+    starts_thread = ticket_source == "web_form" and not delivery.get("thread_id")
+    if not is_api_ticket and ticket_source not in {"email", "web_form"}:
         raise ValueError(
             f"No supported reply delivery route is configured for ticket source '{ticket_source or 'unknown'}'."
         )
@@ -262,6 +324,11 @@ def send_ticket_reply(
         _validate_callback_target(callback_url)
         connection = None
         mailbox = None
+        thread_id = None
+    elif starts_thread:
+        if not recipient:
+            raise ValueError("The customer email is required.")
+        connection, mailbox = _support_inbox(db, user_id)
         thread_id = None
     else:
         thread_id = str(delivery.get("thread_id") or "").strip()
@@ -335,6 +402,13 @@ def send_ticket_reply(
                 },
                 ticket.id,
             )
+        elif starts_thread:
+            result = _send_new_gmail(
+                connection,
+                recipient=recipient,
+                subject=ticket.subject,
+                body=draft,
+            )
         else:
             result = _send_gmail_thread_reply(
                 connection,
@@ -382,10 +456,23 @@ def send_ticket_reply(
             else None
         ),
     }
-    if automatic:
-        ticket.status = "awaiting_customer"
-    else:
-        ticket.status = "awaiting_customer"
+    ticket.status = "awaiting_customer"
+    if starts_thread:
+        if new_thread := _find_thread_id(result):
+            ticket.source_metadata = {
+                **(ticket.source_metadata or {}),
+                "provider": "gmail",
+                "thread_id": new_thread,
+                "connector_connection_id": str(connection.id),
+                "connected_account_id": str(connection.connected_account_id),
+                "support_mailbox_id": str(mailbox.id),
+                "support_email": mailbox.support_email,
+            }
+        else:
+            logger.warning(
+                "No thread ID returned; replies will open new tickets: %s", ticket.id
+            )
+    add_message(ticket, "agent", draft)
     db.commit()
     db.refresh(ticket)
     return ticket

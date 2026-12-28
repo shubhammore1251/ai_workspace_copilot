@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.ticket_thread_service import append_customer_reply
 from app.services.composio_client import get_tools
 from app.models.connector_connection import ConnectorConnection
 from app.models.support_mailbox import SupportMailbox
@@ -454,50 +455,66 @@ def poll_support_mailboxes(
                         continue
 
                     try:
-                        outcome, ticket, reason = persist_external_ticket(
+                        replied = append_customer_reply(
                             db,
-                            user_id=connection.user_id,
-                            source="email",
-                            external_id=(
-                                f"{connection.connected_account_id}:{message_id}"
+                            connection.user_id,
+                            thread_id=str(
+                                _first(message, "threadId", "thread_id") or ""
                             ),
-                            customer_email=sender or None,
-                            subject=subject,
+                            message_id=message_id,
+                            sender=sender,
                             body=body,
-                            event_source="composio_gmail",
-                            subject_keywords=list(
-                                getattr(
-                                    connection.support_mailbox,
-                                    "subject_keywords",
-                                    None,
-                                )
-                                or []
-                            ),
-                            email_labels=list(
-                                message.get("labelIds")
-                                or message.get("label_ids")
-                                or []
-                            ),
-                            email_delivery_metadata={
-                                "provider": "gmail",
-                                "connector_connection_id": str(connection.id),
-                                "connected_account_id": str(
-                                    connection.connected_account_id
+                        )
+                        outcome, ticket, reason = (
+                            ("duplicate", replied, "thread_reply")
+                            if replied
+                            else persist_external_ticket(
+                                db,
+                                user_id=connection.user_id,
+                                source="email",
+                                external_id=(
+                                    f"{connection.connected_account_id}:{message_id}"
                                 ),
-                                "support_mailbox_id": (
-                                    str(connection.support_mailbox_id)
-                                    if connection.support_mailbox_id
-                                    else None
+                                customer_email=sender or None,
+                                subject=subject,
+                                body=body,
+                                event_source="composio_gmail",
+                                subject_keywords=list(
+                                    getattr(
+                                        connection.support_mailbox,
+                                        "subject_keywords",
+                                        None,
+                                    )
+                                    or []
                                 ),
-                                "original_message_id": message_id,
-                                "thread_id": _first(message, "threadId", "thread_id")
-                                or None,
-                                "support_email": (
-                                    connection.support_mailbox.support_email
-                                    if connection.support_mailbox
-                                    else None
+                                email_labels=list(
+                                    message.get("labelIds")
+                                    or message.get("label_ids")
+                                    or []
                                 ),
-                            },
+                                email_delivery_metadata={
+                                    "provider": "gmail",
+                                    "connector_connection_id": str(connection.id),
+                                    "connected_account_id": str(
+                                        connection.connected_account_id
+                                    ),
+                                    "support_mailbox_id": (
+                                        str(connection.support_mailbox_id)
+                                        if connection.support_mailbox_id
+                                        else None
+                                    ),
+                                    "original_message_id": message_id,
+                                    "thread_id": _first(
+                                        message, "threadId", "thread_id"
+                                    )
+                                    or None,
+                                    "support_email": (
+                                        connection.support_mailbox.support_email
+                                        if connection.support_mailbox
+                                        else None
+                                    ),
+                                },
+                            )
                         )
                     except Exception:
                         db.rollback()

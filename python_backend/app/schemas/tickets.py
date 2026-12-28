@@ -67,6 +67,14 @@ class TicketResponse(BaseModel):
 
     @computed_field
     @property
+    def messages(self) -> list[dict[str, str]]:
+        return [
+            {"from": m["from"], "text": m["text"], "at": m["at"]}
+            for m in (self.source_metadata or {}).get("messages") or []
+        ]
+
+    @computed_field
+    @property
     def delivery(self) -> TicketDeliveryInfo:
         metadata = self.source_metadata or {}
         resolution = self.resolution or {}
@@ -79,7 +87,12 @@ class TicketResponse(BaseModel):
             available = True
             label = "Webhook callback"
             description = "Approving sends the reviewed response to the configured webhook callback."
-        elif source == "email" and all(
+        elif source == "web_form" and not metadata.get("thread_id"):
+            channel = "gmail_thread"
+            available = bool(self.customer_email)
+            label = "Email from your support inbox"
+            description = "Approving emails the reviewed response from your connected support inbox."
+        elif source in {"email", "web_form"} and all(
             str(metadata.get(key) or "").strip()
             for key in (
                 "thread_id",

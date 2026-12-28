@@ -445,6 +445,12 @@ export default function TicketDetailClient() {
     void perform("resolve", "Ticket marked as resolved");
 
   const handleGenerateDraft = () => void generateDraft();
+  // A reply typed by the operator uses no AI.
+  const [writing, setWriting] = useState(false);
+  const handleSaveReply = async () => {
+    await perform("edit", "Reply saved. Approve it to send.");
+    setWriting(false);
+  };
   const handleRegenerateDraft = () => void generateDraft(draftInstructions);
 
   const handleRetrySend = () => void retrySend();
@@ -728,8 +734,8 @@ export default function TicketDetailClient() {
                 </Panel>
               )}
               <Panel
-                title="Customer message"
-                description="Original message received from the customer."
+                title="Conversation"
+                description="The customer's message and the replies that followed."
               >
                 <div className="flex gap-3">
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full border bg-muted/40 text-sm font-semibold">
@@ -744,6 +750,20 @@ export default function TicketDetailClient() {
                     </div>
                   </div>
                 </div>
+                {ticket.messages?.map((message) => (
+                  <div
+                    key={`${message.at}-${message.from}`}
+                    className={`mt-4 rounded-xl border p-4 ${message.from === "agent" ? "ml-8 bg-primary/5" : "mr-8 bg-muted/40"}`}
+                  >
+                    <p className="text-xs font-semibold text-muted-foreground">
+                      {message.from === "agent" ? "You" : "Customer"} ·{" "}
+                      {new Date(message.at).toLocaleString()}
+                    </p>
+                    <p className="mt-2 whitespace-pre-line break-words text-sm leading-6">
+                      {message.text}
+                    </p>
+                  </div>
+                ))}
               </Panel>
 
               <Panel
@@ -784,7 +804,34 @@ export default function TicketDetailClient() {
                   </div>
                 }
               >
-                {draftAvailable ? (
+                {!draftAvailable && writing ? (
+                  <div className="space-y-3">
+                    <Textarea
+                      autoFocus
+                      aria-label="Your reply"
+                      value={draft}
+                      maxLength={2900}
+                      onChange={handleDraftChange}
+                      className="min-h-48 resize-y text-sm leading-7"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setWriting(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={saving || !draft.trim()}
+                        onClick={handleSaveReply}
+                      >
+                        Save reply
+                      </Button>
+                    </div>
+                  </div>
+                ) : draftAvailable ? (
                   <Textarea
                     aria-label="Suggested reply"
                     value={draft}
@@ -823,6 +870,15 @@ export default function TicketDetailClient() {
                       {saving || isGenerating
                         ? "Generating…"
                         : "Generate response"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="ml-2 mt-4"
+                      disabled={saving || isGenerating}
+                      onClick={() => setWriting(true)}
+                    >
+                      Write reply
                     </Button>
                   </div>
                 )}

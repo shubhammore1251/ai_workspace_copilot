@@ -6,6 +6,7 @@ from time import perf_counter
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
 
+from app.services.ticket_thread_service import conversation_text
 from app.core.config import settings  # Backward-compatible test/config access.
 from app.agents.triage.nodes import run_triage_node
 from app.agents.graphs.support_resolution.state import ResolutionState
@@ -205,7 +206,7 @@ def run_support_resolution(
     ticket_data = {
         "id": str(ticket.id),
         "subject": ticket.subject,
-        "body": ticket.body,
+        "body": conversation_text(ticket),
         "customer_email": ticket.customer_email,
         "source": ticket.source,
         "priority": ticket.priority,
